@@ -224,7 +224,7 @@ fn general(document: &Document) -> Layout {
     rows.push(vec![new.medium()]);
     let mut notes = vec![
         "The radio's list of models can show only those with a label. Rename, sort and delete \
-         labels on the Models screen."
+         labels on the Manage models screen."
             .to_owned(),
     ];
     if is_full {

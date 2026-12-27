@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The labels on the Models screen: a list to tick, to see only the models that
+//! The labels on the Manage models screen: a list to tick, to see only the models that
 //! have them, and the form for the name of one.
 
 use gpui::{
