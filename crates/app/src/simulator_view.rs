@@ -262,16 +262,16 @@ impl SimulatorPanel {
                 .child(h_flex().gap_2().children(buttons))
                 .into_any_element()
         };
-        let changed = match self.changed_channels.as_str() {
-            "" => "The mixes were changed on the radio".to_owned(),
-            channels => format!("The mixes for {channels} were changed on the radio"),
+        let changed = match self.changed.as_str() {
+            "" => "The model was changed on the radio".to_owned(),
+            changed => format!("The {changed} were changed on the radio"),
         };
         match self.sync {
             Sync::Same => Some(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("The radio has the same mixes as the table.")
+                    .child("The radio has the same mixes, inputs and outputs as the table.")
                     .into_any_element(),
             ),
             Sync::NotEditable => Some(

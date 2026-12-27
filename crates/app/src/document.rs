@@ -2,12 +2,14 @@
 
 //! The open model, with undo and redo.
 
-use tx_workshop_model::{Error, Hardware, MixId, Model, RadioSettings, SourceNames};
+use tx_workshop_model::{
+    Error, Hardware, InputLineId, MixId, Model, Part, RadioSettings, SourceNames,
+};
 
-use crate::describe::{Line, lines};
+use crate::describe::{Described, InputRow, Line, OutputRow};
+use crate::parts;
 
-/// The setting that an edit changes. Typing in one field gives many edits, and
-/// they are undone together.
+/// A setting that people type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Field {
     Weight,
@@ -17,6 +19,25 @@ pub enum Field {
     SlowUp,
     SlowDown,
     Name,
+    InputName,
+    Curve,
+    Scale,
+    Min,
+    Max,
+    Subtrim,
+    Center,
+}
+
+/// The field that someone types in. Typing in one field gives many edits, and
+/// they are undone together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Typing {
+    Mix(MixId, Field),
+    InputLine(InputLineId, Field),
+    /// The name of an input, counted from 0.
+    InputName(u32),
+    /// A channel, counted from 0.
+    Output(u32, Field),
 }
 
 pub struct Document {
@@ -24,16 +45,16 @@ pub struct Document {
     /// The names in the radio's settings.
     radio_names: SourceNames,
     hardware: Hardware,
-    lines: Vec<Line>,
+    described: Described,
     undo: Vec<Model>,
     redo: Vec<Model>,
-    typing: Option<(MixId, Field)>,
+    typing: Option<Typing>,
 }
 
 impl Document {
     pub fn new(model: Model, settings: &RadioSettings) -> Document {
         Document {
-            lines: lines(&model, settings.names()),
+            described: Described::new(&model, settings.names()),
             model,
             radio_names: settings.names().clone(),
             hardware: settings.hardware().clone(),
@@ -48,17 +69,31 @@ impl Document {
     }
 
     pub fn lines(&self) -> &[Line] {
-        &self.lines
+        &self.described.mixes
     }
 
-    /// Another copy of the model in words, with the same names as this one.
-    pub fn lines_of(&self, other: &Model) -> Vec<Line> {
-        lines(other, &self.radio_names)
+    pub fn inputs(&self) -> &[InputRow] {
+        &self.described.inputs
+    }
+
+    /// One for each channel.
+    pub fn outputs(&self) -> &[OutputRow] {
+        &self.described.outputs
+    }
+
+    /// The model in words.
+    pub fn described(&self) -> &Described {
+        &self.described
+    }
+
+    /// Another copy of the model in words, with the same radio's names.
+    pub fn describe(&self, other: &Model) -> Described {
+        Described::new(other, &self.radio_names)
     }
 
     /// The names of this model's sources.
-    pub fn source_names(&self) -> SourceNames {
-        self.model.source_names(&self.radio_names)
+    pub fn source_names(&self) -> &SourceNames {
+        &self.described.names
     }
 
     /// The controls of the radio that the model is for.
@@ -70,22 +105,26 @@ impl Document {
         self.hardware = settings.hardware().clone();
         if self.radio_names != *settings.names() {
             self.radio_names = settings.names().clone();
-            self.lines = lines(&self.model, &self.radio_names);
+            self.described = Described::new(&self.model, &self.radio_names);
         }
     }
 
     pub fn line(&self, id: MixId) -> Option<&Line> {
-        self.lines.iter().find(|line| line.mix.id == id)
+        self.lines().iter().find(|line| line.mix.id == id)
     }
 
     /// The place of a mix among its channel's mixes, and how many there are.
     pub fn place(&self, id: MixId) -> Option<(usize, usize)> {
-        let channel = self.line(id)?.mix.channel;
-        let mut ids = (self.lines.iter())
-            .filter(|line| line.mix.channel == channel)
-            .map(|line| line.mix.id);
-        let count = ids.clone().count();
-        Some((ids.position(|other| other == id)?, count))
+        place(self.lines().iter().map(|l| (l.mix.channel, l.mix.id)), id)
+    }
+
+    pub fn input(&self, id: InputLineId) -> Option<&InputRow> {
+        self.inputs().iter().find(|row| row.line.id == id)
+    }
+
+    /// The place of a line among its input's lines, and how many there are.
+    pub fn input_place(&self, id: InputLineId) -> Option<(usize, usize)> {
+        place(self.inputs().iter().map(|r| (r.line.input, r.line.id)), id)
     }
 
     pub fn can_undo(&self) -> bool {
@@ -105,29 +144,43 @@ impl Document {
         self.apply(change)
     }
 
-    /// Like [`edit`](Document::edit), for typing in a field.
-    pub fn type_in(
+    /// Like [`edit`](Document::edit), for typing in a field. `change` is what
+    /// the text asks for, or why it isn't valid. Then the model goes back to
+    /// what it had before the typing, because half of a text, such as the 60 of
+    /// 600, must not stay in it.
+    pub fn type_text(
         &mut self,
-        mix: MixId,
-        field: Field,
+        typing: Typing,
+        change: Result<impl FnOnce(&mut Model) -> Result<(), Error>, String>,
+    ) -> Result<(), String> {
+        let result = change
+            .and_then(|change| (self.type_in(typing, change)).map_err(|error| error.to_string()));
+        if result.is_err() {
+            self.cancel_typing(typing);
+        }
+        result
+    }
+
+    fn type_in(
+        &mut self,
+        typing: Typing,
         change: impl FnOnce(&mut Model) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let continued = self.typing == Some((mix, field));
+        let continued = self.typing == Some(typing);
         let steps = self.undo.len();
         let result = self.apply(change);
         if self.undo.len() > steps {
             if continued {
                 self.undo.pop();
             }
-            self.typing = Some((mix, field));
+            self.typing = Some(typing);
         }
         result
     }
 
-    /// Goes back to before the typing in this field. For text that has become
-    /// invalid: half of it, such as the 60 of 600, must not stay in the model.
-    pub fn cancel_typing(&mut self, mix: MixId, field: Field) {
-        if self.typing == Some((mix, field))
+    /// Goes back to before the typing in this field.
+    fn cancel_typing(&mut self, typing: Typing) {
+        if self.typing == Some(typing)
             && let Some(model) = self.undo.pop()
         {
             self.model = model;
@@ -144,7 +197,7 @@ impl Document {
         if changed.to_bytes() != self.model.to_bytes() {
             self.undo.push(std::mem::replace(&mut self.model, changed));
             self.redo.clear();
-            self.lines = lines(&self.model, &self.radio_names);
+            self.described = Described::new(&self.model, &self.radio_names);
         }
         Ok(result)
     }
@@ -165,56 +218,86 @@ impl Document {
 
     fn after_step(&mut self) {
         self.typing = None;
-        self.lines = lines(&self.model, &self.radio_names);
+        self.described = Described::new(&self.model, &self.radio_names);
     }
 
     /// Continues from the file as it is now. `sent` is the content that was
-    /// given to the save; mixes edited since then stay edited.
+    /// given to the save; what was edited since then stays edited.
     pub fn saved(&mut self, saved: Model, sent: &Model) {
-        let edited_since = self.model.to_bytes() != sent.to_bytes();
-        self.rebase_steps(&saved);
-        self.model = if edited_since {
-            rebased(&self.model, &saved)
+        // If the file has something else in a part, the radio changed that
+        // part, and older copies of it must not come back.
+        let as_sent = parts_where(|part| saved.has_same_part(part, sent));
+        self.rebase_steps(&saved, &as_sent);
+        self.model = if self.model.to_bytes() != sent.to_bytes() {
+            let own = parts_where(|part| {
+                as_sent.contains(&part) || !self.model.has_same_part(part, sent)
+            });
+            rebased(&self.model, &saved, &own)
         } else {
             saved
         };
         self.after_step();
     }
 
-    /// Takes over the model as it is in the file. Undo brings the replaced
-    /// mixes back.
-    pub fn take_from_disk(&mut self, on_disk: Model) {
-        self.rebase_steps(&on_disk);
-        self.undo.push(rebased(&self.model, &on_disk));
+    /// Takes over the model as it is in the file, except for what was edited
+    /// here in parts other than `replaced`. Undo brings the replaced ones back.
+    pub fn take_from_disk(&mut self, on_disk: &Model, replaced: &[Part]) {
+        let mut edited = self.model.changed_parts();
+        let own =
+            parts_where(|part| edited.contains(&part) || self.model.has_same_part(part, on_disk));
+        self.rebase_steps(on_disk, &own);
+        self.undo.push(rebased(&self.model, on_disk, &own));
         self.redo.clear();
-        self.model = on_disk;
+        edited.retain(|part| !replaced.contains(part));
+        self.model = rebased(&self.model, on_disk, &edited);
         self.after_step();
     }
 
-    /// Each step holds the whole file, so bring its other settings up to date.
-    /// Otherwise undoing past a save would forget what the file holds.
-    fn rebase_steps(&mut self, base: &Model) {
+    /// Each step holds the whole file, so bring everything but its `own` parts
+    /// up to date. Otherwise undoing past a save would forget what the file
+    /// holds.
+    fn rebase_steps(&mut self, base: &Model, own: &[Part]) {
         for step in self.undo.iter_mut().chain(&mut self.redo) {
-            *step = rebased(step, base);
+            *step = rebased(step, base, own);
         }
     }
 }
 
-/// The mixes of one copy with everything else from `base`.
-fn rebased(mixes: &Model, base: &Model) -> Model {
-    let mut model = base.clone();
-    // This only fails if `base` has mixes that can't be edited. Keep the old
+fn parts_where(keep: impl Fn(Part) -> bool) -> Vec<Part> {
+    Part::ALL.into_iter().filter(|part| keep(*part)).collect()
+}
+
+/// These parts of one copy with everything else from `base`.
+fn rebased(model: &Model, base: &Model, own: &[Part]) -> Model {
+    let mut own = own.to_vec();
+    // Nobody can have edited these here.
+    own.retain(|part| model.problem(*part).is_none());
+    let mut result = base.clone();
+    // This only fails if `base` has a part that can't be edited. Keep the old
     // copy then: saving it fails too, and says why.
-    match model.replace_mixes(mixes) {
-        Ok(()) => model,
-        Err(_) => mixes.clone(),
+    match parts::take(&mut result, &own, model) {
+        Ok(()) => result,
+        Err(_) => model.clone(),
     }
+}
+
+/// The place of an item in its group, and how many there are.
+fn place<Id: PartialEq>(
+    items: impl Iterator<Item = (Option<u32>, Id)> + Clone,
+    id: Id,
+) -> Option<(usize, usize)> {
+    let (group, _) = items.clone().find(|(_, other)| *other == id)?;
+    let mut group = items.filter(|(other, _)| *other == group);
+    let count = group.clone().count();
+    Some((group.position(|(_, other)| other == id)?, count))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tx_workshop_model::{Amount, MixEdit, Overwrite, SaveOutcome, Source};
+    use tx_workshop_model::{
+        Amount, InputEdit, Limit, MixEdit, OutputEdit, Overwrite, SaveOutcome, Source,
+    };
 
     use crate::test_card::TestCard;
 
@@ -227,7 +310,7 @@ mod tests {
     fn set_weight(document: &mut Document, percent: i32) {
         let id = document.lines()[0].mix.id;
         document
-            .type_in(id, Field::Weight, |model| {
+            .type_in(Typing::Mix(id, Field::Weight), |model| {
                 model.edit_mix(id, MixEdit::Weight(Amount::Percent(percent)))
             })
             .unwrap();
@@ -259,11 +342,11 @@ mod tests {
         let mut document = Document::new(card.model(), &RadioSettings::from_bytes(b""));
         let id = document.lines()[0].mix.id;
         set_weight(&mut document, 60);
-        document.cancel_typing(id, Field::Offset);
+        document.cancel_typing(Typing::Mix(id, Field::Offset));
         assert_eq!(document.lines()[0].weight, "60%");
-        document.cancel_typing(id, Field::Weight);
+        document.cancel_typing(Typing::Mix(id, Field::Weight));
         assert_eq!(document.lines()[0].weight, "100%");
-        document.cancel_typing(id, Field::Weight);
+        document.cancel_typing(Typing::Mix(id, Field::Weight));
         assert!(!document.can_undo() && !document.model().has_changes());
     }
 
@@ -311,11 +394,83 @@ mod tests {
         let mut document = Document::new(card.model(), &RadioSettings::from_bytes(b""));
         set_weight(&mut document, 70);
         card.write(&card.read().replace("weight: 50", "weight: 25"));
-        document.take_from_disk(card.model());
+        document.take_from_disk(&card.model(), &[Part::Mixes]);
         assert_eq!(weights(&document), ["100%", "25%", "100%"]);
         assert!(!document.model().has_changes());
         document.undo();
         assert_eq!(weights(&document), ["70%", "50%", "100%"]);
         assert!(document.model().has_changes());
+    }
+
+    fn set_max(document: &mut Document, tenths: i32) {
+        let edit = OutputEdit::Max(Limit::Tenths(tenths));
+        document.edit(|model| model.edit_output(0, edit)).unwrap();
+    }
+
+    fn maximum(document: &Document) -> &str {
+        &document.outputs()[0].max
+    }
+
+    /// Saves as the app does.
+    fn save(document: &mut Document) {
+        let sent = document.model().clone();
+        let mut saved = sent.clone();
+        assert!(matches!(saved.save(Overwrite::Ask), Ok(SaveOutcome::Saved)));
+        document.saved(saved, &sent);
+    }
+
+    #[test]
+    fn undo_after_saving_covers_every_part() {
+        let card = TestCard::new();
+        let mut document = Document::new(card.model(), &RadioSettings::from_bytes(b""));
+        let line = document.inputs()[0].line.id;
+        let edit = InputEdit::Weight(Amount::Percent(40));
+        (document.edit(|model| model.edit_input_line(line, edit))).unwrap();
+        set_max(&mut document, 500);
+        save(&mut document);
+        document.undo();
+        assert_eq!(maximum(&document), "100%");
+        assert_eq!(document.inputs()[0].weight, "40%");
+        document.undo();
+        assert_eq!(document.inputs()[0].weight, "0%");
+        document.redo();
+        document.redo();
+        assert_eq!(maximum(&document), "50%");
+        assert!(!document.model().has_changes());
+    }
+
+    #[test]
+    fn undo_after_saving_keeps_what_the_radio_changed() {
+        let card = TestCard::new();
+        let mut document = Document::new(card.model(), &RadioSettings::from_bytes(b""));
+        set_weight(&mut document, 70);
+        // The radio changes an output, which is no reason to ask anything.
+        card.write(&format!(
+            "{}limitData:\n   0:\n      max: -300\n",
+            card.read()
+        ));
+        save(&mut document);
+        assert_eq!(maximum(&document), "70%");
+        document.undo();
+        assert_eq!(weights(&document)[0], "100%");
+        assert_eq!(maximum(&document), "70%");
+        save(&mut document);
+        assert!(card.read().contains("max: -300"));
+    }
+
+    #[test]
+    fn taking_a_part_from_disk_leaves_other_edits() {
+        let card = TestCard::new();
+        let mut document = Document::new(card.model(), &RadioSettings::from_bytes(b""));
+        set_weight(&mut document, 70);
+        set_max(&mut document, 500);
+        card.write(&card.read().replace("weight: 50", "weight: 25"));
+        document.take_from_disk(&card.model(), &[Part::Mixes]);
+        assert_eq!(weights(&document), ["100%", "25%", "100%"]);
+        assert_eq!(maximum(&document), "50%");
+        assert_eq!(document.model().changed_parts(), [Part::Outputs]);
+        document.undo();
+        assert_eq!(weights(&document), ["70%", "50%", "100%"]);
+        assert_eq!(maximum(&document), "50%");
     }
 }

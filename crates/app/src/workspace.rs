@@ -21,16 +21,20 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{
-    Card, DiskState, Error, Model, ModelEntry, Overwrite, RadioSettings, RadioType, SaveOutcome,
+    Card, DiskState, Error, Model, ModelEntry, Overwrite, Part, RadioSettings, RadioType,
+    SaveOutcome,
 };
 
 use crate::app::APP_NAME;
 use crate::describe;
 use crate::document::Document;
+use crate::input_table::InputTable;
 use crate::mix_table::MixTable;
 use crate::model_picker::ModelList;
+use crate::output_table::OutputTable;
+use crate::parts;
 use crate::recent::{self, Recent};
-use crate::session::Places;
+use crate::session::{Places, RadioChanges};
 use crate::settings_view::SettingsView;
 use crate::simulator_panel::{PanelEvent, SimulatorPanel};
 use crate::simulators::{Simulators, SimulatorsView};
@@ -56,16 +60,35 @@ enum Next {
     Quit,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
+    Inputs,
     Mixes,
+    Outputs,
     Settings,
 }
 
 struct OpenModel {
     document: Entity<Document>,
-    table: Entity<MixTable>,
+    inputs: Entity<InputTable>,
+    mixes: Entity<MixTable>,
+    outputs: Entity<OutputTable>,
     _observer: Subscription,
+}
+
+impl OpenModel {
+    /// The screen with a form that holds something that isn't valid.
+    fn screen_with_errors(&self, cx: &App) -> Option<Screen> {
+        if self.inputs.read(cx).has_errors(cx) {
+            Some(Screen::Inputs)
+        } else if self.mixes.read(cx).has_errors(cx) {
+            Some(Screen::Mixes)
+        } else if self.outputs.read(cx).has_errors(cx) {
+            Some(Screen::Outputs)
+        } else {
+            None
+        }
+    }
 }
 
 struct Open {
@@ -81,15 +104,15 @@ struct Open {
     model: Result<OpenModel, SharedString>,
 }
 
-/// The words of a question about which mixes to keep.
-#[derive(Clone, Copy)]
+/// The words of a question about which version to keep.
+#[derive(Clone)]
 struct Question {
-    title: &'static str,
+    title: SharedString,
     text: &'static str,
     /// Above the other version.
     theirs: &'static str,
-    keep_theirs: &'static str,
-    keep_mine: &'static str,
+    keep_theirs: SharedString,
+    keep_mine: SharedString,
 }
 
 /// Everything read from a card.
@@ -273,7 +296,7 @@ impl MainWindow {
         false
     }
 
-    /// Like [`may_leave`](Self::may_leave), for mixes that were changed on the
+    /// Like [`may_leave`](Self::may_leave), for changes that were made on the
     /// simulated radio and are nowhere else.
     fn may_leave_radio(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.simulator.read(cx).has_radio_changes() {
@@ -281,7 +304,7 @@ impl MainWindow {
         }
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Lose the mixes changed on the simulated radio?",
+            "Lose the changes made on the simulated radio?",
             Some("They aren't in the table. To keep them, cancel and choose Use in table."),
             &[
                 PromptButton::new("Lose them"),
@@ -439,7 +462,9 @@ impl MainWindow {
             model: model.map(|model| {
                 let document = cx.new(|_| Document::new(model, &settings));
                 OpenModel {
-                    table: cx.new(|cx| MixTable::new(document.clone(), cx)),
+                    inputs: cx.new(|cx| InputTable::new(document.clone(), cx)),
+                    mixes: cx.new(|cx| MixTable::new(document.clone(), cx)),
+                    outputs: cx.new(|cx| OutputTable::new(document.clone(), cx)),
                     _observer: cx.observe_in(&document, window, |this, _, window, cx| {
                         window.set_window_edited(this.has_changes(cx));
                         cx.notify();
@@ -530,11 +555,14 @@ impl MainWindow {
                      switch to it."
                         .into(),
                 )
-            } else if matches!(on_disk, Some(Ok(DiskState::Conflict(_)))) {
+            } else if let Some(Ok(DiskState::Conflict(parts))) = &on_disk {
                 Some(
-                    "The mixes on the card changed too. When you save, you can choose which \
-                     to keep."
-                        .into(),
+                    format!(
+                        "The {} on the card changed too. When you save, you can choose which \
+                         to keep.",
+                        parts::names(parts)
+                    )
+                    .into(),
                 )
             } else {
                 None
@@ -561,25 +589,31 @@ impl MainWindow {
         open.settings.update(cx, |view, cx| view.show(settings, cx));
     }
 
+    /// Whether a form holds something that isn't valid. If so, shows it and says
+    /// what hasn't happened because of it.
+    fn show_errors(&mut self, result: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(screen) = (self.model()).and_then(|open| open.screen_with_errors(cx)) else {
+            return false;
+        };
+        self.screen = screen;
+        let text = format!("Correct the value marked in red first. {result}");
+        window.push_notification(Notification::error(text), cx);
+        cx.notify();
+        true
+    }
+
     fn save(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.loading || self.show_errors("Nothing was saved.", window, cx) {
+            return;
+        }
         let Some(open) = self.model() else { return };
-        if self.saving || self.loading {
-            return;
-        }
-        if open.table.read(cx).has_errors(cx) {
-            window.push_notification(
-                Notification::error("Correct the value marked in red first. Nothing was saved."),
-                cx,
-            );
-            return;
-        }
         let model = open.document.read(cx).model().clone();
         self.write(model.clone(), model, next, window, cx);
     }
 
     /// Saves `model`. `sent` is what the document held when this started, which
-    /// is not the same as `model` when the person chose to replace the mixes
-    /// on the card.
+    /// is not the same as `model` when the person chose to replace what
+    /// is on the card.
     fn write(
         &mut self,
         mut model: Model,
@@ -609,8 +643,8 @@ impl MainWindow {
                             this.go(next, window, cx);
                         }
                     }
-                    Ok(SaveOutcome::ChangedOnDisk { on_disk, .. }) => {
-                        this.ask_which_to_keep(*on_disk, next, window, cx);
+                    Ok(SaveOutcome::ChangedOnDisk { on_disk, parts }) => {
+                        this.ask_which_to_keep(*on_disk, parts, next, window, cx);
                     }
                     Err(error) => {
                         let text = format!("{} Nothing was saved.", sentence(&error));
@@ -622,28 +656,31 @@ impl MainWindow {
         .detach_and_log_err(cx);
     }
 
-    /// Asks about mixes that differ between the table and the card.
+    /// Asks about parts that differ between the table and the card.
     fn ask_which_to_keep(
         &mut self,
         on_disk: Model,
+        parts: Vec<Part>,
         next: Next,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (their_disk, their_next) = (on_disk.clone(), next.clone());
+        let names = parts::names(&parts);
         let question = Question {
-            title: "The mixes on the card changed too",
-            text: "Something else, probably the radio, changed this model's mixes after you \
-                   opened it. Nothing has been saved yet. Which mixes do you want to keep?",
+            title: format!("The {names} on the card changed too").into(),
+            text: "Something else, probably the radio, changed this model after you opened it. \
+                   Nothing has been saved yet. Which version do you want to keep?",
             theirs: "On the card",
-            keep_theirs: "Use the card's mixes",
-            keep_mine: "Save my mixes",
+            keep_theirs: format!("Use the card's {names}").into(),
+            keep_mine: format!("Save my {names}").into(),
         };
-        self.compare_mixes(
+        self.compare_parts(
             question,
             &on_disk.clone(),
+            &parts.clone(),
             move |this, window, cx| {
-                this.keep_theirs(their_disk.clone(), their_next.clone(), window, cx);
+                this.keep_theirs(&their_disk, &parts, their_next.clone(), window, cx);
             },
             move |this, window, cx| this.keep_mine(on_disk.clone(), next.clone(), window, cx),
             window,
@@ -651,33 +688,46 @@ impl MainWindow {
         );
     }
 
-    /// Asks about mixes that differ between the table and the simulated radio.
-    fn ask_about_radio(&mut self, radio: Box<Model>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks about parts that differ between the table and the simulated radio.
+    fn ask_about_radio(
+        &mut self,
+        changes: RadioChanges,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.model() else { return };
+        let table = open.document.read(cx).model();
+        let mut parts = changes.parts.clone();
+        parts.retain(|part| !table.has_same_part(*part, &changes.model));
+        let names = parts::names(&parts);
         let question = Question {
-            title: "The mixes on the radio changed too",
-            text: "This model's mixes were changed on the simulated radio and in the table. \
-                   Which ones do you want to keep? Undo brings back what the table had.",
+            title: format!("The radio has other {names} than the table").into(),
+            text: "They were changed on the simulated radio, and sending the table's version \
+                   would replace them. Which version do you want to keep? Undo brings back what \
+                   the table had.",
             theirs: "On the radio",
-            keep_theirs: "Use the radio's mixes",
-            keep_mine: "Send my mixes",
+            keep_theirs: format!("Use the radio's {names}").into(),
+            keep_mine: format!("Send my {names}").into(),
         };
-        let theirs = radio.clone();
-        self.compare_mixes(
+        let theirs = changes.clone();
+        self.compare_parts(
             question,
-            &radio.clone(),
-            move |this, window, cx| this.use_radio_mixes(theirs.clone(), window, cx),
-            move |this, window, cx| this.send_to_radio(Some(radio.clone()), window, cx),
+            &changes.model.clone(),
+            &parts,
+            move |this, window, cx| this.use_radio_changes(theirs.clone(), window, cx),
+            move |this, window, cx| this.send_to_radio(Some(changes.model.clone()), window, cx),
             window,
             cx,
         );
     }
 
-    /// Shows the mixes that differ in both versions, and does what the person
-    /// chooses.
-    fn compare_mixes(
+    /// Shows what differs in both versions, and does what the person chooses.
+    #[allow(clippy::too_many_arguments)]
+    fn compare_parts(
         &mut self,
         question: Question,
         other: &Model,
+        parts: &[Part],
         keep_theirs: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
         keep_mine: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
         window: &mut Window,
@@ -685,11 +735,14 @@ impl MainWindow {
     ) {
         let Some(open) = self.model() else { return };
         let document = open.document.read(cx);
-        let differences = describe::differences(document.lines(), &document.lines_of(other));
+        let differences =
+            describe::differences(document.described(), &document.describe(other), parts);
+        // Channels are in more than one part.
+        let name_parts = parts.len() > 1;
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
-            let column = |title: &'static str, lines: &[String]| {
+            let column = |title: &'static str, part: Part, lines: &[String]| {
                 v_flex()
                     .flex_1()
                     .min_w_0()
@@ -697,7 +750,10 @@ impl MainWindow {
                     .child(div().text_xs().text_color(muted).child(title))
                     .children(lines.iter().cloned())
                     .when(lines.is_empty(), |column| {
-                        column.child(div().text_color(muted).child("No mixes"))
+                        column.child(div().text_color(muted).child(match part {
+                            Part::Mixes => "No mixes",
+                            _ => "Nothing",
+                        }))
                     })
             };
             let rows = differences.iter().map(|difference| {
@@ -709,20 +765,24 @@ impl MainWindow {
                     .border_color(cx.theme().border)
                     .child(
                         div()
-                            .w(px(48.))
+                            .w(px(64.))
                             .flex_none()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(difference.channel.clone()),
+                            .child(difference.label.clone())
+                            .when(name_parts, |label| {
+                                let part = difference.part.to_string();
+                                label.child(div().text_xs().text_color(muted).child(part))
+                            }),
                     )
-                    .child(column("Yours", &difference.mine))
-                    .child(column(question.theirs, &difference.theirs))
+                    .child(column("Yours", difference.part, &difference.mine))
+                    .child(column(question.theirs, difference.part, &difference.theirs))
             });
             let rows: Vec<_> = rows.collect();
             let hidden = rows.is_empty();
             let (mine, theirs) = (this.clone(), this.clone());
             let (keep_mine, keep_theirs) = (keep_mine.clone(), keep_theirs.clone());
             dialog
-                .title(question.title)
+                .title(question.title.clone())
                 .w(px(720.))
                 .overlay_closable(false)
                 .child(
@@ -753,7 +813,7 @@ impl MainWindow {
                         .child(
                             Button::new("keep-theirs")
                                 .outline()
-                                .label(question.keep_theirs)
+                                .label(question.keep_theirs.clone())
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     let _ = theirs.update(cx, |this, cx| {
@@ -764,7 +824,7 @@ impl MainWindow {
                         .child(
                             Button::new("keep-mine")
                                 .primary()
-                                .label(question.keep_mine)
+                                .label(question.keep_mine.clone())
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     let _ = mine.update(cx, |this, cx| {
@@ -787,8 +847,8 @@ impl MainWindow {
     fn simulator_event(&mut self, event: PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             PanelEvent::Send => self.send_to_radio(None, window, cx),
-            PanelEvent::Use(model) => self.use_radio_mixes(model, window, cx),
-            PanelEvent::Compare(model) => self.ask_about_radio(model, window, cx),
+            PanelEvent::Use(changes) => self.use_radio_changes(changes, window, cx),
+            PanelEvent::Compare(changes) => self.ask_about_radio(changes, window, cx),
             PanelEvent::ShowSimulators => self.show_simulators(window, cx),
         }
     }
@@ -799,48 +859,57 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let has_errors = (self.model()).is_some_and(|open| open.table.read(cx).has_errors(cx));
-        if has_errors {
-            window.push_notification(
-                Notification::error("Correct the value marked in red first. Nothing was sent."),
-                cx,
-            );
+        if self.show_errors("Nothing was sent.", window, cx) {
             return;
         }
         self.simulator
             .update(cx, |simulator, cx| simulator.send(approved, cx));
     }
 
-    /// Puts the radio's mixes in the table. They aren't saved to the card yet,
+    /// Puts the radio's changes in the table. They aren't saved to the card yet,
     /// and undo takes them out again.
-    fn use_radio_mixes(&mut self, radio: Box<Model>, window: &mut Window, cx: &mut Context<Self>) {
+    fn use_radio_changes(
+        &mut self,
+        changes: RadioChanges,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut result = Ok(());
         self.change_document(window, cx, |document| {
-            result = document.edit(|model| model.replace_mixes(&radio));
+            result = document.edit(|model| parts::take(model, &changes.parts, &changes.model));
         });
         match result {
-            Ok(()) => (self.simulator).update(cx, |simulator, cx| simulator.mixes_used(*radio, cx)),
+            Ok(()) => (self.simulator).update(cx, |simulator, cx| {
+                simulator.changes_used(*changes.model, cx);
+            }),
             Err(error) => {
                 window.push_notification(Notification::error(sentence(&error)), cx);
             }
         }
     }
 
+    /// Takes these parts from the card, and saves the other edits.
     fn keep_theirs(
         &mut self,
-        on_disk: Model,
+        on_disk: &Model,
+        parts: &[Part],
         next: Next,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.notice = None;
         self.changes += 1;
-        self.change_document(window, cx, |document| document.take_from_disk(on_disk));
-        self.go(next, window, cx);
+        self.change_document(window, cx, |document| {
+            document.take_from_disk(on_disk, parts)
+        });
+        if self.has_changes(cx) {
+            self.save(next, window, cx);
+        } else {
+            self.go(next, window, cx);
+        }
     }
 
-    /// Replaces only the mixes that the person was shown. If they change once
-    /// more before the file is written, this asks again.
+    /// Replaces only what the person was shown. If the file changes once more before it is written, this asks again.
     fn keep_mine(
         &mut self,
         mut on_disk: Model,
@@ -850,7 +919,7 @@ impl MainWindow {
     ) {
         let Some(open) = self.model() else { return };
         let mine = open.document.read(cx).model().clone();
-        match on_disk.replace_mixes(&mine) {
+        match parts::take(&mut on_disk, &mine.changed_parts(), &mine) {
             Ok(()) => self.write(on_disk, mine, next, window, cx),
             Err(error) => {
                 let text = format!("{} Nothing was saved.", sentence(&error));
@@ -867,12 +936,18 @@ impl MainWindow {
         change: impl FnOnce(&mut Document),
     ) {
         let Some(open) = self.model() else { return };
-        let table = open.table.clone();
+        let (inputs, mixes, outputs) = (
+            open.inputs.clone(),
+            open.mixes.clone(),
+            open.outputs.clone(),
+        );
         open.document.update(cx, |document, cx| {
             change(document);
             cx.notify();
         });
-        table.update(cx, |table, cx| table.refresh_editor(window, cx));
+        inputs.update(cx, |table, cx| table.refresh_editor(window, cx));
+        mixes.update(cx, |table, cx| table.refresh_editor(window, cx));
+        outputs.update(cx, |table, cx| table.refresh_editor(window, cx));
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -890,7 +965,9 @@ impl MainWindow {
                 .child(open.card.folder().display().to_string())
         });
         let screens = [
+            ("Inputs", Screen::Inputs),
             ("Mixes", Screen::Mixes),
+            ("Outputs", Screen::Outputs),
             ("Radio settings", Screen::Settings),
         ];
         let this = cx.entity().downgrade();
@@ -1247,8 +1324,12 @@ impl Render for MainWindow {
         let content = match (&self.open, self.screen) {
             (None, _) => self.welcome(cx).into_any_element(),
             (Some(open), Screen::Settings) => open.settings.clone().into_any_element(),
-            (Some(open), Screen::Mixes) => match &open.model {
-                Ok(model) => model.table.clone().into_any_element(),
+            (Some(open), screen) => match &open.model {
+                Ok(model) => match screen {
+                    Screen::Inputs => model.inputs.clone().into_any_element(),
+                    Screen::Outputs => model.outputs.clone().into_any_element(),
+                    _ => model.mixes.clone().into_any_element(),
+                },
                 Err(error) => v_flex()
                     .p_6()
                     .gap_1()
@@ -1299,7 +1380,7 @@ fn sentence(error: &Error) -> SharedString {
 pub(crate) mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use gpui_component::Root;
-    use tx_workshop_model::{Amount, MixEdit};
+    use tx_workshop_model::{Amount, Limit, MixEdit, OutputEdit};
 
     use super::*;
     use crate::session::Places;
@@ -1396,13 +1477,13 @@ pub(crate) mod tests {
         })
     }
 
-    pub fn use_radio_mixes(
+    pub fn use_radio_changes(
         main: &Entity<MainWindow>,
-        radio: Box<Model>,
+        changes: RadioChanges,
         cx: &mut VisualTestContext,
     ) {
         cx.update(|window, cx| {
-            main.update(cx, |main, cx| main.use_radio_mixes(radio, window, cx));
+            main.update(cx, |main, cx| main.use_radio_changes(changes, window, cx));
         });
         cx.run_until_parked();
     }
@@ -1601,7 +1682,7 @@ pub(crate) mod tests {
         let on_disk = card.model();
         cx.update(|window, cx| {
             main.update(cx, |main, cx| {
-                main.keep_theirs(on_disk, Next::Stay, window, cx);
+                main.keep_theirs(&on_disk, &[Part::Mixes], Next::Stay, window, cx);
             });
         });
         assert_eq!(weights(&main, cx), ["100%", "25%", "100%"]);
@@ -1657,5 +1738,144 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         assert!(main.read_with(cx, |main, _| main.error.is_some() && main.open.is_none()));
+    }
+
+    fn show(main: &Entity<MainWindow>, screen: Screen, cx: &mut VisualTestContext) {
+        main.update(cx, |main, cx| {
+            main.screen = screen;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// Types in the field with the keyboard, in place of what it has.
+    fn type_in(selector: &'static str, text: &str, cx: &mut VisualTestContext) {
+        click(selector, cx);
+        let all = if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        };
+        cx.simulate_keystrokes(all);
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+
+    fn save(cx: &mut VisualTestContext) {
+        cx.dispatch_action(crate::app::Save);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn edits_and_saves_an_input(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (main, cx) = open(&card, cx);
+        show(&main, Screen::Inputs, cx);
+        click("input-line-0", cx);
+        type_in("field-Weight", "45", cx);
+        type_in("field-Input's name", "Bank", cx);
+        type_in("field-Name", "Slow", cx);
+        document(&main, cx).read_with(cx, |document, _| {
+            let row = &document.inputs()[0];
+            assert_eq!(row.weight, "45%");
+            assert_eq!(row.line.name, "Slow");
+            assert_eq!(document.model().input_name(0), "Bank");
+            // The mix table goes by the new name at once.
+            assert_eq!(document.lines()[0].source_name.as_deref(), Some("Bank"));
+        });
+        save(cx);
+        let saved = card.model();
+        assert_eq!(saved.input_name(0), "Bank");
+        assert_eq!(saved.input_lines()[0].weight, Amount::Percent(45));
+
+        // Each field that was typed in is one step.
+        for _ in 0..3 {
+            cx.dispatch_action(crate::app::Undo);
+        }
+        cx.run_until_parked();
+        document(&main, cx).read_with(cx, |document, _| {
+            assert!(!document.can_undo());
+            assert_eq!(document.inputs()[0].weight, "0%");
+            assert_eq!(document.model().input_name(0), "Roll");
+        });
+    }
+
+    #[gpui::test]
+    async fn edits_and_saves_an_output(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let original = card.read();
+        let (main, cx) = open(&card, cx);
+        show(&main, Screen::Outputs, cx);
+        click("output-1", cx);
+        type_in("field-Max", "82.5", cx);
+        type_in("field-Name", "Flap", cx);
+        save(cx);
+        let output = card.model().outputs()[1].clone();
+        assert_eq!(output.max, Limit::Tenths(825));
+        assert_eq!(output.name, "Flap");
+        assert!(card.read().starts_with(original.trim_end()));
+
+        // A value that the radio wouldn't offer isn't saved, and is shown.
+        type_in("field-Max", "120", cx);
+        let max = |cx: &mut VisualTestContext| {
+            document(&main, cx).read_with(cx, |document, _| document.outputs()[1].max.clone())
+        };
+        assert_eq!(max(cx), "82.5%");
+        show(&main, Screen::Mixes, cx);
+        set_first_weight(&main, 80, cx);
+        let before = card.read();
+        save(cx);
+        assert_eq!(card.read(), before);
+        assert_eq!(main.read_with(cx, |main, _| main.screen), Screen::Outputs);
+
+        // It is fine once the model allows it.
+        document(&main, cx).update(cx, |document, cx| {
+            (document.edit(|model| model.set_extended_limits(true))).unwrap();
+            cx.notify();
+        });
+        type_in("field-Max", "120", cx);
+        save(cx);
+        assert_eq!(card.model().outputs()[1].max, Limit::Tenths(1200));
+    }
+
+    #[gpui::test]
+    async fn taking_the_cards_outputs_saves_the_mixes(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (main, cx) = open(&card, cx);
+        set_first_weight(&main, 80, cx);
+        document(&main, cx).update(cx, |document, cx| {
+            let edit = OutputEdit::Reversed(true);
+            document.edit(|model| model.edit_output(0, edit)).unwrap();
+            cx.notify();
+        });
+        card.write(&format!(
+            "{}limitData:\n   0:\n      max: -300\n",
+            card.read()
+        ));
+        look_for_changes(&main, cx);
+        let notice = main.read_with(cx, |main, _| main.notice.clone()).unwrap();
+        assert!(notice.contains("The outputs on the card"), "{notice}");
+        save(cx);
+        assert!(has_dialog(cx));
+        assert!(card.read().contains("weight: 100"));
+        let on_disk = card.model();
+        cx.update(|window, cx| {
+            window.close_all_dialogs(cx);
+            main.update(cx, |main, cx| {
+                main.keep_theirs(&on_disk, &[Part::Outputs], Next::Stay, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let saved = card.model();
+        assert_eq!(saved.mixes()[0].weight, Amount::Percent(80));
+        assert_eq!(saved.outputs()[0].max, Limit::Tenths(700));
+        assert!(!saved.outputs()[0].reversed);
+        assert!(!has_dialog(cx));
     }
 }

@@ -9,10 +9,12 @@ use std::sync::mpsc::Receiver;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use tx_workshop_model::{Card, Model, Overwrite, RadioType};
+use tx_workshop_model::{Card, Model, Overwrite, Part, RadioType};
 use tx_workshop_simulator::{
     Controls, Event, Firmware, ModuleStore, Simulator, StartOptions, WorkingCard,
 };
+
+use crate::parts;
 
 const FIRST_SCREEN_LIMIT: Duration = Duration::from_secs(20);
 /// The radio samples its keys and buttons, so it misses shorter presses.
@@ -232,21 +234,27 @@ fn restore_buttons(simulator: &Simulator, wanted: &[bool]) -> Result<()> {
     Ok(())
 }
 
+/// The radio's copy of the model, with the parts that someone changed there.
+#[derive(Clone, Debug)]
+pub struct RadioChanges {
+    pub model: Box<Model>,
+    pub parts: Vec<Part>,
+}
+
 /// What the radio's copy of the model holds, compared with what it was given.
 #[derive(Debug)]
 pub enum Readback {
     Same,
-    /// Someone changed the mixes on the radio.
-    Changed(Box<Model>),
+    Changed(RadioChanges),
     /// Someone selected another model on the radio.
     OtherModel(String),
 }
 
-/// What came of sending mixes to the radio. In each case it runs again.
+/// What came of sending the model to the radio. In each case it runs again.
 pub enum Sent {
     Done,
-    /// Nothing was sent, because these mixes on the radio would be lost.
-    Conflict(Box<Model>),
+    /// Nothing was sent, because these changes on the radio would be lost.
+    Conflict(RadioChanges),
     OtherModel(String),
 }
 
@@ -256,15 +264,15 @@ pub struct Session {
     card: Arc<WorkingCard>,
     /// The model's file name.
     file: String,
-    /// The mixes that the radio was given, or that it has and the person has
-    /// dealt with. `None` if the app can't edit this model's mixes.
+    /// The model that the radio was given, or that it has and the person has
+    /// dealt with. `None` if the app can't edit any part of it.
     pub sent: Option<Model>,
     radio: &'static RadioType,
 }
 
 impl Session {
     /// Copies the card, and on the copy selects the table's model and puts the
-    /// table's mixes in it.
+    /// table's edits in it.
     pub fn prepare(folder: &Path, table: &Model, radio: &'static RadioType) -> Result<Session> {
         let card = WorkingCard::copy_of(folder).map_err(text)?;
         let file = table.path().file_name().unwrap_or_default();
@@ -277,7 +285,7 @@ impl Session {
         Card::open(session.card.path())
             .and_then(|card| card.select_for_simulator(&session.file))
             .map_err(text)?;
-        if table.mix_list_problem().is_none() {
+        if !parts::editable(table).is_empty() {
             session.write(table)?;
         }
         Ok(session)
@@ -305,7 +313,7 @@ impl Session {
 
     fn write(&mut self, table: &Model) -> Result<()> {
         let mut model = Model::open(self.model_path()).map_err(text)?;
-        model.replace_mixes(table).map_err(text)?;
+        parts::take(&mut model, &parts::editable(table), table).map_err(text)?;
         let _ = model.save(Overwrite::ChangedParts).map_err(text)?;
         self.sent = Some(model);
         Ok(())
@@ -320,8 +328,8 @@ impl Session {
         ])
     }
 
-    /// Reads the radio's mixes. The radio changes some of them by itself, at
-    /// any save, so that is taken out every time.
+    /// Reads the radio's copy of the model. The radio changes some settings by
+    /// itself, at any save, so that is taken out every time.
     pub fn read_back(&self) -> Result<Readback> {
         if let Some(other) = self.other_model()? {
             return Ok(Readback::OtherModel(other));
@@ -331,15 +339,17 @@ impl Session {
         };
         let mut model = Model::open(self.model_path()).map_err(text)?;
         model.restore_lost_settings(sent, self.radio);
-        Ok(if model.has_same_mixes(sent) {
+        let parts = parts::differing(&model, sent);
+        Ok(if parts.is_empty() {
             Readback::Same
         } else {
-            Readback::Changed(Box::new(model))
+            let model = Box::new(model);
+            Readback::Changed(RadioChanges { model, parts })
         })
     }
 
-    /// Restarts the radio with the table's mixes. If that would lose mixes that
-    /// were changed on the radio, other than the `approved` ones, it restarts
+    /// Restarts the radio with the table's model. If that would lose changes
+    /// made on the radio, other than the `approved` ones, it restarts
     /// with its own.
     pub fn send(
         &mut self,
@@ -353,11 +363,13 @@ impl Session {
         radio.simulator.stop().map_err(text)?;
         let outcome = match self.read_back()? {
             Readback::OtherModel(name) => Sent::OtherModel(name),
-            Readback::Changed(model)
-                if !model.has_same_mixes(table)
-                    && !approved.is_some_and(|approved| model.has_same_mixes(approved)) =>
+            Readback::Changed(changes)
+                if changes.parts.iter().any(|part| {
+                    !changes.model.has_same_part(*part, table)
+                        && !approved.is_some_and(|a| changes.model.has_same_part(*part, a))
+                }) =>
             {
-                Sent::Conflict(model)
+                Sent::Conflict(changes)
             }
             _ => {
                 self.write(table)?;
@@ -377,7 +389,7 @@ pub mod tests {
     use std::fs;
     use std::sync::LazyLock;
 
-    use tx_workshop_model::{Amount, MixEdit, T15, TX16S_MK3};
+    use tx_workshop_model::{Amount, Limit, MixEdit, OutputEdit, T15, TX16S_MK3};
     use tx_workshop_simulator::{Position, Switch};
 
     use super::*;
@@ -456,13 +468,13 @@ pub mod tests {
         // It changes once more while the question is open.
         change_on_radio(&session, "weight: 25", "weight: 26");
         let (radio, sent) = session
-            .send(radio, &firmware, &table, Some(&shown))
+            .send(radio, &firmware, &table, Some(&shown.model))
             .unwrap();
         let Sent::Conflict(shown) = sent else {
             panic!("the second change on the radio was overwritten");
         };
         let (_radio, sent) = session
-            .send(radio, &firmware, &table, Some(&shown))
+            .send(radio, &firmware, &table, Some(&shown.model))
             .unwrap();
         assert!(matches!(sent, Sent::Done));
         assert!(matches!(session.read_back(), Ok(Readback::Same)));
@@ -477,11 +489,60 @@ pub mod tests {
         assert!(matches!(session.read_back(), Ok(Readback::Same)));
         // A real change that arrives together with the clean-up.
         change_on_radio(&session, "weight: 100", "weight: 90");
-        let Ok(Readback::Changed(model)) = session.read_back() else {
+        let Ok(Readback::Changed(RadioChanges { model, parts })) = session.read_back() else {
             panic!("the change went unnoticed");
         };
+        assert_eq!(parts, [Part::Mixes]);
         assert_eq!(model.mixes()[0].weight, Amount::Percent(90));
         assert_eq!(model.mixes()[1].source.to_string(), "SL1");
+    }
+
+    #[test]
+    fn inputs_and_outputs_go_to_the_radio_and_back() {
+        let card = TestCard::new();
+        let mut table = card.model();
+        let max = |tenths| OutputEdit::Max(Limit::Tenths(tenths));
+        table.edit_output(1, max(500)).unwrap();
+        table.set_input_name(0, "Bank").unwrap();
+        let mut session = Session::prepare(&card.folder, &table, &T15).unwrap();
+        let copy = Model::open(session.model_path()).unwrap();
+        assert!(parts::differing(&copy, &table).is_empty());
+
+        let firmware = firmware();
+        let radio = session
+            .switch_on(&firmware, &Controls::new(2, 6), &[])
+            .unwrap();
+        change_on_radio(&session, "max: -500", "max: -400");
+        let table = with_weight(&table, 70);
+        // The table has other mixes, but the output is what would be lost.
+        let (radio, sent) = session.send(radio, &firmware, &table, None).unwrap();
+        let Sent::Conflict(changes) = sent else {
+            panic!("the change on the radio was overwritten");
+        };
+        assert_eq!(changes.parts, [Part::Outputs]);
+        let mut table = table;
+        parts::take(&mut table, &changes.parts, &changes.model).unwrap();
+        let (_radio, sent) = session.send(radio, &firmware, &table, None).unwrap();
+        assert!(matches!(sent, Sent::Done));
+        let copy = Model::open(session.model_path()).unwrap();
+        assert_eq!(copy.outputs()[1].max, Limit::Tenths(600));
+        assert_eq!(copy.mixes()[0].weight, Amount::Percent(70));
+    }
+
+    #[test]
+    fn a_part_that_cannot_be_edited_stays_as_it_is() {
+        let card = TestCard::new();
+        // Uneven columns.
+        let odd = "limitData:\n   0:\n      max: -300\n     1:\n      max: -200\n";
+        card.write(&format!("{}{odd}", card.read()));
+        let table = with_weight(&card.model(), 70);
+        assert!(table.problem(Part::Outputs).is_some());
+        let session = Session::prepare(&card.folder, &table, &T15).unwrap();
+        let copy = fs::read_to_string(session.model_path()).unwrap();
+        assert!(copy.contains(odd) && copy.contains("weight: 70"));
+        assert!(matches!(session.read_back(), Ok(Readback::Same)));
+        change_on_radio(&session, odd, "limitData:\n   0:\n      max: -300\n");
+        assert!(matches!(session.read_back(), Ok(Readback::Same)));
     }
 
     #[test]
