@@ -904,7 +904,7 @@ impl Render for EntryForm {
 
 #[cfg(test)]
 mod tests {
-    use tx_workshop_model::Card;
+    use tx_workshop_model::{Card, Part};
 
     use super::*;
     use crate::test_card::TestCard;
@@ -983,11 +983,24 @@ mod tests {
 
     fn check_offered_on(card: &TestCard, page: &Page, number: u8) {
         // Between them, these offer everything.
-        for board in ["t15", "tx16smk3\nkeyLockEnabled: 1", "nb4p", "pl18"] {
+        const BOARDS: [&str; 7] = [
+            "t15",
+            "tx16smk3\nkeyLockEnabled: 1",
+            "nb4p",
+            "pl18",
+            "gx12",
+            "mt12",
+            "x9d+2019",
+        ];
+        for board in BOARDS {
             let radio = card.folder.join("RADIO/radio.yml");
             std::fs::write(radio, format!("board: {board}\n")).unwrap();
             let settings = Card::open(&card.folder).unwrap().radio_settings().unwrap();
-            assert!(settings.radio().is_some());
+            let radio = settings.radio().unwrap();
+            if page.part == Part::Helicopter && !radio.has_helicopter {
+                // Model setup leaves it out.
+                continue;
+            }
             let first = Document::new(card.model(), &settings);
             for (name, change) in changes(&layout(&first, page, number), 40) {
                 let mut chosen = first.clone();
