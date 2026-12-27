@@ -26,9 +26,7 @@ use crate::logical_switch::{
     NumberLimits, entry, number_range,
 };
 use crate::mix::{FLIGHT_MODES, MIXES, Mix, MixEdit, MixId, new_mix, shorten};
-use crate::names::{
-    MOST_GLOBAL_VARIABLES, Reading, SENSORS, Source, SourceKind, SourceNames, Stick,
-};
+use crate::names::{MOST_GLOBAL_VARIABLES, MOST_SENSORS, Reading, Source, SourceKind, SourceNames};
 use crate::output::{EXTENDED_LIMITS, OUTPUTS, Output, OutputEdit};
 use crate::part::{Part, PartProblem, ProblemKind};
 use crate::preflight::{
@@ -327,7 +325,7 @@ impl Model {
         };
         let mut kinds = vec![SourceKind::None];
         kinds.extend(self.inputs_in_use().into_iter().map(SourceKind::Input));
-        kinds.extend(Stick::ALL.map(SourceKind::Stick));
+        kinds.extend((hardware.radio.sticks.iter()).map(|stick| SourceKind::Stick(*stick)));
         kinds.extend(
             hardware
                 .knobs()
@@ -335,8 +333,11 @@ impl Model {
         );
         kinds.extend([SourceKind::Min, SourceKind::Max]);
         kinds.extend(hardware.switches().map(SourceKind::Switch));
-        kinds.extend((1..=6).map(SourceKind::Button));
-        kinds.push(SourceKind::ButtonGroup);
+        kinds.extend((hardware.flex_switches()).map(|(number, _)| SourceKind::FlexSwitch(number)));
+        if hardware.radio.buttons > 0 {
+            kinds.extend((1..=hardware.radio.buttons).map(SourceKind::Button));
+            kinds.push(SourceKind::ButtonGroup);
+        }
         kinds.extend((1..=hardware.radio.trims).map(SourceKind::Trim));
         kinds.extend((0..32).map(SourceKind::Channel));
         kinds.extend((0..hardware.radio.global_variables).map(SourceKind::GlobalVariable));
@@ -363,7 +364,7 @@ impl Model {
         add(SourceKind::Battery);
         add(SourceKind::Clock);
         for (sensor, _) in in_each(&lines, &nodes, "telemetrySensors", "label") {
-            if let Some(sensor) = sensor.parse().ok().filter(|n| *n < SENSORS) {
+            if let Some(sensor) = sensor.parse().ok().filter(|n| *n < hardware.radio.sensors) {
                 for reading in [Reading::Now, Reading::Lowest, Reading::Highest] {
                     add(SourceKind::Telemetry { sensor, reading });
                 }
@@ -403,12 +404,15 @@ impl Model {
             MOST_GLOBAL_VARIABLES,
             SourceKind::GlobalVariable,
         ));
-        names.extend(numbered("telemetrySensors", "label", SENSORS, |sensor| {
-            SourceKind::Telemetry {
+        names.extend(numbered(
+            "telemetrySensors",
+            "label",
+            MOST_SENSORS,
+            |sensor| SourceKind::Telemetry {
                 sensor,
                 reading: Reading::Now,
-            }
-        }));
+            },
+        ));
         names
     }
 
@@ -804,6 +808,8 @@ impl Model {
         let limits = Limits {
             override_channel: self.override_limit(),
             screens: self.screens(),
+            sensors: radio.sensors,
+            buttons: radio.buttons,
             variables: variables.iter().map(GlobalVariable::limits).collect(),
         };
         edit.apply(self.section_mut(&SPECIAL_FUNCTION_DATA), number, &limits)

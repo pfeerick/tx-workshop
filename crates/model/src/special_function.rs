@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::item::{check_name, normal_number};
 use crate::logical_switch::split_values;
 use crate::mix::switch_after_saving;
-use crate::names::{SENSORS, Source, SourceKind, Stick, Support, Switch};
+use crate::names::{Source, SourceKind, Stick, Support, Switch};
 use crate::radios::RadioType;
 use crate::section::{Layout, Reader, Section, SectionKind};
 
@@ -583,9 +583,10 @@ impl Action {
                 bad(range.contains(percent), error)
             }
             Action::Reset(ResetTarget::Timer(number)) => timer(number),
-            Action::Reset(ResetTarget::Sensor(number)) => {
-                bad(*number < SENSORS, "a sensor must be from 1 to 60")
-            }
+            Action::Reset(ResetTarget::Sensor(number)) => bad(
+                *number < limits.sensors,
+                "the radio doesn't have this sensor",
+            ),
             Action::SetTimer {
                 timer: number,
                 seconds,
@@ -625,9 +626,10 @@ impl Action {
                 (1..=limits.screens).contains(screen),
                 "the model doesn't have this screen",
             ),
-            Action::PressButton { button, .. } => {
-                bad((1..=6).contains(button), "a button must be from SW1 to SW6")
-            }
+            Action::PressButton { button, .. } => bad(
+                (1..=limits.buttons).contains(button),
+                "the radio doesn't have this button",
+            ),
             _ => Ok(()),
         }
     }
@@ -671,6 +673,8 @@ fn as_override(values: &str) -> (Action, bool) {
 pub(crate) struct Limits {
     pub override_channel: i32,
     pub screens: u8,
+    pub sensors: u8,
+    pub buttons: u8,
     /// Of all global variables.
     pub variables: Vec<RangeInclusive<i32>>,
 }

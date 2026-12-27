@@ -10,22 +10,29 @@ pub enum Analog {
     LeftStickUp,
     RightStickUp,
     RightStickAcross,
+    /// The wheel of a radio for cars, which has no sticks.
+    Steering,
+    /// The trigger of a radio for cars.
+    Trigger,
     /// A knob or slider, counted from 0.
     Knob(u8),
 }
 
 impl Analog {
-    const STICKS: usize = 4;
+    const STICKS: &[Analog] = &[
+        Analog::LeftStickAcross,
+        Analog::LeftStickUp,
+        Analog::RightStickUp,
+        Analog::RightStickAcross,
+    ];
+    const CAR: &[Analog] = &[Analog::Steering, Analog::Trigger];
+}
 
-    fn index(self) -> usize {
-        match self {
-            Analog::LeftStickAcross => 0,
-            Analog::LeftStickUp => 1,
-            Analog::RightStickUp => 2,
-            Analog::RightStickAcross => 3,
-            Analog::Knob(number) => Self::STICKS + usize::from(number),
-        }
-    }
+/// How far to turn a knob that has six fixed positions, for one of them counted
+/// from 0. This is the middle of what the radio takes for that position.
+pub fn fixed_position(position: u8) -> i16 {
+    let position = i16::from(position.min(5));
+    (2 * position + 1) * 1024 / 6 - 1024
 }
 
 /// A key next to the screen, by the module's number for it.
@@ -48,6 +55,9 @@ pub struct Switch(pub u8);
 /// Where the sticks, knobs and switches are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Controls {
+    /// The sticks, or what a radio for cars has instead.
+    sticks: &'static [Analog],
+    /// The sticks and then the knobs.
     analogs: Vec<i16>,
     switches: Vec<Position>,
 }
@@ -57,19 +67,38 @@ impl Controls {
     /// knobs and switches are those of the radio. Moving one that it doesn't
     /// have does nothing.
     pub fn new(knobs: usize, switches: usize) -> Self {
+        Self::with_sticks(Analog::STICKS, knobs, switches)
+    }
+
+    /// The same for a radio with a wheel and a trigger instead of sticks.
+    pub fn for_car(knobs: usize, switches: usize) -> Self {
+        Self::with_sticks(Analog::CAR, knobs, switches)
+    }
+
+    fn with_sticks(sticks: &'static [Analog], knobs: usize, switches: usize) -> Self {
         Self {
-            analogs: vec![0; Analog::STICKS + knobs],
+            sticks,
+            analogs: vec![0; sticks.len() + knobs],
             switches: vec![Position::Up; switches],
         }
     }
 
+    fn index(&self, input: Analog) -> Option<usize> {
+        match input {
+            Analog::Knob(number) => Some(self.sticks.len() + usize::from(number)),
+            _ => self.sticks.iter().position(|stick| *stick == input),
+        }
+    }
+
     pub fn analog(&self, input: Analog) -> i16 {
-        self.analogs.get(input.index()).copied().unwrap_or(0)
+        let analog = self.index(input).and_then(|index| self.analogs.get(index));
+        analog.copied().unwrap_or(0)
     }
 
     /// `position` goes from -1024 to 1024.
     pub fn set_analog(&mut self, input: Analog, position: i16) {
-        if let Some(analog) = self.analogs.get_mut(input.index()) {
+        let index = self.index(input);
+        if let Some(analog) = index.and_then(|index| self.analogs.get_mut(index)) {
             *analog = position.clamp(-1024, 1024);
         }
     }
@@ -104,4 +133,35 @@ pub enum Position {
     Up = -1,
     Middle = 0,
     Down = 1,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knobs_come_after_the_sticks() {
+        let raw = |mut controls: Controls| {
+            controls.set_analog(Analog::Knob(0), 1024);
+            controls.set_analog(Analog::Trigger, -1024);
+            controls.set_analog(Analog::LeftStickUp, -512);
+            controls.raw_analogs().collect::<Vec<_>>()
+        };
+        assert_eq!(raw(Controls::new(1, 0)), [2048, 1024, 2048, 2048, 4096]);
+        assert_eq!(raw(Controls::for_car(1, 0)), [2048, 0, 4096]);
+    }
+
+    #[test]
+    fn fixed_positions_are_well_inside_their_ranges() {
+        let mut controls = Controls::new(1, 0);
+        let raw = (0..6).map(|position| {
+            controls.set_analog(Analog::Knob(0), fixed_position(position));
+            controls.raw_analogs().last().unwrap()
+        });
+        // The ranges are 683 wide.
+        for (position, raw) in (0..).zip(raw) {
+            assert_eq!(raw / 683, position);
+            assert!((300..=383).contains(&(raw % 683)), "{raw}");
+        }
+    }
 }

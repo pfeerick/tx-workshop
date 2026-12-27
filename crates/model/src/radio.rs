@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use crate::names::{Source, SourceKind, SourceNames, Stick};
+use crate::names::{Source, SourceKind, SourceNames};
 use crate::radios::{Hardware, RadioType, T15};
 use crate::text::{Line, Node, encode, find, in_each, join_lines, parse, split_lines};
 
@@ -125,12 +125,9 @@ impl RadioSettings {
             settings: other,
         });
         groups.retain(|group| !group.settings.is_empty());
-        let set = |list| {
-            let types: Vec<_> = in_each(&lines, &nodes, list, "type").collect();
-            move |name: &str| {
-                let found = types.iter().find(|(control, _)| control == name);
-                found.map(|(_, kind)| kind.clone())
-            }
+        let set = |list: &str, control: &str, setting: &str| {
+            in_each(&lines, &nodes, list, setting)
+                .find_map(|(name, value)| (name == control).then_some(value))
         };
         let text = |key| file.get(key).filter(|value| !value.is_empty());
         RadioSettings {
@@ -148,17 +145,12 @@ impl RadioSettings {
                     .map(|(source, name)| (Source::parse(&source).kind, name))
                     .chain(in_each(&lines, &nodes, "sticksConfig", "name").filter_map(
                         |(number, name)| {
-                            let stick = Stick::ALL.get(number.parse::<usize>().ok()?)?;
+                            let stick = radio.sticks.get(number.parse::<usize>().ok()?)?;
                             Some((SourceKind::Stick(*stick), name))
                         },
                     )),
             ),
-            hardware: Hardware::new(
-                radio,
-                set("switchConfig"),
-                set("potsConfig"),
-                text("keyLockEnabled").as_deref() == Some("1"),
-            ),
+            hardware: Hardware::new(radio, set, text("keyLockEnabled").as_deref() == Some("1")),
         }
     }
 
@@ -264,11 +256,13 @@ fn nested_text(
         ("calib", "LV") => ("Left stick, up", None),
         ("calib", "RV") => ("Right stick, up", None),
         ("calib", "RH") => ("Right stick, across", None),
+        ("calib", "ST") => ("Steering", None),
+        ("calib", "TH") => ("Throttle", None),
         ("calib", "mid") => ("Middle", None),
         ("calib", "spanNeg") => ("Range below the middle", None),
         ("calib", "spanPos") => ("Range above the middle", None),
         ("sticksConfig", _) if rest.is_empty() => {
-            let stick = key.parse().ok().and_then(|n: usize| Stick::ALL.get(n));
+            let stick = key.parse().ok().and_then(|n: usize| radio.sticks.get(n));
             return (stick.map(|s| s.label().to_owned()), None);
         }
         ("switchConfig" | "potsConfig" | "sticksConfig", "name") => ("Name", None),
@@ -297,6 +291,10 @@ fn nested_text(
                 "slider" => Some("Slider"),
                 "with_detent" => Some("With centre click"),
                 "without_detent" => Some("Without centre click"),
+                "multipos_switch" => Some("6 positions"),
+                "axis_x" => Some("Joystick, across"),
+                "axis_y" => Some("Joystick, up"),
+                "switch" => Some("Switch"),
                 _ => None,
             },
         ),
@@ -310,7 +308,7 @@ fn nested_text(
         ),
         ("trainer", "mix") => ("Controls", None),
         ("trainer", _) if rest == "mix" => {
-            let stick = key.parse().ok().and_then(|n: usize| Stick::ALL.get(n));
+            let stick = key.parse().ok().and_then(|n: usize| radio.sticks.get(n));
             return (stick.map(|s| s.label().to_owned()), None);
         }
         ("trainer", "srcChn") => {
