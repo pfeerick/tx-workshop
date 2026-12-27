@@ -540,3 +540,35 @@ fn damaged_files_are_kept_as_they_are() {
         }
     }
 }
+
+#[test]
+fn what_the_radio_drops_by_itself_is_restored() {
+    let sent = model(RADIO);
+    // What a radio makes of these mixes when it saves them.
+    let saved = text(&sent)
+        .replace("   futureSetting: 7\n", "")
+        .replace("weight: GV1", "weight: \"gv(0)\"")
+        .replace("srcRaw: SL1", "srcRaw: \"NONE\"");
+    let mut untouched = model(saved.clone());
+    assert!(!untouched.has_same_mixes(&sent));
+    untouched.restore_lost_settings(&sent);
+    assert!(untouched.has_same_mixes(&sent));
+
+    // A person changed one mix and deleted another.
+    let mut changed = model(saved.replace("swtch: \"!SA2\"", "swtch: \"SB0\""));
+    changed.delete_mix(changed.mixes()[0].id).unwrap();
+    changed.restore_lost_settings(&sent);
+    let mixes = changed.mixes();
+    assert_eq!(mixes.len(), 2);
+    assert_eq!(mixes[0].switch.to_string(), "SB0");
+    assert_eq!(mixes[1].source.to_string(), "SL1");
+}
+
+#[test]
+fn a_changed_control_is_not_taken_for_a_dropped_one() {
+    let sent = model(RADIO);
+    // The T15 has this source, so a person must have removed it.
+    let mut saved = model(RADIO.replace("srcRaw: ch(4)", "srcRaw: NONE"));
+    saved.restore_lost_settings(&sent);
+    assert!(!saved.has_same_mixes(&sent));
+}
