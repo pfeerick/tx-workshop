@@ -352,6 +352,16 @@ impl Reader<'_> {
         self.node(path)
             .map_or_else(String::new, |node| node.text(self.lines))
     }
+
+    /// The last of some settings at a path that has a value, and that value.
+    pub fn last_of<'k>(&self, path: &[&str], keys: &[&'k str]) -> Option<(&'k str, String)> {
+        let settings = self.node(path)?.children.iter().rev();
+        let mut found = settings.filter_map(|node| {
+            let key = keys.iter().find(|key| node.key.as_deref() == Some(**key))?;
+            Some((*key, node.text(self.lines)))
+        });
+        found.find(|(_, value)| !value.is_empty())
+    }
 }
 
 fn meaning_of(kind: &SectionKind, lines: &[Line]) -> Meaning {

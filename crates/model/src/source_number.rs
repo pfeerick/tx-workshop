@@ -3,9 +3,9 @@
 //! The numbers that radios give their sources.
 //!
 //! A model file names its sources, except for those that a mixer script uses.
-//! There it has the source's place in the radio's own list, which differs from
-//! one type of radio to another. The lists were read off the simulators of all
-//! 49 radios.
+//! There the radio writes the source's place in its own list, which differs from
+//! one type of radio and from one firmware version to another. The lists were
+//! read off the simulators of all 49 radios.
 
 use crate::names::{Reading, Source, SourceKind, SwitchLetter};
 use crate::radios::RadioType;
@@ -65,6 +65,14 @@ impl OtherSources {
         trims: 8,
         ..OtherSources::TILT_AND_SPACE_MOUSE
     };
+}
+
+/// The firmware version of the simulators that the lists come from.
+const FIRMWARE: &str = "3.1.0";
+
+/// Whether the numbers in a file from this firmware version are known.
+pub(crate) fn has_known_numbers(firmware: &str) -> bool {
+    firmware == FIRMWARE
 }
 
 const STICK_PLACES: usize = 4;

@@ -28,7 +28,7 @@ use crate::logical_switch::{
     NumberLimits, entry, number_range, split_values,
 };
 use crate::mix::{FLIGHT_MODES, MIXES, Mix, MixEdit, MixId, new_mix, shorten};
-use crate::mixer_script::{MixerScript, MixerScriptEdit, SCRIPT_DATA, ScriptState, ScriptValue};
+use crate::mixer_script::{MixerScript, MixerScriptEdit, SCRIPT_DATA, ScriptValue};
 use crate::module_setup::{
     FAILSAFE_DATA, FailsafePosition, MODULE_DATA, ModuleEdit, ModuleSetting, ModuleSetup,
     is_arming_switch, receiver_path,
@@ -1348,8 +1348,9 @@ impl Model {
 
     fn read_scripts(&self, radio: &RadioType, files: Option<&[ScriptFile]>) -> Vec<MixerScript> {
         let reader = self.section(&SCRIPT_DATA).reader();
+        let firmware = self.firmware_version().unwrap_or_default();
         (0..radio.mixer_scripts())
-            .map(|number| MixerScript::read(&reader, number, radio, files))
+            .map(|number| MixerScript::read(&reader, number, radio, files, &firmware))
             .collect()
     }
 
@@ -1361,7 +1362,9 @@ impl Model {
         hardware: &Hardware,
     ) -> Result<(), Error> {
         self.check_editable(Part::Scripts)?;
-        edit.apply(self.section_mut(&SCRIPT_DATA), number, hardware)
+        let scripts = self.mixer_scripts(hardware);
+        let section = self.section_mut(&SCRIPT_DATA);
+        edit.apply(section, &scripts, number, hardware)
     }
 
     /// Removes a script, counted from 0. The others keep their numbers, and what
@@ -1376,8 +1379,8 @@ impl Model {
     }
 
     /// The parts of the model that use an output of a script, counted from 0.
-    /// This can't tell for the inputs of other scripts whose state is
-    /// [`ScriptState::Unclear`].
+    /// This can't tell for the inputs of other scripts that have only a number:
+    /// [`ScriptValue::Stored`] and [`ScriptValue::NumberedSource`].
     pub fn mixer_script_uses(&self, number: u8, hardware: &Hardware) -> Vec<Part> {
         let is_source = |source: &Source| {
             matches!(source.kind,
@@ -1400,14 +1403,12 @@ impl Model {
     }
 
     /// How many inputs and outputs the model's scripts have together, as far as
-    /// that is known. Warn about more than
-    /// [`MAX_SCRIPT_LINKS`](crate::MAX_SCRIPT_LINKS).
+    /// that is known: it leaves out scripts whose state isn't
+    /// [`Known`](crate::ScriptState::Known). An edit can't take it above
+    /// [`MAX_SCRIPT_LINKS`](crate::MAX_SCRIPT_LINKS), but warn if a file does.
     pub fn script_links(&self, hardware: &Hardware) -> usize {
-        let scripts = self.mixer_scripts(hardware).into_iter();
-        let known = scripts.filter(|script| script.state == ScriptState::Known);
-        known
-            .map(|script| script.inputs.len() + script.outputs.len())
-            .sum()
+        let scripts = self.mixer_scripts(hardware);
+        scripts.iter().map(MixerScript::links).sum()
     }
 
     /// Whether the radio shows a page for this model.
