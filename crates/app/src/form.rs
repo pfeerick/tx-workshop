@@ -19,8 +19,8 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{
-    Amount, CURVES, CustomCurve, FLIGHT_MODES, MAX_INPUT_NAME_BYTES, MAX_NAME_BYTES, Model,
-    PartProblem, RadioType, Source, SourceKind, SourceNames, Switch, SwitchKind,
+    Amount, CURVES, CustomCurve, FLIGHT_MODES, MAX_NAME_BYTES, Model, PartProblem, RadioType,
+    Source, SourceKind, SourceNames, Switch, SwitchKind,
 };
 
 use crate::describe;
@@ -320,10 +320,31 @@ pub fn paste_what_fits(field: Input, input: &Entity<InputState>, limit: Limit) -
 }
 
 /// The text fields of a form.
-#[derive(Default)]
-pub struct Inputs(BTreeMap<Field, Entity<InputState>>);
+pub struct Inputs {
+    fields: BTreeMap<Field, Entity<InputState>>,
+    /// The longest name that the radio takes in [`Field::Name`].
+    longest_name: usize,
+    /// The same for [`Field::InputName`].
+    longest_input_name: usize,
+}
 
 impl Inputs {
+    pub fn new(longest_name: usize, radio: &RadioType) -> Inputs {
+        Inputs {
+            fields: BTreeMap::new(),
+            longest_name,
+            longest_input_name: radio.input_name_bytes,
+        }
+    }
+
+    fn limit(&self, field: Field) -> Option<Limit> {
+        match field {
+            Field::Name => Some(Limit::Radio(self.longest_name)),
+            Field::InputName => Some(Limit::Radio(self.longest_input_name)),
+            _ => None,
+        }
+    }
+
     /// Adds a field. `typed` gets every change of its text.
     pub fn add<E: 'static>(
         &mut self,
@@ -333,8 +354,9 @@ impl Inputs {
         cx: &mut Context<E>,
         typed: impl Fn(&mut E, Field, &str, &mut Context<E>) + 'static,
     ) -> Subscription {
-        let input = cx.new(|cx| text_state(text, field_limit(field), window, cx));
-        self.0.insert(field, input.clone());
+        let limit = self.limit(field);
+        let input = cx.new(|cx| text_state(text, limit, window, cx));
+        self.fields.insert(field, input.clone());
         cx.subscribe(&input, move |this, input, event, cx| {
             if let InputEvent::Change = event {
                 let text = input.read(cx).value();
@@ -345,26 +367,18 @@ impl Inputs {
 
     /// Fills a field without this counting as typing.
     pub fn set(&self, field: Field, text: String, window: &mut Window, cx: &mut App) {
-        self.0[&field].update(cx, |input, cx| input.set_value(text, window, cx));
+        self.fields[&field].update(cx, |input, cx| input.set_value(text, window, cx));
     }
 
     pub fn show(&self, field: Field, unit: &'static str, errors: &Errors, cx: &App) -> gpui::Div {
         text_field(
-            &self.0[&field],
+            &self.fields[&field],
             field_name(field),
             unit,
-            field_limit(field),
+            self.limit(field),
             errors.has(field),
             cx,
         )
-    }
-}
-
-fn field_limit(field: Field) -> Option<Limit> {
-    match field {
-        Field::Name => Some(Limit::Radio(MAX_NAME_BYTES)),
-        Field::InputName => Some(Limit::Radio(MAX_INPUT_NAME_BYTES)),
-        _ => None,
     }
 }
 

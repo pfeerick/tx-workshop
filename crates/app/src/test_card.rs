@@ -90,9 +90,10 @@ impl TestCard {
 
     /// Changes the radio's settings.
     pub fn change_radio(&self, from: &str, to: &str) {
-        assert!(RADIO.contains(from));
         let path = self.folder.join("RADIO/radio.yml");
-        fs::write(path, RADIO.replace(from, to)).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from));
+        fs::write(path, text.replace(from, to)).unwrap();
     }
 
     pub fn write(&self, text: &str) {

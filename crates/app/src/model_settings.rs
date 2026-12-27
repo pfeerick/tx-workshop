@@ -184,6 +184,12 @@ fn general(model: &Described) -> Layout {
         radio.model_name_bytes,
         move |name| set(SetupEdit::Name(name)),
     );
+    if !radio.has_labels() {
+        return Layout {
+            rows: vec![vec![name.medium()]],
+            ..Layout::default()
+        };
+    }
     let labels = Control::text("Labels", model.setup.labels.join(", "), "", move |text| {
         let labels = text.split(',').map(str::trim);
         let labels = labels.filter(|label| !label.is_empty());

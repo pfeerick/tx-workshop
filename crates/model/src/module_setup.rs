@@ -1099,7 +1099,7 @@ mod tests {
     use crate::trainer::TrainerMode;
 
     fn names(board: &str) -> Vec<(i32, String)> {
-        let mut radios = RadioType::DESCRIBED.iter();
+        let mut radios = RadioType::ALL.iter();
         let radio = radios.find(|radio| radio.board == board).unwrap();
         let speeds = radio.external_speeds().into_iter();
         speeds
@@ -1142,7 +1142,7 @@ mod tests {
     /// What the simulated radios offered for the trainer (2026-12-27).
     #[test]
     fn some_radios_take_ppm_in_the_bay() {
-        let radios = RadioType::DESCRIBED.iter();
+        let radios = RadioType::ALL.iter();
         let radios = radios.filter(|radio| radio.modules.has_ppm_trainer_in_bay);
         let mut boards: Vec<_> = radios.map(|radio| radio.board).collect();
         boards.sort_unstable();
@@ -1152,7 +1152,7 @@ mod tests {
     }
 
     fn hardware(board: &str) -> Hardware {
-        let mut radios = RadioType::DESCRIBED.iter();
+        let mut radios = RadioType::ALL.iter();
         let radio = radios.find(|radio| radio.board == board).unwrap();
         let mut hardware = Hardware::new(radio, |_, _, _| None, OtherSettings::default());
         hardware.has_antenna_per_model = true;

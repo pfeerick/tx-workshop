@@ -3,8 +3,7 @@
 //! The Flight modes screen.
 
 use tx_workshop_model::{
-    FlightMode, FlightModeEdit, FlightModeTrim, GlobalValue, MAX_FLIGHT_MODE_NAME_BYTES, Model,
-    Part, TRIMS, TrimUse,
+    FlightMode, FlightModeEdit, FlightModeTrim, GlobalValue, Model, Part, TRIMS, TrimUse,
 };
 
 use crate::describe::{self, Described};
@@ -185,7 +184,7 @@ fn form(document: &Document, number: u8) -> Layout {
     let mut first = vec![Control::name(
         "Name",
         &mode.name,
-        MAX_FLIGHT_MODE_NAME_BYTES,
+        radio.flight_mode_name_bytes,
         move |name| set(FlightModeEdit::Name(name)),
     )];
     if number != 0 {

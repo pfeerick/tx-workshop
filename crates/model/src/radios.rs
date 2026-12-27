@@ -156,12 +156,9 @@ pub struct RadioType {
 }
 
 impl RadioType {
-    /// Every radio that the app offers, by name.
-    pub const ALL: &'static [&'static RadioType] = radio_list::ALL;
-
-    /// Every radio that this library describes. The ones that aren't in
-    /// [`ALL`](Self::ALL) wait for the app's screens to show their controls.
-    pub const DESCRIBED: &'static [&'static RadioType] = &{
+    /// Every radio with a simulator module: the ones with colour by name, and
+    /// then the others.
+    pub const ALL: &'static [&'static RadioType] = &{
         const COLOUR: &[&RadioType] = radio_list::ALL;
         const PLAIN: &[&RadioType] = plain_radio_list::ALL;
         let mut all = [COLOUR[0]; COLOUR.len() + PLAIN.len()];
@@ -419,10 +416,10 @@ mod tests {
 
     #[test]
     fn describes_every_radio_once() {
-        assert_eq!(RadioType::DESCRIBED.len(), 49);
-        let boards: HashSet<_> = RadioType::DESCRIBED.iter().map(|r| r.board).collect();
+        assert_eq!(RadioType::ALL.len(), 49);
+        let boards: HashSet<_> = RadioType::ALL.iter().map(|r| r.board).collect();
         assert_eq!(boards.len(), 49);
-        for radio in RadioType::DESCRIBED {
+        for radio in RadioType::ALL {
             let board = radio.board.replace('+', "%2B");
             assert!(radio.simulator_address.contains(&board));
             assert!(radio.name.ends_with(radio.short_name), "{}", radio.name);
@@ -435,7 +432,7 @@ mod tests {
     #[test]
     fn some_letters_and_buttons_are_special() {
         let find = |board| {
-            let mut all = RadioType::DESCRIBED.iter();
+            let mut all = RadioType::ALL.iter();
             *all.find(|radio| radio.board == board).unwrap()
         };
         let access = find("x7access");
@@ -473,7 +470,7 @@ mod tests {
         assert!(!offers(&GX12, PlainAction::DisableTouch));
         assert!(offers(&GX12, PlainAction::DisableKeys));
         assert!(offers(&GX12, PlainAction::DisableAmplifier));
-        let x9e = RadioType::DESCRIBED.iter().find(|r| r.board == "x9e");
+        let x9e = RadioType::ALL.iter().find(|r| r.board == "x9e");
         assert!(!offers(x9e.unwrap(), PlainAction::DisableAmplifier));
     }
 

@@ -11,8 +11,8 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, Sizable, checkbox::Checkbox, h_flex, select::Select};
 use tx_workshop_model::{
-    Amount, CHANNELS, MAX_INPUT_PERCENT, MAX_PERCENT, Mix, MixEdit, MixId, Multiplex, Source,
-    SourceKind, Switch, SwitchKind,
+    Amount, CHANNELS, MAX_INPUT_PERCENT, MAX_NAME_BYTES, MAX_PERCENT, Mix, MixEdit, MixId,
+    Multiplex, Source, SourceKind, Switch, SwitchKind,
 };
 
 use crate::curve_field::{CurveEvent, CurveField, with_amount};
@@ -157,7 +157,8 @@ impl MixEditor {
             ),
             (Field::Name, mix.name.clone()),
         ];
-        let mut inputs = Inputs::default();
+        let radio = document.read(cx).hardware().radio;
+        let mut inputs = Inputs::new(MAX_NAME_BYTES, radio);
         for (field, text) in texts {
             subscriptions.push(inputs.add(field, text, window, cx, Self::type_in));
         }

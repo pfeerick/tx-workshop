@@ -351,10 +351,25 @@ impl Render for MixTable {
 
 /// A sign on a mix that won't do what it seems to.
 fn warning(index: usize, line: &Line, radio: &RadioType, cx: &App) -> Option<AnyElement> {
-    let text = form::missing(&line.mix.missing_on(radio), radio).or_else(|| {
-        let none = line.mix.source.is_none();
-        none.then(|| "This mix has no effect until it has a source.".to_owned())
-    })?;
+    let mut texts = Vec::new();
+    if line.unreached {
+        texts.push(format!(
+            "The {} never gets to this mix, because it stops at one above that has no source \
+             it can use.",
+            radio.short_name
+        ));
+    }
+    texts.extend(form::missing(&line.mix.missing_on(radio), radio));
+    if line.mix.source.is_none() {
+        texts.push("This mix has no effect until it has a source.".to_owned());
+        if !radio.has_colour_screen {
+            texts.push("The mixes after it have none either.".to_owned());
+        }
+    }
+    if texts.is_empty() {
+        return None;
+    }
+    let text = texts.join(" ");
     Some(form::sign(("warning", index), text, cx))
 }
 
