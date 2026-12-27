@@ -7,10 +7,12 @@ use std::fs;
 use std::io::Result;
 use std::path::{Path, PathBuf};
 
+use crate::form::Limit;
 use tx_workshop_model::{Card, RadioSettings, RadioType};
 
 /// The names that the app shows are short. This only keeps the file sensible.
 pub const MAX_NAME: usize = 60;
+pub const NAME_LIMIT: Limit = Limit::Letters(MAX_NAME);
 
 /// One of the person's transmitters. Different ones can have the same folder,
 /// because a card reader shows every card in the same place.

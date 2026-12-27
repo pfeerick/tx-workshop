@@ -144,10 +144,12 @@ fn form(document: &Document, number: u8) -> Layout {
 fn general(model: &Described) -> Layout {
     let radio = model.radio;
     let set = move |edit| move |model: &mut Model| model.edit_setup(edit, radio);
-    let name = Control::text("Name", model.setup.name.clone(), "", move |text| {
-        let name = form::name(text, radio.model_name_bytes)?;
-        Ok(set(SetupEdit::Name(name)))
-    });
+    let name = Control::name(
+        "Name",
+        &model.setup.name,
+        radio.model_name_bytes,
+        move |name| set(SetupEdit::Name(name)),
+    );
     let labels = Control::text("Labels", model.setup.labels.join(", "), "", move |text| {
         let labels = text.split(',').map(str::trim);
         let labels = labels.filter(|label| !label.is_empty());

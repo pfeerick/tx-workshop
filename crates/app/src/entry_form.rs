@@ -27,7 +27,7 @@ use tx_workshop_model::{CustomCurve, Error, Model, Source, SourceKind, Switch, S
 use crate::curve_drawing;
 use crate::document::{Document, Typing};
 use crate::entry_table::Page;
-use crate::form::{self, Choice, Choices, Closed, hint, labelled, row};
+use crate::form::{self, Choice, Choices, Closed, Limit, hint, labelled, row};
 
 /// A change to the model.
 pub type Change = Box<dyn FnOnce(&mut Model) -> Result<(), Error>>;
@@ -114,6 +114,7 @@ enum Kind {
     Text {
         text: String,
         unit: &'static str,
+        limit: Option<Limit>,
         parse: Parse,
     },
     Choose {
@@ -145,8 +146,31 @@ impl Control {
         C: FnOnce(&mut Model) -> Result<(), Error> + 'static,
     {
         let parse: Parse = Rc::new(move |text| parse(text).map(boxed));
-        let kind = Kind::Text { text, unit, parse };
+        let kind = Kind::Text {
+            text,
+            unit,
+            limit: None,
+            parse,
+        };
         Control::new(title, kind)
+    }
+
+    /// A field for a name of up to `longest` of the radio's letters.
+    pub fn name<C>(
+        title: &'static str,
+        name: &str,
+        longest: usize,
+        change: impl Fn(String) -> C + 'static,
+    ) -> Control
+    where
+        C: FnOnce(&mut Model) -> Result<(), Error> + 'static,
+    {
+        let parse = move |text: &str| form::name(text, longest).map(&change);
+        let mut control = Control::text(title, name.to_owned(), "", parse);
+        if let Kind::Text { limit, .. } = &mut control.kind {
+            *limit = Some(Limit::Radio(longest));
+        }
+        control
     }
 
     /// A list. If `current` isn't in it, the list shows nothing.
@@ -397,9 +421,9 @@ impl EntryForm {
         for control in self.layout.rows.iter().flatten() {
             let title = control.title;
             let state = match &control.kind {
-                Kind::Text { text, .. } => {
-                    let text = text.clone();
-                    let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
+                Kind::Text { text, limit, .. } => {
+                    let (text, limit) = (text.clone(), *limit);
+                    let input = cx.new(|cx| form::text_state(text, limit, window, cx));
                     let typed = cx.subscribe(&input, move |this, input, event, cx| {
                         if let InputEvent::Change = event {
                             let text = input.read(cx).value();
@@ -585,9 +609,9 @@ impl EntryForm {
     fn control(&self, control: &Control, cx: &mut Context<Self>) -> Option<AnyElement> {
         let title = control.title;
         let element = match (&control.kind, self.states.get(title)?) {
-            (Kind::Text { unit, .. }, State::Text(input)) => {
+            (Kind::Text { unit, limit, .. }, State::Text(input)) => {
                 let error = self.errors.contains_key(title);
-                form::text_field_of_width(control.width, input, title, unit, error, cx)
+                form::text_field_of_width(control.width, input, title, unit, *limit, error, cx)
                     .into_any_element()
             }
             (Kind::Choose { check, .. }, State::Choose(list)) => h_flex()
@@ -681,7 +705,7 @@ impl Render for EntryForm {
 
 #[cfg(test)]
 mod tests {
-    use tx_workshop_model::{RadioSettings, TX16S_MK3};
+    use tx_workshop_model::RadioSettings;
 
     use super::*;
     use crate::test_card::TestCard;
@@ -745,11 +769,9 @@ mod tests {
     fn check_offered_for(page: &Page, number: u8) {
         let card = TestCard::new();
         // Between them, these offer everything.
-        for board in ["", "board: tx16smk3\nkeyLockEnabled: 1\n"] {
-            let settings = RadioSettings::from_bytes(board.as_bytes());
-            if !board.is_empty() {
-                assert_eq!(settings.radio(), Some(&TX16S_MK3));
-            }
+        for board in ["t15", "tx16smk3\nkeyLockEnabled: 1", "nb4p", "pl18"] {
+            let settings = RadioSettings::from_bytes(format!("board: {board}\n").as_bytes());
+            assert!(settings.radio().is_some());
             let first = Document::new(card.model(), &settings);
             for (name, change) in changes(&layout(&first, page, number)) {
                 let mut chosen = first.clone();

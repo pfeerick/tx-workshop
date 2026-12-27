@@ -181,10 +181,12 @@ fn form(document: &Document, number: u8) -> Layout {
         return Layout::default();
     };
     let set = move |edit| move |model: &mut Model| model.edit_flight_mode(number, edit, radio);
-    let mut first = vec![Control::text("Name", mode.name.clone(), "", move |text| {
-        let name = form::name(text, MAX_FLIGHT_MODE_NAME_BYTES)?;
-        Ok(set(FlightModeEdit::Name(name)))
-    })];
+    let mut first = vec![Control::name(
+        "Name",
+        &mode.name,
+        MAX_FLIGHT_MODE_NAME_BYTES,
+        move |name| set(FlightModeEdit::Name(name)),
+    )];
     if number != 0 {
         let change = move |switch| set(FlightModeEdit::Switch(switch));
         first.push(Control::switch(

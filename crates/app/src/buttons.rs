@@ -193,9 +193,8 @@ fn form(document: &Document, number: u8) -> Layout {
     });
     let kinds = form::with_current(kinds.collect(), button.kind, || "Unknown".into());
     let mut first = vec![
-        Control::text("Name", button.name.clone(), "", move |text| {
-            let name = form::name(text, MAX_BUTTON_NAME_BYTES)?;
-            Ok(set(ButtonEdit::Name(name)))
+        Control::name("Name", &button.name, MAX_BUTTON_NAME_BYTES, move |name| {
+            set(ButtonEdit::Name(name))
         }),
         Control::choose("Type", kinds, &button.kind, move |kind| {
             set(ButtonEdit::Kind(kind.unwrap_or(ButtonKind::None)))

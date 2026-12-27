@@ -22,7 +22,7 @@ use tx_workshop_model::{ModuleType, NewCard, RadioType, STICK_MODES, T15};
 use crate::form::{self, Choice, Choices, hint, labelled};
 use crate::session::{self, Places};
 use crate::simulators::Simulators;
-use crate::transmitters::{self, MAX_NAME, Transmitter};
+use crate::transmitters::{self, NAME_LIMIT, Transmitter};
 
 pub enum NewEvent {
     /// Its card is made, and it is in the list.
@@ -122,7 +122,9 @@ impl NewTransmitterForm {
         let radio = radios.find(|radio| simulators.read(cx).has(radio));
         let radio = radio.unwrap_or(&T15);
         let choices = NewCard::usual(radio);
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder(radio.name));
+        let name = cx.new(|cx| {
+            form::text_state(String::new(), Some(NAME_LIMIT), window, cx).placeholder(radio.name)
+        });
         let radios = RadioType::ALL.iter();
         let radios = radios.map(|radio| Choice::new(radio.name, *radio));
         let radios = form::select(radios, Some(radio), true, window, cx);
@@ -228,11 +230,6 @@ impl NewTransmitterForm {
 
     fn make(&mut self, cx: &mut Context<Self>) {
         let name = self.typed_name(cx);
-        if name.chars().count() > MAX_NAME {
-            self.error = Some(format!("A name can have up to {MAX_NAME} characters.").into());
-            cx.notify();
-            return;
-        }
         let radio = self.radio;
         let (firmware, changes) = self.simulators.read(cx).firmware(radio);
         let places = cx.global::<Places>().clone();
@@ -326,6 +323,7 @@ impl Render for NewTransmitterForm {
         let folder = folder.display().to_string();
         let width = px(235.);
         let name = Input::new(&self.name).small().aria_label("Name");
+        let name = form::paste_what_fits(name, &self.name, NAME_LIMIT);
         let radio = Select::new(&self.radios)
             .small()
             .w(width)
