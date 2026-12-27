@@ -539,6 +539,17 @@ impl SimulatorPanel {
         );
     }
 
+    #[cfg(test)]
+    pub fn prepare(&mut self, folder: &std::path::Path, table: &Model) {
+        let radio = self.hardware.radio;
+        self.session = Some(Session::prepare(folder, table, radio).unwrap());
+    }
+
+    /// The labels of the model that the radio was given.
+    pub fn sent_labels(&self) -> Option<Vec<String>> {
+        Some(self.session.as_ref()?.sent.as_ref()?.labels())
+    }
+
     /// The table has taken over what was changed in this model on the radio.
     pub fn changes_used(&mut self, model: Model, cx: &mut Context<Self>) {
         if let Some(session) = &mut self.session {
@@ -1062,9 +1073,7 @@ mod tests {
         px,
     };
 
-    use tx_workshop_model::{RadioType, T15, TX16S_MK3};
-
-    use tx_workshop_model::ButtonEdit;
+    use tx_workshop_model::{ButtonEdit, RadioType, T15, TX16S_MK3};
 
     use super::*;
     use crate::session::tests::{STAND_IN, own_folder};
