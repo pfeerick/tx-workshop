@@ -27,9 +27,14 @@ pub enum Stick {
     Elevator,
     Throttle,
     Aileron,
+    /// The wheel of a radio for cars.
+    Steering,
+    /// The trigger of a radio for cars.
+    Trigger,
 }
 
 impl Stick {
+    /// Those of a radio for aircraft.
     pub const ALL: [Stick; 4] = [
         Stick::Rudder,
         Stick::Elevator,
@@ -37,12 +42,17 @@ impl Stick {
         Stick::Aileron,
     ];
 
+    /// Those of a radio for cars.
+    pub const CAR: [Stick; 2] = [Stick::Steering, Stick::Trigger];
+
     fn code(self) -> &'static str {
         match self {
             Stick::Rudder => "Rud",
             Stick::Elevator => "Ele",
             Stick::Throttle => "Thr",
             Stick::Aileron => "Ail",
+            Stick::Steering => "ST",
+            Stick::Trigger => "TH",
         }
     }
 
@@ -53,11 +63,13 @@ impl Stick {
             Stick::Elevator => "Elevator",
             Stick::Throttle => "Throttle",
             Stick::Aileron => "Aileron",
+            Stick::Steering => "Steering",
+            Stick::Trigger => "Throttle",
         }
     }
 }
 
-/// SA to SJ. No radio has them all.
+/// SA to SR. No radio but the largest has them all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SwitchLetter {
     A,
@@ -70,10 +82,18 @@ pub enum SwitchLetter {
     H,
     I,
     J,
+    K,
+    L,
+    M,
+    N,
+    O,
+    P,
+    Q,
+    R,
 }
 
 impl SwitchLetter {
-    pub const ALL: [SwitchLetter; 10] = [
+    pub const ALL: [SwitchLetter; 18] = [
         SwitchLetter::A,
         SwitchLetter::B,
         SwitchLetter::C,
@@ -84,6 +104,14 @@ impl SwitchLetter {
         SwitchLetter::H,
         SwitchLetter::I,
         SwitchLetter::J,
+        SwitchLetter::K,
+        SwitchLetter::L,
+        SwitchLetter::M,
+        SwitchLetter::N,
+        SwitchLetter::O,
+        SwitchLetter::P,
+        SwitchLetter::Q,
+        SwitchLetter::R,
     ];
 }
 
@@ -96,40 +124,72 @@ impl fmt::Display for SwitchLetter {
 
 /// A knob or slider, by its name in the file. The radio can show another name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[allow(non_camel_case_types)]
 pub enum Knob {
     P1,
     P2,
+    P3,
+    P4,
     SL1,
     SL2,
+    SL3,
+    SL4,
     EXT1,
     EXT2,
+    EXT3,
+    EXT4,
+    /// One direction of a small joystick.
+    JSx,
+    JSy,
 }
 
 impl Knob {
-    const ALL: [Knob; 6] = [
+    const ALL: [Knob; 14] = [
         Knob::P1,
         Knob::P2,
+        Knob::P3,
+        Knob::P4,
         Knob::SL1,
         Knob::SL2,
+        Knob::SL3,
+        Knob::SL4,
         Knob::EXT1,
         Knob::EXT2,
+        Knob::EXT3,
+        Knob::EXT4,
+        Knob::JSx,
+        Knob::JSy,
     ];
 
-    pub(crate) fn code(self) -> &'static str {
+    pub(crate) const fn code(self) -> &'static str {
         match self {
             Knob::P1 => "P1",
             Knob::P2 => "P2",
+            Knob::P3 => "P3",
+            Knob::P4 => "P4",
             Knob::SL1 => "SL1",
             Knob::SL2 => "SL2",
+            Knob::SL3 => "SL3",
+            Knob::SL4 => "SL4",
             Knob::EXT1 => "EXT1",
             Knob::EXT2 => "EXT2",
+            Knob::EXT3 => "EXT3",
+            Knob::EXT4 => "EXT4",
+            Knob::JSx => "JSx",
+            Knob::JSy => "JSy",
         }
     }
 }
 
 /// The most trims and global variables that any radio has.
-pub(crate) const MOST_TRIMS: u8 = 6;
+pub(crate) const MOST_TRIMS: u8 = 8;
 pub(crate) const MOST_GLOBAL_VARIABLES: u8 = 15;
+/// The most buttons that any radio has.
+const MOST_BUTTONS: u8 = 6;
+/// The most switches that a radio can make from knobs and sliders.
+const MOST_FLEX_SWITCHES: u8 = 2;
+/// The positions of a knob that has fixed ones.
+pub(crate) const KNOB_POSITIONS: u8 = 6;
 
 /// What a mix, a weight or an offset takes its value from.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -150,6 +210,8 @@ pub enum SourceKind {
     Min,
     Max,
     Switch(SwitchLetter),
+    /// FL1 or FL2, a switch made from a knob or slider.
+    FlexSwitch(u8),
     /// SW1 to SW6.
     Button(u8),
     /// Which button of group 1 is on.
@@ -242,9 +304,16 @@ impl Source {
     pub fn support(&self, radio: &RadioType) -> Support {
         let available = match &self.kind {
             SourceKind::Switch(letter) => radio.has_switch(*letter),
+            SourceKind::Stick(stick) => radio.sticks.contains(stick),
             SourceKind::Knob(knob) => radio.knob(*knob).is_some(),
+            SourceKind::FlexSwitch(number) => *number <= radio.flex_switches,
+            SourceKind::Button(number) => *number <= radio.buttons,
+            SourceKind::ButtonGroup => radio.buttons > 0,
             // Radios keep the names of trims that they don't have.
             SourceKind::Trim(number) if *number > radio.trims => return Support::Unknown,
+            SourceKind::Telemetry { sensor, .. } if *sensor >= radio.sensors => {
+                return Support::Unknown;
+            }
             SourceKind::GlobalVariable(number) => *number < radio.global_variables,
             SourceKind::Unknown(name) => {
                 let missing = missing_switch(name).is_some_and(str::is_empty)
@@ -279,7 +348,7 @@ impl Source {
                 .to_owned(),
             SourceKind::Trainer(n) => format!("TR{}", n + 1),
             SourceKind::ButtonGroup => "GR1".to_owned(),
-            SourceKind::Trim(n) => match trimmed_stick(*n) {
+            SourceKind::Trim(n) => match trimmed_stick(radio.sticks, *n) {
                 Some(stick) => format!("Trim {}", stick.code()),
                 None => format!("Trim T{n}"),
             },
@@ -294,6 +363,7 @@ impl Source {
             SourceKind::Min
             | SourceKind::Max
             | SourceKind::Switch(_)
+            | SourceKind::FlexSwitch(_)
             | SourceKind::Button(_)
             | SourceKind::Cyclic(_)
             | SourceKind::Timer(_)
@@ -312,8 +382,8 @@ impl Source {
     }
 }
 
-/// Telemetry sensors that a model can have.
-pub(crate) const SENSORS: u8 = 60;
+/// The most telemetry sensors that a model can have on any radio.
+pub(crate) const MOST_SENSORS: u8 = 99;
 
 /// The names that a person gave to sources, such as `Roll` for an input.
 /// The radio's settings have those of switches, knobs and sticks. A model has
@@ -359,7 +429,9 @@ impl SourceNames {
     pub fn get(&self, source: &SourceKind) -> Option<&str> {
         // A trim goes by the name of its stick, as on the radio.
         let named_as = match source {
-            SourceKind::Trim(number) => trimmed_stick(*number).map(SourceKind::Stick),
+            SourceKind::Trim(number) => {
+                trimmed_stick(self.radio.sticks, *number).map(SourceKind::Stick)
+            }
             SourceKind::Telemetry { sensor, .. } => Some(SourceKind::Telemetry {
                 sensor: *sensor,
                 reading: Reading::Now,
@@ -389,19 +461,24 @@ impl SourceNames {
         let source = match &switch.kind {
             SwitchKind::Position(letter, _) => Some(SourceKind::Switch(*letter)),
             SwitchKind::Button { number, .. } => Some(SourceKind::Button(*number)),
+            SwitchKind::FlexPosition { number, .. } => Some(SourceKind::FlexSwitch(*number)),
+            SwitchKind::KnobPosition { knob, .. } => (self.radio.knobs)
+                .get(usize::from(*knob))
+                .map(|place| SourceKind::Knob(place.knob)),
             SwitchKind::Trim(button) => Some(SourceKind::Trim(button.trim)),
             _ => None,
         };
+        let own = switch.label_on(self.radio);
         match source.and_then(|source| self.get(&source).map(str::to_owned)) {
-            Some(name) => format!("{} {name}", switch.label()),
-            None => switch.label(),
+            Some(name) => format!("{own} {name}"),
+            None => own,
         }
     }
 }
 
-/// The stick that a trim, counted from 1, belongs to.
-fn trimmed_stick(number: u8) -> Option<Stick> {
-    Stick::ALL.get(usize::from(number).checked_sub(1)?).copied()
+/// Which of a radio's sticks a trim, counted from 1, belongs to.
+fn trimmed_stick(sticks: &[Stick], number: u8) -> Option<Stick> {
+    sticks.get(usize::from(number).checked_sub(1)?).copied()
 }
 
 impl SourceKind {
@@ -423,7 +500,8 @@ impl SourceKind {
             "TX_TIME" => return SourceKind::Clock,
             _ => {}
         }
-        if let Some(stick) = Stick::ALL.into_iter().find(|s| s.code() == name) {
+        let mut sticks = Stick::ALL.into_iter().chain(Stick::CAR);
+        if let Some(stick) = sticks.find(|stick| stick.code() == name) {
             return SourceKind::Stick(stick);
         }
         if let Some((letter, "")) = switch_letter(name) {
@@ -434,7 +512,8 @@ impl SourceKind {
         }
         numbered("I", 0, 31)
             .map(SourceKind::Input)
-            .or_else(|| numbered("SW", 1, 6).map(SourceKind::Button))
+            .or_else(|| numbered("SW", 1, MOST_BUTTONS).map(SourceKind::Button))
+            .or_else(|| numbered("FL", 1, MOST_FLEX_SWITCHES).map(SourceKind::FlexSwitch))
             .or_else(|| numbered("T", 1, MOST_TRIMS).map(SourceKind::Trim))
             .or_else(|| numbered("CYC", 1, 3).map(SourceKind::Cyclic))
             .or_else(|| called("ch", 0, 31).map(SourceKind::Channel))
@@ -446,7 +525,7 @@ impl SourceKind {
                 let readings = [Reading::Now, Reading::Lowest, Reading::Highest];
                 readings.into_iter().find_map(|reading| {
                     let sensor = name.strip_prefix("tele(")?.strip_prefix(reading.sign())?;
-                    let sensor = number(sensor.strip_suffix(')')?, 0, SENSORS - 1)?;
+                    let sensor = number(sensor.strip_suffix(')')?, 0, MOST_SENSORS - 1)?;
                     Some(SourceKind::Telemetry { sensor, reading })
                 })
             })
@@ -474,6 +553,7 @@ impl fmt::Display for SourceKind {
             SourceKind::Min => f.write_str("MIN"),
             SourceKind::Max => f.write_str("MAX"),
             SourceKind::Switch(letter) => letter.fmt(f),
+            SourceKind::FlexSwitch(n) => write!(f, "FL{n}"),
             SourceKind::Button(n) => write!(f, "SW{n}"),
             SourceKind::ButtonGroup => f.write_str("GR1"),
             SourceKind::Trim(n) => write!(f, "T{n}"),
@@ -500,6 +580,17 @@ pub enum Position {
     Down,
 }
 
+impl Position {
+    fn parse(text: &str) -> Option<Position> {
+        match text {
+            "0" => Some(Position::Up),
+            "1" => Some(Position::Middle),
+            "2" => Some(Position::Down),
+            _ => None,
+        }
+    }
+}
+
 /// One direction of a trim button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TrimButton {
@@ -516,8 +607,8 @@ impl TrimButton {
             .find(|button| button.to_string() == name)
     }
 
-    fn label(self) -> String {
-        let trim = match trimmed_stick(self.trim) {
+    fn label(self, sticks: &[Stick]) -> String {
+        let trim = match trimmed_stick(sticks, self.trim) {
             Some(stick) => stick.code().to_owned(),
             None => format!("T{}", self.trim),
         };
@@ -528,7 +619,8 @@ impl TrimButton {
 /// Writes the name as it is in a file.
 impl fmt::Display for TrimButton {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let stick = trimmed_stick(self.trim);
+        // Radios for cars use these names too.
+        let stick = trimmed_stick(&Stick::ALL, self.trim);
         match stick {
             Some(stick) => write!(f, "Trim{}", stick.code())?,
             None => write!(f, "TrimT{}", self.trim)?,
@@ -556,6 +648,17 @@ pub enum SwitchKind {
     None,
     On,
     Position(SwitchLetter, Position),
+    /// A position of FL1 or FL2, a switch made from a knob or slider.
+    FlexPosition {
+        number: u8,
+        position: Position,
+    },
+    /// One of the six positions of a knob that has fixed ones. The knob's
+    /// number is its place in [`RadioType::knobs`], and both count from 0.
+    KnobPosition {
+        knob: u8,
+        position: u8,
+    },
     /// One of SW1 to SW6, counted from 1, while it is on or off.
     Button {
         number: u8,
@@ -602,6 +705,16 @@ impl Switch {
             SwitchKind::Position(letter, _) if !radio.has_switch(*letter) => {
                 return Support::Missing;
             }
+            SwitchKind::FlexPosition { number, .. } if *number > radio.flex_switches => {
+                return Support::Missing;
+            }
+            // Radios keep these names whatever knobs they have.
+            SwitchKind::KnobPosition { knob, .. } if usize::from(*knob) >= radio.knobs.len() => {
+                return Support::Unknown;
+            }
+            SwitchKind::Button { number, .. } if *number > radio.buttons => {
+                return Support::Missing;
+            }
             SwitchKind::Trim(button) if button.trim > radio.trims => return Support::Unknown,
             SwitchKind::Unknown(name) => name,
             _ => return Support::Available,
@@ -619,23 +732,37 @@ impl Switch {
         }
     }
 
-    /// The name that the radio shows, such as `SA↓` or `!L03`.
+    /// The name that the radio shows, such as `SA↓` or `!L03`. This is for a T15.
+    /// Use [`SourceNames::switch_label`] for other radios.
     pub fn label(&self) -> String {
+        self.label_on(&T15)
+    }
+
+    fn label_on(&self, radio: &RadioType) -> String {
+        let arrow = |position: &Position| match position {
+            Position::Up => "↑",
+            Position::Middle => "-",
+            Position::Down => "↓",
+        };
         let name = match &self.kind {
             SwitchKind::None => "None".to_owned(),
             SwitchKind::On => "ON".to_owned(),
             SwitchKind::Position(letter, position) => {
-                let position = match position {
-                    Position::Up => "↑",
-                    Position::Middle => "-",
-                    Position::Down => "↓",
-                };
-                format!("{letter}{position}")
+                format!("{letter}{}", arrow(position))
+            }
+            SwitchKind::FlexPosition { number, position } => {
+                format!("FL{number}{}", arrow(position))
+            }
+            SwitchKind::KnobPosition { knob, position } => {
+                match radio.knobs.get(usize::from(*knob)) {
+                    Some(place) => format!("{} {}", place.label, position + 1),
+                    None => self.kind.to_string(),
+                }
             }
             SwitchKind::Button { number, on } => {
                 format!("SW{number}{}", if *on { "↓" } else { "↑" })
             }
-            SwitchKind::Trim(trim) => trim.label(),
+            SwitchKind::Trim(trim) => trim.label(radio.sticks),
             SwitchKind::Logical(n) => format!("L{n:02}"),
             kind => kind.to_string(),
         };
@@ -662,22 +789,30 @@ impl SwitchKind {
         if let Some(trim) = TrimButton::parse(name) {
             return SwitchKind::Trim(trim);
         }
-        if let Some((letter, position)) = switch_letter(name) {
-            match position {
-                "0" => return SwitchKind::Position(letter, Position::Up),
-                "1" => return SwitchKind::Position(letter, Position::Middle),
-                "2" => return SwitchKind::Position(letter, Position::Down),
-                _ => {}
-            }
-        }
-        if let Some((button, state)) = name.strip_prefix("SW").and_then(|n| n.split_at_checked(1))
-            && let Some(number) = number(button, 1, 6)
+        if let Some((letter, position)) = switch_letter(name)
+            && let Some(position) = Position::parse(position)
         {
-            match state {
-                "0" => return SwitchKind::Button { number, on: false },
-                "2" => return SwitchKind::Button { number, on: true },
-                _ => {}
-            }
+            return SwitchKind::Position(letter, position);
+        }
+        // Such as SW12, FL12 and 6P12.
+        let numbered = |prefix, low, high| {
+            let (index, state) = name.strip_prefix(prefix)?.split_at_checked(1)?;
+            Some((number(index, low, high)?, state))
+        };
+        match numbered("SW", 1, MOST_BUTTONS) {
+            Some((number, "0")) => return SwitchKind::Button { number, on: false },
+            Some((number, "2")) => return SwitchKind::Button { number, on: true },
+            _ => {}
+        }
+        if let Some((number, state)) = numbered("FL", 1, MOST_FLEX_SWITCHES)
+            && let Some(position) = Position::parse(state)
+        {
+            return SwitchKind::FlexPosition { number, position };
+        }
+        if let Some((knob, state)) = numbered("6P", 0, 9)
+            && let Some(position) = number(state, 0, KNOB_POSITIONS - 1)
+        {
+            return SwitchKind::KnobPosition { knob, position };
         }
         name.strip_prefix("FM")
             .and_then(|n| number(n, 0, 8))
@@ -707,6 +842,10 @@ impl fmt::Display for SwitchKind {
             SwitchKind::None => f.write_str("NONE"),
             SwitchKind::On => f.write_str("ON"),
             SwitchKind::Position(letter, position) => write!(f, "{letter}{}", *position as u8),
+            SwitchKind::FlexPosition { number, position } => {
+                write!(f, "FL{number}{}", *position as u8)
+            }
+            SwitchKind::KnobPosition { knob, position } => write!(f, "6P{knob}{position}"),
             SwitchKind::Button { number, on } => {
                 write!(f, "SW{number}{}", if *on { 2 } else { 0 })
             }
@@ -740,7 +879,7 @@ fn is_index(text: &str) -> bool {
 fn switch_letter(name: &str) -> Option<(SwitchLetter, &str)> {
     let mut rest = name.strip_prefix('S')?.chars();
     let index = match rest.next()? {
-        letter @ 'A'..='J' => letter as usize - 'A' as usize,
+        letter @ 'A'..='R' => letter as usize - 'A' as usize,
         _ => return None,
     };
     Some((SwitchLetter::ALL[index], rest.as_str()))
@@ -749,7 +888,7 @@ fn switch_letter(name: &str) -> Option<(SwitchLetter, &str)> {
 /// Like [`switch_letter`], for switches that other radios have.
 fn missing_switch(name: &str) -> Option<&str> {
     name.strip_prefix('S')?
-        .strip_prefix(|c: char| ('K'..='Z').contains(&c))
+        .strip_prefix(|c: char| ('S'..='Z').contains(&c))
 }
 
 fn is_writable_name(name: &str) -> bool {
@@ -819,7 +958,7 @@ mod tests {
 
     #[test]
     fn switch_names_survive_a_round_trip() {
-        for switch in Hardware::new(&T15, |_| None, |_| None, false).switch_choices() {
+        for switch in Hardware::new(&T15, |_, _, _| None, false).switch_choices() {
             assert_eq!(Switch::parse(&switch.to_string()), switch);
             assert!(switch.is_writable());
         }
@@ -849,6 +988,94 @@ mod tests {
             assert_eq!(switch.support(&T15), Support::Unknown, "{name}");
             assert_eq!(switch.to_string(), name);
         }
+    }
+
+    #[test]
+    fn every_radio_has_its_own_controls() {
+        for radio in RadioType::DESCRIBED {
+            // With everything turned on that a radio can have.
+            let set = |list: &str, name: &str, _: &str| {
+                let value = match (list, name) {
+                    ("switchConfig", _) => "3POS",
+                    ("potsConfig", _) => "multipos_switch",
+                    _ => "EXT1",
+                };
+                Some(value.to_owned())
+            };
+            let hardware = Hardware::new(radio, set, false);
+            for switch in hardware.switch_choices() {
+                let name = switch.to_string();
+                assert_eq!(Switch::parse(&name), switch);
+                assert_eq!(switch.support(radio), Support::Available, "{name}");
+                assert!(switch.is_writable());
+            }
+            let model = crate::Model::from_bytes("model1.yml", Vec::new());
+            for source in model.source_choices(&hardware) {
+                let name = source.to_string();
+                assert_eq!(Source::parse(&name), source);
+                assert_eq!(source.support(radio), Support::Available, "{name}");
+                assert!(source.is_writable());
+            }
+        }
+    }
+
+    /// What the simulated radios made of these names when they saved a model
+    /// (2026-12-27).
+    #[test]
+    fn names_of_other_radios() {
+        let find = |board| {
+            let mut all = RadioType::DESCRIBED.iter();
+            *all.find(|radio| radio.board == board).unwrap()
+        };
+        for (board, missing) in [
+            ("nb4p", "Rud P3 SF SW1 GR1 gv(12)"),
+            ("c14", "ST P3 SK FL1 SW1 GR1"),
+            ("pa01", "ST P1 SW5 FL1"),
+            ("pl18", "SL3 EXT3 SW1 GR1"),
+            ("t22", "P3 EXT3 JSx SR FL1"),
+            ("tx16s", "SL3 SK SW1 GR1 gv(12)"),
+            ("tx16smk3", "P3 EXT3 JSx SK"),
+        ] {
+            for name in missing.split(' ') {
+                let support = Source::parse(name).support(find(board));
+                assert_eq!(support, Support::Missing, "{name} on {board}");
+            }
+        }
+        for (board, kept) in [
+            ("nb4p", "ST TH P2 T2"),
+            ("pl18", "T8 SL2 P3"),
+            ("t22", "SK SL SL3 SL4 tele(70)"),
+            ("tx16s", "FL1 EXT4"),
+        ] {
+            for name in kept.split(' ') {
+                let support = Source::parse(name).support(find(board));
+                assert_eq!(support, Support::Available, "{name} on {board}");
+            }
+        }
+        let support = |name, board| Switch::parse(name).support(find(board));
+        assert_eq!(support("TrimT7Up", "pl18"), Support::Available);
+        assert_eq!(support("TrimT7Up", "t22"), Support::Unknown);
+        assert_eq!(support("FL10", "t22"), Support::Missing);
+        assert_eq!(support("SW52", "pa01"), Support::Missing);
+        assert_eq!(support("6P15", "tx16s"), Support::Available);
+        assert_eq!(support("6P16", "tx16s"), Support::Unknown);
+        assert_eq!(support("6P80", "t15"), Support::Unknown);
+    }
+
+    #[test]
+    fn labels_follow_the_radio() {
+        let find = |board| {
+            let mut all = RadioType::DESCRIBED.iter();
+            SourceNames::new(all.find(|radio| radio.board == board).unwrap(), [])
+        };
+        let car = find("nb4p");
+        assert_eq!(car.label(&Source::parse("T2")), "Trim TH");
+        assert_eq!(car.switch_label(&Switch::parse("TrimRudLeft")), "Trim ST-");
+        assert_eq!(car.label(&Source::parse("P1")), "VR1L");
+        let large = find("tx16s");
+        assert_eq!(large.label(&Source::parse("P3")), "S2");
+        assert_eq!(large.switch_label(&Switch::parse("!6P15")), "!6POS 6");
+        assert_eq!(large.switch_label(&Switch::parse("FL12")), "FL1↓");
     }
 
     #[test]
