@@ -91,7 +91,8 @@ const THROTTLE_TRIMS: [Stick; 4] = [
 #[non_exhaustive]
 pub struct ModelSetup {
     pub name: String,
-    /// The labels that the radio's list of models sorts it under.
+    /// The labels that the radio's list of models has it under, in the order of
+    /// the file.
     pub labels: Vec<String>,
     pub trim_step: Option<TrimStep>,
     pub trim_display: Option<TrimDisplay>,
@@ -116,20 +117,21 @@ pub struct ModelSetup {
 pub(crate) type ReadSetting<'a> = &'a dyn Fn(&SectionKind, &[&str]) -> String;
 
 impl ModelSetup {
-    pub(crate) fn read(get: ReadSetting, extended_trims: bool, radio: &RadioType) -> ModelSetup {
+    pub(crate) fn read(
+        get: ReadSetting,
+        labels: Vec<String>,
+        extended_trims: bool,
+        radio: &RadioType,
+    ) -> ModelSetup {
         let or_zero = |kind| match get(kind, &[]) {
             text if text.is_empty() => "0".to_owned(),
             text => text,
         };
         let is_on = |kind| get(kind, &[]).parse() == Ok(1);
-        let labels = get(&HEADER, &["labels"]);
         let beeps = get(&CENTER_BEEPS, &[]).parse().unwrap_or(0_u32);
         ModelSetup {
             name: get(&HEADER, &["name"]),
-            labels: (labels.split(','))
-                .filter(|label| !label.is_empty())
-                .map(str::to_owned)
-                .collect(),
+            labels,
             trim_step: TrimStep::parse(&or_zero(&TRIM_STEP)),
             trim_display: TrimDisplay::parse(&or_zero(&TRIM_DISPLAY)),
             extended_trims,
@@ -179,7 +181,11 @@ pub fn throttle_source_choices(hardware: &Hardware) -> Vec<Source> {
 pub enum SetupEdit {
     /// Up to [`RadioType::model_name_bytes`] letters.
     Name(String),
-    /// Without commas. The radio adds a label that it doesn't know yet.
+    /// Whether the model has a label. The radio adds one that it doesn't know
+    /// yet to its list. Fails if [`label_fits`](crate::label_fits) says no. Check
+    /// a name that a person typed with [`check_label_name`](crate::check_label_name).
+    Label(String, bool),
+    /// All of the model's labels.
     Labels(Vec<String>),
     TrimStep(TrimStep),
     TrimDisplay(TrimDisplay),
@@ -198,13 +204,13 @@ pub enum SetupEdit {
 
 impl SetupEdit {
     /// Which setting to change and to what. `None` if it already means that.
-    /// [`SetupEdit::ExtendedTrims`] isn't handled here.
+    /// Labels and [`SetupEdit::ExtendedTrims`] aren't handled here.
     pub(crate) fn change(
         &self,
         get: ReadSetting,
         radio: &RadioType,
     ) -> Result<Option<Change>, Error> {
-        let now = ModelSetup::read(get, false, radio);
+        let now = ModelSetup::read(get, Vec::new(), false, radio);
         let flag = |on: bool| if on { "1" } else { "0" }.to_owned();
         let top = Vec::new();
         let (kind, path, value, same): (&'static SectionKind, _, _, _) = match self {
@@ -220,15 +226,6 @@ impl SetupEdit {
                 }
                 (&HEADER, vec!["name".to_owned()], name.clone(), same)
             }
-            SetupEdit::Labels(labels) => {
-                let same = *labels == now.labels;
-                let is_good =
-                    |label: &String| !label.is_empty() && !label.contains(|c| c < ' ' || c == ',');
-                if !same && !labels.iter().all(is_good) {
-                    return Err(Error::BadValue("a label can't be empty or have a comma"));
-                }
-                (&HEADER, vec!["labels".to_owned()], labels.join(","), same)
-            }
             SetupEdit::TrimStep(step) => {
                 let same = Some(*step) == now.trim_step;
                 (&TRIM_STEP, top, step.code().to_owned(), same)
@@ -237,7 +234,9 @@ impl SetupEdit {
                 let same = Some(*display) == now.trim_display;
                 (&TRIM_DISPLAY, top, display.code().to_owned(), same)
             }
-            SetupEdit::ExtendedTrims(_) => return Ok(None),
+            SetupEdit::Label(..) | SetupEdit::Labels(_) | SetupEdit::ExtendedTrims(_) => {
+                return Ok(None);
+            }
             SetupEdit::ThrottleReversed(on) => {
                 let same = *on == now.throttle_reversed;
                 (&THROTTLE_REVERSED, top, flag(*on), same)
@@ -291,9 +290,16 @@ pub(crate) fn is_header_after_saving(
     setting: &str,
     radio: &RadioType,
 ) -> bool {
-    let mut name = sent.get(&["name"]);
-    shorten(&mut name, radio.model_name_bytes);
-    setting == "name" && name == saved.get(&["name"])
+    match setting {
+        "name" => {
+            let mut name = sent.get(&["name"]);
+            shorten(&mut name, radio.model_name_bytes);
+            name == saved.get(&["name"])
+        }
+        // Radios without colour leave these out, also if the file had them.
+        "labels" | "bitmap" => !saved.entries().iter().any(|entry| entry == setting),
+        _ => false,
+    }
 }
 
 /// The same for what counts as the throttle.
