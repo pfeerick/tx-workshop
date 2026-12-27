@@ -385,8 +385,10 @@ impl Radio {
         )?;
         let bytes = self.read(self.channels, count.min(MOST_CHANNELS) * 2)?;
         Ok(bytes
-            .chunks_exact(2)
-            .map(|value| i16::from_le_bytes([value[0], value[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|value| i16::from_le_bytes(*value))
             .collect())
     }
 }

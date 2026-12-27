@@ -257,8 +257,10 @@ pub fn add_to_linker(linker: &mut Linker<ThreadState>) -> wasmtime::Result<()> {
             let shared = &caller.data().shared;
             let bytes = shared.memory.read(data, length as usize)?;
             let samples = bytes
-                .chunks_exact(2)
-                .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|sample| i16::from_le_bytes(*sample))
                 .collect();
             let _ = shared.events.send(Event::Audio(samples));
             Ok(())

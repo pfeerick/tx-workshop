@@ -28,9 +28,11 @@ impl Screen {
         };
         Some(
             self.pixels
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .flat_map(|pixel| {
-                    let pixel = u16::from_le_bytes([pixel[0], pixel[1]]);
+                    let pixel = u16::from_le_bytes(*pixel);
                     [
                         expand(pixel >> 11, 5),
                         expand(pixel >> 5, 6),
