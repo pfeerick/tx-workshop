@@ -6145,6 +6145,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "ureq",
+ "wasm-encoder",
+ "wasmparser",
  "wasmtime",
  "wat",
 ]

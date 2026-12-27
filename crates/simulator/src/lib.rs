@@ -11,6 +11,7 @@
 mod card;
 mod controls;
 mod error;
+mod exceptions;
 mod firmware;
 mod host;
 mod memory;

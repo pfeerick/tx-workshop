@@ -5,6 +5,7 @@ use std::path::Path;
 use wasmtime::{Cache, CacheConfig, Config, Engine, ExternType, Module, SharedMemory};
 
 use crate::error::{AtPath, Error, Result};
+use crate::exceptions;
 use crate::host::{MODULE_STACK, NATIVE_STACK};
 
 /// Functions without which the app can't run a module.
@@ -58,7 +59,8 @@ impl Firmware {
             config.cache(Some(Cache::new(settings).map_err(not_a_module)?));
         }
         let engine = Engine::new(&config).map_err(not_a_module)?;
-        let module = Module::from_binary(&engine, bytes).map_err(not_a_module)?;
+        let bytes = exceptions::convert(bytes).map_err(Error::NotAModule)?;
+        let module = Module::from_binary(&engine, &bytes).map_err(not_a_module)?;
         for name in REQUIRED {
             if !matches!(module.get_export(name), Some(ExternType::Func(_))) {
                 return Err(Error::MissingFunction(name.into()));
