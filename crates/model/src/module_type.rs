@@ -64,6 +64,26 @@ pub struct ModuleSupport {
     pub usual_internal: Option<ModuleType>,
     pub bay: ModuleBay,
     pub access: Access,
+    /// How the radio numbers the speeds of the line to a Crossfire or ExpressLRS
+    /// module in the bay.
+    pub speeds: SpeedOrder,
+    /// Whether the trainer can take PPM from a receiver in the bay.
+    pub has_ppm_trainer_in_bay: bool,
+    /// Whether the power of a built-in AFHDS3 module can be set.
+    pub sets_internal_power: bool,
+    /// Whether it lets a person turn off the telemetry of a multi-protocol
+    /// module.
+    pub offers_no_telemetry: bool,
+}
+
+/// How a radio numbers the speeds of the line to a module. Each has its own
+/// usual one as 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeedOrder {
+    /// 115k is 0 and 400k is 1.
+    From115k,
+    /// 400k is 0, and 115k comes last, as 5.
+    From400k,
 }
 
 /// What a type needs from the bay. `None` if it is only ever built in.
