@@ -56,7 +56,7 @@ The builds aren't signed with a paid developer certificate, so your system may w
 - **macOS:** try to open the app once, then go to **System Settings > Privacy & Security** and choose **Open Anyway**. If that isn't offered, run `xattr -dr com.apple.quarantine "/Applications/TX Workshop.app"` in Terminal.
 - **Windows:** choose **More info**, then **Run anyway**.
 
-The Linux builds are made on Ubuntu 24.04 and need a system at least as new, with a Vulkan or OpenGL graphics driver.
+The Linux builds are made on Ubuntu 24.04 and need a system at least as new, with a Vulkan or OpenGL graphics driver and the ALSA sound library (`libasound.so.2`), which most desktop systems have.
 
 ## Contribute
 
