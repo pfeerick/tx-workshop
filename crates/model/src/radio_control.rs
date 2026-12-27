@@ -113,6 +113,8 @@ pub enum RadioUnit {
     Seconds,
     /// 0 turns it off.
     Minutes,
+    /// The number is in tenths, and 10 changes nothing.
+    Tenths,
 }
 
 impl RadioUnit {
@@ -133,6 +135,7 @@ impl RadioUnit {
                 1 => "1 minute".to_owned(),
                 _ => format!("{value} minutes"),
             },
+            RadioUnit::Tenths => format!("{}.{} times", value / 10, value % 10),
         }
     }
 }

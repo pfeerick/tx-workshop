@@ -390,11 +390,18 @@ fn says_what_uses_a_sensor() {
 fn sensors_are_switches_too() {
     let settings = RadioSettings::from_bytes(b"board: t15\n");
     let choices = model(RADIO).switch_choices(settings.hardware());
-    for name in ["TELEMETRY_STREAMING", "T1", "T10"] {
+    let more = ["TELEMETRY_STREAMING", "RADIO_ACTIVITY", "TRAINER_CONNECTED"];
+    for name in more.into_iter().chain(["T1", "T10"]) {
         assert!(choices.contains(&Switch::parse(name)), "{name}");
         assert_eq!(Switch::parse(name).to_string(), name);
     }
     assert!(!choices.contains(&Switch::parse("T5")));
+    // Only a function can run once.
+    let once = Switch::parse("ONE");
+    assert!(!choices.contains(&once));
+    let functions = model(RADIO).function_switch_choices(settings.hardware());
+    assert_eq!(functions.len(), choices.len() + 1);
+    assert!(functions.contains(&once) && !once.kind.has_opposite());
     let names = model(RADIO).source_names(settings.names());
     let label = names.switch_label(&Switch::parse("!T2"));
     assert_eq!(label, "!Sensor 2 Cur");

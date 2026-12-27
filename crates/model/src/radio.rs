@@ -143,6 +143,7 @@ impl RadioSettings {
                 .and_then(|mode| mode.parse().ok())
                 .filter(|mode| *mode < 4),
             hidden_pages: (Page::ALL.into_iter())
+                .filter(|page| *page != Page::GlobalVariables || radio.can_hide_variables())
                 .filter(|page| is_on(page.setting().key))
                 .collect(),
             label_match: LabelMatch {
@@ -159,7 +160,8 @@ impl RadioSettings {
                     has_key_lock: is_on("keyLockEnabled"),
                     internal_module: text("internalModule"),
                     has_module_on_aux_port: has_port_for("EXT_MODULE"),
-                    has_trainer_on_aux_port: has_port_for("SBUS_TRAINER"),
+                    has_trainer_on_aux_port: has_port_for("SBUS_TRAINER")
+                        || has_port_for("SBUS_TRAINER_INV"),
                     antenna_mode: text("antennaMode"),
                     bluetooth_mode: text("bluetoothMode"),
                 },
@@ -359,7 +361,8 @@ fn with_lines(bytes: &[u8], settings: &[(&str, Vec<u8>)]) -> Vec<u8> {
             None => lines.push(line),
         }
     }
-    if let Some(checksum) = find(&nodes, "checksum") {
+    let is_checksum = |node: &&Node| node.key.as_deref() == Some("checksum");
+    for checksum in nodes.iter().rev().filter(is_checksum) {
         lines.remove(checksum.line);
     }
     join_lines(lines.iter(), ending)
@@ -371,7 +374,7 @@ mod tests {
 
     #[test]
     fn some_radios_number_the_selected_model() {
-        let bytes = b"checksum: 1\nboard: gx12\ncurrModel: 3\ninvertLCD: 0\n";
+        let bytes = b"checksum: 1\nchecksum: 2\nboard: gx12\ncurrModel: 3\ninvertLCD: 0\n";
         let settings = RadioSettings::from_bytes(bytes);
         assert_eq!(settings.selected_model(), Some("model03.yml"));
         let changed = with_selected_model(bytes, "model12.yml").unwrap();
