@@ -68,7 +68,7 @@ impl Render for DraggedLabel {
 pub fn column(
     card: &CardModels,
     ticked: &[String],
-    settings: Option<Entity<RadioGroup>>,
+    settings: Option<(Entity<RadioGroup>, &'static str)>,
     cx: &mut Context<MainWindow>,
 ) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
@@ -185,11 +185,11 @@ pub fn column(
                     }),
                 ),
         )
-        .children(settings.map(|settings| {
+        .children(settings.map(|(settings, settings_note)| {
             v_flex()
                 .gap_1()
                 .child("On the radio")
-                .child(hint("Changes are for the simulated radio only.", cx))
+                .child(hint(settings_note, cx))
                 .child(settings)
         }))
 }

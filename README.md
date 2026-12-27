@@ -24,7 +24,7 @@ Development has just started. The app can already:
 - set up telemetry sensors, also calculated ones, and the signal alarms and climb tones
 - ask which version to keep if the radio changed the same part of the model too
 - get EdgeTX's SD card and sound packs, and put them on a card. You see what would change first, and the app keeps a copy of each file that it replaces
-- show the radio's own settings, its global functions included, in the order of the radio's menus. You can change them for the simulated radio, but not on the card
+- show the radio's own settings, its global functions included, in the order of the radio's menus. You can change them for the simulated radio. Saving them works only on cards that the app made, until it has been tried on more radios. The app tries the new settings in the radio's simulator before each save, and keeps a copy of the old file on your computer, which it can put back
 - follow the computer's light or dark mode, or always use one of them
 - run the model in a simulated radio next to the table, with its screen, keys, sticks, switches, knobs, buttons, channel outputs and sound. It can have a window of its own, and the radio's screen can be zoomed in
 - send the edited model to the simulated radio, and take over what was changed on it

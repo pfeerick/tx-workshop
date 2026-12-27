@@ -139,7 +139,8 @@ pub fn screen(
     open: Option<&str>,
     selected: Option<&str>,
     ticked: &[String],
-    settings: Option<Entity<RadioGroup>>,
+    // With a line about saving them.
+    settings: Option<(Entity<RadioGroup>, &'static str)>,
     cx: &mut Context<MainWindow>,
 ) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;

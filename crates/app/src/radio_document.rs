@@ -7,6 +7,9 @@ use tx_workshop_model::{Error, RadioChange, RadioFile, RadioSettings, RadioValue
 
 pub struct RadioDocument {
     on_card: RadioFile,
+    /// What is on the card now, if a change here would replace one of its, or if
+    /// it is damaged.
+    newer: Option<RadioFile>,
     file: RadioFile,
     /// What `file` says.
     settings: RadioSettings,
@@ -17,6 +20,7 @@ impl RadioDocument {
         RadioDocument {
             settings: file.settings(),
             on_card: file.clone(),
+            newer: None,
             file,
         }
     }
@@ -27,6 +31,24 @@ impl RadioDocument {
 
     pub fn settings(&self) -> &RadioSettings {
         &self.settings
+    }
+
+    /// The file as the card has it now.
+    pub fn on_card(&self) -> &RadioFile {
+        self.newer.as_ref().unwrap_or(&self.on_card)
+    }
+
+    /// Settings that were changed both here and on the card, with the card's as
+    /// the later ones.
+    pub fn conflicts(&self) -> Vec<RadioChange> {
+        let newer = self.newer.as_ref();
+        newer.map_or_else(Vec::new, |newer| self.conflicts_with(newer))
+    }
+
+    fn conflicts_with(&self, new: &RadioFile) -> Vec<RadioChange> {
+        let mut changes = self.file.changes_in_simulator(&self.on_card, new);
+        changes.retain(|change| change.is_conflict);
+        changes
     }
 
     /// Makes a change, after which other settings can have other limits.
@@ -44,9 +66,20 @@ impl RadioDocument {
     }
 
     /// Goes on with what is on the card now, and makes the changes in that
-    /// again. Those that no longer fit are lost. Returns whether anything is
-    /// different.
+    /// again. Those that no longer fit are lost. If the card has another change of
+    /// the same setting, or is damaged, both stay as they are until the person
+    /// decides. Returns whether anything is different.
     pub fn take_from_disk(&mut self, mut new: RadioFile) -> bool {
+        let same_radio =
+            new.is_damaged() || new.settings().board() == self.on_card.settings().board();
+        let must_ask = new.is_damaged() || !self.conflicts_with(&new).is_empty();
+        if self.file.has_changes() && same_radio && must_ask {
+            let before = self.on_card().to_bytes();
+            let is_other = before != new.to_bytes();
+            self.newer = Some(new);
+            return is_other;
+        }
+        let had_newer = self.newer.take().is_some();
         self.on_card = new.clone();
         let settings = new.settings();
         if settings.board() == self.settings.board() {
@@ -66,7 +99,7 @@ impl RadioDocument {
             true => new.settings(),
             false => settings,
         };
-        let is_other = settings != self.settings;
+        let is_other = had_newer || settings != self.settings;
         self.file = new;
         self.settings = settings;
         is_other
@@ -74,8 +107,37 @@ impl RadioDocument {
 
     /// Goes back to what is on the card.
     pub fn discard(&mut self) {
+        if let Some(newer) = self.newer.take() {
+            self.on_card = newer;
+        }
         self.file = self.on_card.clone();
         self.settings = self.file.settings();
+    }
+
+    /// Goes on after `sent` was saved as `saved`. Changes made since then stay.
+    pub fn saved(&mut self, saved: RadioFile, sent: &RadioFile) {
+        let later = saved.changes_in_simulator(sent, &self.file);
+        let mut file = saved.clone();
+        if !later.is_empty()
+            && let Err(error) = file.take_over(&later, &self.file)
+        {
+            eprintln!("Dropped changes to the radio's settings: {error}");
+        }
+        self.settings = file.settings();
+        self.file = file;
+        self.on_card = saved;
+        self.newer = None;
+    }
+
+    /// Takes these settings from the card, and keeps the other changes.
+    pub fn use_theirs(
+        &mut self,
+        conflicts: &[RadioChange],
+        on_card: RadioFile,
+    ) -> Result<(), Error> {
+        self.edit(|file| file.take_over(conflicts, &on_card))?;
+        self.take_from_disk(on_card);
+        Ok(())
     }
 }
 
@@ -136,6 +198,32 @@ mod tests {
         }
         assert!(swapped.take_from_disk(file(&two.replace("m.yml", "n.yml"))));
         assert_eq!(swapped.file().changes().len(), 2);
+
+        // The card has another change of the same setting.
+        set_volume(&mut radio, 12);
+        let louder = FILE.replace("Volume: 9", "Volume: 20");
+        assert!(radio.take_from_disk(file(&louder)));
+        assert!(!radio.take_from_disk(file(&louder)));
+        assert_eq!(names(&radio.conflicts()), "Sound (Volume)");
+        assert_eq!(names(&radio.file().changes()), "Sound (Volume)");
+        radio.use_theirs(&radio.conflicts(), file(&louder)).unwrap();
+        assert!(!radio.file().has_changes() && radio.conflicts().is_empty());
+        set_volume(&mut radio, 12);
+        assert!(radio.take_from_disk(file("board: t15\nspeakerVol\0")));
+        assert!(radio.on_card().is_damaged() && radio.file().has_changes());
+        assert!(radio.take_from_disk(file(FILE)));
+        radio.discard();
+        assert!(!radio.on_card().is_damaged());
+
+        // A change made while another one is being saved.
+        set_volume(&mut radio, 12);
+        let sent = radio.file().clone();
+        let path = ["beepVolume".to_owned()];
+        radio.set(&path, &RadioValue::Number(1)).unwrap();
+        let saved = file(&FILE.replace("Volume: 9", "Volume: 12"));
+        radio.saved(saved, &sent);
+        assert_eq!(names(&radio.file().changes()), "Sound (Beep volume)");
+        radio.discard();
 
         // Another radio's card in the same place.
         set_volume(&mut radio, 12);
