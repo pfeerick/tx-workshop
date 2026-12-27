@@ -33,6 +33,9 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        # A slow cache only makes the build slower.
+        timeout-minutes: 5
+        continue-on-error: true
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo fmt --all --check
@@ -71,6 +74,9 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        # A slow cache only makes the build slower.
+        timeout-minutes: 5
+        continue-on-error: true
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Test
