@@ -417,6 +417,11 @@ impl Reader<'_> {
             .filter_map(|node| node.key.clone())
             .collect()
     }
+
+    pub fn bytes(&self, path: &[&str]) -> Vec<u8> {
+        self.node(path)
+            .map_or_else(Vec::new, |node| node.bytes(self.lines))
+    }
 }
 
 fn meaning_of(kind: &SectionKind, lines: &[Line]) -> Meaning {

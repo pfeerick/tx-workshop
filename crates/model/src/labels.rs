@@ -6,25 +6,119 @@
 //! and `//` for a slash.
 
 use crate::error::Error;
-use crate::item::check_name;
 
 /// The longest label.
 pub const MAX_LABEL_BYTES: usize = 16;
 
-/// The label that the radio itself makes on a new card. People can rename and
-/// delete it like any other. See [`LabelMatch`](crate::LabelMatch) for what is
-/// special about it.
-pub const FAVORITES: &str = "Favorites";
-
-/// What the radio lists after the labels, for the models without any. A label
-/// can't have this name.
-pub const UNLABELED: &str = "Unlabeled";
+pub(crate) const IS_UNLABELED: &str = "the radio uses this name for the models without a label";
+const HAS_LEFT_OUT: &str = "a label can't have quotation marks, apostrophes, colons, hyphens or \
+                            backslashes. The radio would take them out";
+pub(crate) const CANT_KEEP: &str = "the radio can't keep a label with this name";
 
 /// What the radio has room for in a model, with the commas and slashes.
 const ROOM: usize = 99;
 
 /// The radio takes these out of every label.
 const LEFT_OUT: &[u8] = b"\"':-\\";
+
+/// The text language that a radio is set to. The radio knows two labels only by
+/// their names in it, and can't show the letters of most others. After a change
+/// of language, the old names stay on the card as ordinary labels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LabelLanguage {
+    /// The label that the radio adds when it has none at all. People can rename
+    /// and delete it. See [`LabelMatch`](crate::LabelMatch) for what is special
+    /// about it. The Russian one is too long, so a Russian radio adds a shorter
+    /// one and then treats it like any other.
+    pub favorites: &'static str,
+    /// What the radio lists after the labels, for the models without any. It
+    /// ignores a label with this name.
+    pub unlabeled: &'static str,
+    /// The letters that the radio can show besides Latin ones.
+    letters: &'static str,
+}
+
+impl Default for LabelLanguage {
+    /// English.
+    fn default() -> Self {
+        ENGLISH
+    }
+}
+
+impl LabelLanguage {
+    /// The language of a radio with this `uiLanguage`. English for others, as on
+    /// the radio.
+    pub(crate) fn of(code: &str) -> LabelLanguage {
+        let found = OTHERS.iter().find(|(other, _)| *other == code);
+        found.map_or(ENGLISH, |(_, language)| *language)
+    }
+
+    /// Checks the name of a new label that a person types. Editing a model takes
+    /// any label that the radio keeps, because the card may have others already.
+    pub fn check_label(&self, name: &str) -> Result<(), Error> {
+        Label::new(name, self).map(drop)
+    }
+
+    /// Whether the radio can show a letter.
+    pub fn shows(&self, letter: char) -> bool {
+        matches!(letter, ' '..='~' | '°' | 'À'..='ſ') || self.letters.contains(letter)
+    }
+}
+
+/// [`LabelLanguage::unlabeled`] in English. It goes once the screens use the
+/// radio's own name.
+pub const UNLABELED: &str = ENGLISH.unlabeled;
+
+/// [`LabelLanguage::check_label`] in English. It goes with [`UNLABELED`].
+pub fn check_label_name(name: &str) -> Result<(), Error> {
+    ENGLISH.check_label(name)
+}
+
+const fn language(
+    favorites: &'static str,
+    unlabeled: &'static str,
+    letters: &'static str,
+) -> LabelLanguage {
+    LabelLanguage {
+        favorites,
+        unlabeled,
+        letters,
+    }
+}
+
+const ENGLISH: LabelLanguage = language("Favorites", "Unlabeled", "");
+
+/// By `uiLanguage`. Finnish and Dutch radios use the English names.
+///
+/// The simulated T15 of version 3.1 has these names. Its Chinese, Japanese and
+/// Korean fonts have only a few letters, so those aren't offered.
+const OTHERS: &[(&str, LabelLanguage)] = &[
+    ("ar", language("المفضلة", "بدون تصنيف", ARABIC)),
+    ("cn", language("收藏夹", "未分组", "")),
+    ("cz", language("Oblíbené", "Bez štítku", "")),
+    ("da", language("Favoritter", "Typeløs", "")),
+    ("de", language("Favoriten", "Kein Label", "")),
+    ("es", language("Favoritos", "Sin categoría", "")),
+    ("fr", language("Favoris", "Non catégorisé", "")),
+    ("he", language("מועדפים", "ללא שם", HEBREW)),
+    ("it", language("Favoriti", "Senza etic.", "")),
+    ("jp", language("お気に入り", "ラベルなし", "")),
+    ("ko", language("즐겨찾기", "이름 없음", "")),
+    ("pl", language("Ulubione", "Bez etyk.", "")),
+    ("pt", language("Favoritos", "Sem Etiqueta", "")),
+    ("ru", language("Избранное", "Без названия", RUSSIAN)),
+    ("se", language("Favoriter", "Utan etikett", "")),
+    ("sk", language("Obľúbené", "Bez štítku", "")),
+    ("tw", language("收藏夾", "未分組", "")),
+    ("ua", language("Обрані", "Без назви", UKRAINIAN)),
+];
+
+// What the simulated T15 shows in these languages. The rest stays empty, even
+// some letters of the same alphabet.
+const ARABIC: &str = "ءآأؤإئابةتثجحخدذرزسشصضطظعغفقكلمنهوىي";
+const HEBREW: &str = "אבגדהוזחטיךכלםמןנסעףפץצקרשת";
+const RUSSIAN: &str = "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюяё";
+const UKRAINIAN: &str = "ЄІЇАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЬЯабвгдежзийклмнопрстуфхцчшщьюяєії";
 
 /// A label as the radio has it. The radio cuts long ones at a byte, which can be
 /// in the middle of a letter.
@@ -33,69 +127,106 @@ pub(crate) struct Label(Vec<u8>);
 
 impl Label {
     /// Checks a name that a person gives to a new label.
-    pub fn new(name: &str) -> Result<Label, Error> {
+    pub fn new(name: &str, language: &LabelLanguage) -> Result<Label, Error> {
         if name.trim() != name || name.is_empty() {
             return Err(Error::BadValue(
                 "a label needs a name, without spaces before or after it",
             ));
         }
-        check_name(
-            name,
-            MAX_LABEL_BYTES,
-            "a label is too long for the radio, or has something else than unaccented letters, \
-             digits and symbols",
-        )?;
+        if name == language.unlabeled {
+            return Err(Error::BadValue(IS_UNLABELED));
+        }
+        if name.bytes().any(|letter| LEFT_OUT.contains(&letter)) {
+            return Err(Error::BadValue(HAS_LEFT_OUT));
+        }
+        // It can always show this one, also if it has few others like it.
+        if name != language.favorites && !name.chars().all(|letter| language.shows(letter)) {
+            return Err(Error::BadValue(
+                "the radio can't show some of these letters in the language that it is set to",
+            ));
+        }
         Label::kept(name)
     }
 
     /// Checks only that the radio keeps a label as it is. The card can have some
     /// that [`Label::new`] refuses.
     pub fn kept(name: &str) -> Result<Label, Error> {
-        if name.bytes().any(|letter| LEFT_OUT.contains(&letter)) {
+        let label = Label::known(name);
+        if label.0.len() > MAX_LABEL_BYTES {
             return Err(Error::BadValue(
-                "a label can't have quotation marks, apostrophes, colons, hyphens or backslashes. \
-                 The radio would take them out",
+                "a label is too long for the radio. It has room for 16 letters, and one with an \
+                 accent or from another alphabet counts as two or more",
             ));
         }
-        if name == UNLABELED {
-            return Err(Error::BadValue(
-                "the radio uses this name for the models without a label",
-            ));
+        if label.0.iter().any(|letter| LEFT_OUT.contains(letter)) {
+            return Err(Error::BadValue(HAS_LEFT_OUT));
         }
-        let label = Label(name.into());
         if name.contains("/c") {
             return Err(Error::BadValue(
                 "a label can't have a slash before a small c. The radio would read them as a comma",
             ));
         }
-        let is_odd = |letter: char| letter.is_control() || letter == char::REPLACEMENT_CHARACTER;
-        if name.contains(is_odd) || read(&write(std::slice::from_ref(&label))) != [label.clone()] {
-            return Err(Error::BadValue(
-                "the radio can't keep a label with this name",
-            ));
+        if name.contains(char::is_control) || label.name() != name || !label.is_kept() {
+            return Err(Error::BadValue(CANT_KEEP));
         }
         Ok(label)
     }
 
-    /// One that a file has, whatever it is like.
+    /// The label with a name that [`Label::name`] gave.
     pub fn known(name: &str) -> Label {
-        Label(name.into())
+        let mut bytes = Vec::with_capacity(name.len());
+        let mut rest = name;
+        while let Some(first) = rest.chars().next() {
+            let part = rest.strip_prefix("\\x").and_then(|rest| rest.get(..2));
+            let part = part.and_then(|digits| u8::from_str_radix(digits, 16).ok());
+            match part.filter(|byte| !byte.is_ascii()) {
+                Some(byte) => {
+                    bytes.push(byte);
+                    rest = &rest[4..];
+                }
+                None => {
+                    bytes.extend_from_slice(&rest.as_bytes()[..first.len_utf8()]);
+                    rest = &rest[first.len_utf8()..];
+                }
+            }
+        }
+        Label(bytes)
     }
 
+    pub fn from_bytes(bytes: Vec<u8>) -> Label {
+        Label(bytes)
+    }
+
+    /// Different for different labels. What is left of a letter that the radio
+    /// cut is written like `\xC3`. No label has a backslash of its own.
     pub fn name(&self) -> String {
-        String::from_utf8_lossy(&self.0).into_owned()
+        let mut name = String::with_capacity(self.0.len());
+        for part in self.0.utf8_chunks() {
+            name.push_str(part.valid());
+            for byte in part.invalid() {
+                name.push_str(&format!("\\x{byte:02X}"));
+            }
+        }
+        name
     }
 
     pub fn is(&self, name: &str) -> bool {
-        String::from_utf8_lossy(&self.0) == name
+        *self == Label::known(name)
     }
 
     pub fn bytes(&self) -> &[u8] {
         &self.0
     }
+
+    /// Whether the radio reads this label from a model as it is.
+    pub fn is_kept(&self) -> bool {
+        let label = std::slice::from_ref(self);
+        read(&write(label)) == label
+    }
 }
 
-/// The labels in a model's text that the radio takes over.
+/// The labels in a model's text that the radio takes over. It also leaves out
+/// [`LabelLanguage::unlabeled`].
 pub(crate) fn read(text: &[u8]) -> Vec<Label> {
     let mut pieces: Vec<&[u8]> = text[..text.len().min(ROOM + 1)]
         .split(|&letter| letter == b',')
@@ -111,7 +242,7 @@ pub(crate) fn read(text: &[u8]) -> Vec<Label> {
         name.retain(|letter| !LEFT_OUT.contains(letter));
         name.truncate(MAX_LABEL_BYTES);
         let label = Label(name);
-        if !label.0.is_empty() && !label.is(UNLABELED) && !labels.contains(&label) {
+        if !label.0.is_empty() && !labels.contains(&label) {
             labels.push(label);
         }
     }
@@ -146,42 +277,46 @@ pub(crate) fn write(labels: &[Label]) -> Vec<u8> {
     out
 }
 
-/// [`write`] for a model, which has only so much room.
+/// [`write`] for a model, which has only so much room. Refuses labels that the
+/// radio would read as others.
 pub(crate) fn write_in_model(labels: &[Label]) -> Result<Vec<u8>, Error> {
     let text = write(labels);
-    match text.len() <= ROOM {
-        true => Ok(text),
-        false => Err(Error::BadValue(
+    if text.len() > ROOM {
+        return Err(Error::BadValue(
             "the radio has no room for this many labels in one model, or for ones this long",
-        )),
+        ));
     }
+    if read(&text) != labels {
+        return Err(Error::BadValue(
+            "the radio can't keep one of the labels, because of a slash before a small c. Take \
+             that label off first",
+        ));
+    }
+    Ok(text)
 }
 
-/// The labels with these names, once each. Keeps those of the model that can't be
-/// read as text.
+/// The labels with these names, once each. Only those that `labels` doesn't have
+/// are checked.
 pub(crate) fn replaced(labels: &[Label], names: &[String]) -> Result<Vec<Label>, Error> {
     let mut chosen: Vec<Label> = Vec::new();
     for name in names {
-        if !chosen.iter().any(|label| label.is(name)) {
-            let old = labels.iter().find(|label| label.is(name)).cloned();
-            chosen.push(old.map_or_else(|| Label::kept(name), Ok)?);
+        let mut label = Label::known(name);
+        if !labels.contains(&label) {
+            label = Label::kept(name)?;
+        }
+        if !chosen.contains(&label) {
+            chosen.push(label);
         }
     }
     Ok(chosen)
 }
 
-/// Checks the name of a new label that a person types. Editing a model takes any
-/// label that the radio keeps, because the card may have others already.
-pub fn check_label_name(name: &str) -> Result<(), Error> {
-    Label::new(name).map(drop)
-}
-
-/// Whether a model with these labels has room for another one. If not, the radio
-/// doesn't let people add it either.
+/// Whether a model with these labels has room for `new`, or has it already. If
+/// not, the radio doesn't let people add it either.
 pub fn label_fits(labels: &[String], new: &str) -> bool {
     let all = labels.iter().map(String::as_str).chain([new]);
     let all: Vec<_> = all.map(Label::known).collect();
-    write_in_model(&all).is_ok()
+    labels.iter().any(|label| label == new) || write(&all).len() <= ROOM
 }
 
 #[cfg(test)]
@@ -206,10 +341,13 @@ mod tests {
         );
         assert_eq!(names("Ab-_.+=!?*()[]{}|~^%$@;"), ["Ab_.+=!?*()[]{}|"]);
         assert_eq!(names("\"q\",a:b,'s,h\\i"), ["q", "ab", "s", "hi"]);
-        assert_eq!(names("Unlabeled,ok,unlabeled"), ["ok", "unlabeled"]);
+        assert_eq!(
+            names("Unlabeled,ok,unlabeled"),
+            ["Unlabeled", "ok", "unlabeled"]
+        );
         assert_eq!(names("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), ["ABCDEFGHIJKLMNOP"]);
         assert_eq!(names("aaaaaaaaaaaaaaa/cbcd"), ["aaaaaaaaaaaaaaa,"]);
-        assert_eq!(names("aaaaaaaaaaaaaaaé"), ["aaaaaaaaaaaaaaa\u{FFFD}"]);
+        assert_eq!(names("aaaaaaaaaaaaaaaé"), ["aaaaaaaaaaaaaaa\\xC3"]);
     }
 
     #[test]
@@ -225,6 +363,7 @@ mod tests {
 
     #[test]
     fn takes_only_names_that_the_radio_keeps() {
+        let english = LabelLanguage::default();
         for good in [
             "a",
             "Two words",
@@ -234,40 +373,62 @@ mod tests {
             "//",
             "c/",
             "Sixteen letters!",
+            "Łódź, café",
+            "Kein Label",
         ] {
-            let label = Label::new(good).unwrap();
+            let label = Label::new(good, &english).unwrap();
             assert_eq!(read(&write(&[label.clone(), label])).len(), 1, "{good}");
         }
-        for bad in [
+        for changed in [
             "",
-            " ",
-            " a",
-            "a ",
             "a-b",
             "a:b",
             "a\"b",
             "it's",
             "a\\b",
             "a\tb",
-            "café",
-            "Unlabeled",
             "km/cell",
             "Seventeen letters",
+            "Sixteen létters!",
+            "\\x41",
+            "\\xC3\\xA9",
         ] {
-            assert!(check_label_name(bad).is_err(), "{bad}");
-        }
-        for on_a_card in [" a", "café"] {
-            assert!(Label::kept(on_a_card).is_ok(), "{on_a_card}");
-        }
-        for changed in [
-            "",
-            "a:b",
-            "a\tb",
-            "km/cell",
-            "Unlabeled",
-            "Seventeen letters",
-        ] {
+            assert!(english.check_label(changed).is_err(), "{changed}");
             assert!(Label::kept(changed).is_err(), "{changed}");
         }
+        for on_a_card in [" ", " a", "a ", "Unlabeled", "Планер", "機"] {
+            assert!(english.check_label(on_a_card).is_err(), "{on_a_card}");
+            assert!(Label::kept(on_a_card).is_ok(), "{on_a_card}");
+        }
+        // The radio cut these. Nobody can type them.
+        for cut in [&b"\xC3"[..], b"a\xF0\x9F", b"\xC3\xC3x"] {
+            let name = Label(cut.to_vec()).name();
+            assert_eq!(Label::kept(&name).unwrap().bytes(), cut);
+            assert!(english.check_label(&name).is_err());
+        }
+    }
+
+    /// The simulated T15 adds and ignores these names.
+    #[test]
+    fn follows_the_language_of_the_radio() {
+        let german = LabelLanguage::of("de");
+        assert_eq!(german.favorites, "Favoriten");
+        assert!(german.check_label("Unlabeled").is_ok());
+        assert!(german.check_label("Kein Label").is_err());
+        for unknown in ["", "xx", "DE", "nl", "fi", "en"] {
+            assert_eq!(LabelLanguage::of(unknown), LabelLanguage::default());
+        }
+        for (code, language) in OTHERS {
+            let result = language.check_label(language.favorites);
+            assert_eq!(result.is_ok(), *code != "ru");
+            let result = language.check_label(language.unlabeled);
+            assert!(matches!(result, Err(Error::BadValue(IS_UNLABELED))));
+            assert!(!language.shows('Ω'));
+        }
+        let russian = LabelLanguage::of("ru");
+        assert!(russian.check_label("Планер").is_ok());
+        assert!(russian.check_label("Планер1").is_ok());
+        assert!(russian.check_label("Їжак").is_err());
+        assert!(LabelLanguage::of("ua").check_label("Їжак").is_ok());
     }
 }

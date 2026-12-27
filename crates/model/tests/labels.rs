@@ -147,7 +147,7 @@ fn renames_a_label_on_all_models_and_changes_nothing_else() {
     for (label, new) in [
         ("Gone", "New"),
         ("Fun", "Un-fun"),
-        ("Fun", UNLABELED),
+        ("Fun", "Unlabeled"),
         ("Fun", ""),
     ] {
         assert!(matches!(
@@ -233,7 +233,7 @@ fn moves_and_adds_labels() {
     card.add_label("km/h").unwrap();
     let index = INDEX.replace("  \"Fun\":\r\n", "  \"Fun\":\r\n  \"km/h\":\r\n");
     assert_eq!(folder.read("labels.yml"), index);
-    for bad in ["km/h", "Slope", "a:b", "café"] {
+    for bad in ["km/h", "Slope", "a:b", "Планер"] {
         assert!(card.add_label(bad).is_err());
     }
     assert_eq!(folder.read("labels.yml"), index);
@@ -381,23 +381,225 @@ fn edits_the_labels_of_a_model() {
     assert!(label_fits(&open.labels(), "Fourteen bytes"));
     assert!(!label_fits(&open.labels(), "Fifteen letters"));
     assert!(!label_fits(&open.labels(), "Twelve, and /"));
+    assert!(label_fits(&open.labels(), "Label number 000"));
+    let mut cut = open.labels();
+    cut[0].replace_range(15.., "\\xC3");
+    assert!(label_fits(&cut, "Fourteen bytes"));
+    assert!(!label_fits(&cut, "Fifteen letters"));
 }
 
-/// Someone can have made labels in another program that the app doesn't offer to
-/// type.
+/// Someone can have made labels that the app doesn't offer to type, for example
+/// while the radio was set to another language.
 #[test]
 fn uses_labels_that_the_card_has_already() {
     let (card, folder) = Folder::new("already");
-    folder.write("labels.yml", "Labels:\r\n  \"café\":\r\n  \" b\":\r\n");
+    folder.write("labels.yml", "Labels:\r\n  \"Гора\":\r\n  \" b\":\r\n");
     folder.write("model2.yml", &model("glider", "\"Hill\""));
-    card.label_model("model2.yml", "café", true).unwrap();
+    card.label_model("model2.yml", "Гора", true).unwrap();
     card.rename_label("Hill", " b").unwrap();
     assert_eq!(
         folder.read("model2.yml"),
-        model("glider", "\" b,caf\\xC3\\xA9\"")
+        model("glider", "\" b,\\xD0\\x93\\xD0\\xBE\\xD1\\x80\\xD0\\xB0\"")
     );
     assert!(card.rename_label(" b", " c").is_err());
-    assert!(card.add_label("thé").is_err());
+    assert!(card.add_label("Гору").is_err());
+}
+
+/// The radio knows Favorites and Unlabeled only by their names in the language
+/// that it is set to.
+#[test]
+fn follows_the_language_of_the_radio() {
+    let (card, folder) = Folder::new("language");
+    let index = "Labels:\r\n  \"Kein Label\":\r\n  \"Unlabeled\":\r\n  \"Favorites\":\r\n";
+    folder.write("labels.yml", index);
+    folder.write("model3.yml", &model("Boat", "\"Kein Label\""));
+    let set = |language: &str| {
+        let settings = format!("{RADIO}uiLanguage: \"{language}\"\r\n");
+        folder.write("../RADIO/radio.yml", &settings);
+        let list = card.model_list().unwrap();
+        (list, card.radio_settings().unwrap().label_match())
+    };
+    let without = |(list, matching): &(ModelList, LabelMatch)| {
+        let chosen = [matching.language.unlabeled.to_owned()];
+        let models = list.shown(&chosen, *matching, ModelOrder::NameUp);
+        models.iter().map(|model| model.name.clone()).collect()
+    };
+
+    let english = set("en");
+    assert_eq!(english, set("xx"));
+    assert_eq!(
+        english.0.labels,
+        ["Kein Label", "Favorites", "Slope", "Fun"]
+    );
+    let none: Vec<String> = without(&english);
+    assert_eq!(none, [""; 0]);
+    card.label_model("model2.yml", "Kein Label", true).unwrap();
+    assert!(card.label_model("model2.yml", "Unlabeled", true).is_err());
+    card.label_model("model2.yml", "Kein Label", false).unwrap();
+
+    let german = set("de");
+    assert_eq!(german.1.language.favorites, "Favoriten");
+    assert_eq!(german.0.labels, ["Unlabeled", "Favorites", "Slope", "Fun"]);
+    let none: Vec<String> = without(&german);
+    assert_eq!(none, ["Boat"]);
+    assert!(card.label_model("model2.yml", "Kein Label", true).is_err());
+    assert!(card.rename_label("Kein Label", "x").is_err());
+    assert!(card.rename_label("Slope", "Kein Label").is_err());
+    assert!(card.add_label("Kein Label").is_err());
+    card.rename_label("Slope", "Übung").unwrap();
+    card.delete_label("Unlabeled").unwrap();
+    assert_eq!(set("de").0.labels, ["Favorites", "Übung", "Fun"]);
+    // A file that has nothing to change isn't touched.
+    assert_eq!(folder.read("model3.yml"), model("Boat", "\"Kein Label\""));
+
+    // Only the exact name is special.
+    let any = LabelMatch {
+        any: true,
+        ..german.1
+    };
+    let shows = |chosen: &[&str], has: &str| any.accepts(&strings(&[has]), &strings(chosen));
+    assert!(shows(&["Favorites", "Fun"], "Fun"));
+    assert!(!shows(&["Favoriten", "Fun"], "Fun"));
+    let any = LabelMatch {
+        language: set("ru").1.language,
+        ..any
+    };
+    let chosen = strings(&["Избранно", "Fun"]);
+    assert!(any.accepts(&strings(&["Fun"]), &chosen));
+}
+
+/// Two long labels that the radio cut are still two, also if what is left of the
+/// last letter is all that differs.
+#[test]
+fn tells_cut_labels_apart() {
+    let (card, folder) = Folder::new("cut");
+    let index = b"Labels:\r\n  \"Fun\":\r\n  \"\xD0\x9C\xD0\":\r\n  \"\xD0\x9C\xD1\":\r\n  \"km/cell\":\r\n";
+    fs::write(folder.path("labels.yml"), index).unwrap();
+    let (one, two) = ("М\\xD0", "М\\xD1");
+    let both = "\"\\xD0\\x9C\\xD0,\\xD0\\x9C\\xD1,Fun\"";
+    folder.write("model1.yml", &model("Wing", both));
+    folder.write("model2.yml", &model("glider", "Fun"));
+    assert_eq!(
+        card.model_list().unwrap().labels,
+        ["Fun", one, two, "km/cell"]
+    );
+    card.add_label("New").unwrap();
+    card.delete_label("New").unwrap();
+    assert_eq!(fs::read(folder.path("labels.yml")).unwrap(), index);
+
+    let mut open = Model::open(folder.path("model1.yml")).unwrap();
+    let all = open.labels();
+    open.edit_setup(SetupEdit::Labels(all), &T15).unwrap();
+    assert!(!open.has_changes());
+    card.label_model("model2.yml", two, true).unwrap();
+    assert_eq!(
+        folder.read("model2.yml"),
+        model("glider", "\"Fun,\\xD0\\x9C\\xD1\"")
+    );
+    let before = folder.read("model1.yml");
+    assert!(card.rename_label("Fun", "km/cell").is_err());
+    assert_eq!(folder.read("model1.yml"), before);
+    card.rename_label("Fun", one).unwrap();
+    card.delete_label(two).unwrap();
+    let left = model("Wing", "\"\\xD0\\x9C\\xD0\"");
+    assert_eq!(folder.read("model1.yml"), left);
+    let left = model("glider", "\"\\xD0\\x9C\\xD0\"");
+    assert_eq!(folder.read("model2.yml"), left);
+}
+
+/// An edit never makes another label out of one that the radio reads but can't
+/// keep. Other programs can write such a text.
+#[test]
+fn refuses_to_change_a_label_that_it_leaves_alone() {
+    let (card, folder) = Folder::new("kept");
+    folder.write("model1.yml", &model("Wing", "\"km/-cell,Fun\""));
+    let mut open = Model::open(folder.path("model1.yml")).unwrap();
+    assert_eq!(open.labels(), ["km/cell", "Fun"]);
+    let mut edit = |label: &str, on| open.edit_setup(SetupEdit::Label(label.into(), on), &T15);
+    assert!(edit("New", true).is_err());
+    edit("km/cell", false).unwrap();
+    edit("New", true).unwrap();
+    assert_eq!(open.labels(), ["Fun", "New"]);
+    let before = folder.all();
+    assert!(card.rename_label("Fun", "Joy").is_err());
+    assert_eq!(folder.all(), before);
+    card.rename_label("km/cell", "km per cell").unwrap();
+    card.rename_label("Fun", "Joy").unwrap();
+    let after = model("Wing", "\"km per cell,Joy\"");
+    assert_eq!(folder.read("model1.yml"), after);
+}
+
+/// As if the card was taken out after the first model.
+#[test]
+fn finishes_an_interrupted_rename() {
+    let (card, folder) = Folder::new("again");
+    let (whole, other) = Folder::new("whole");
+    whole.rename_label("Slope", "Hill").unwrap();
+    folder.write("model1.yml", &other.read("model1.yml"));
+    card.rename_label("Slope", "Hill").unwrap();
+    assert_eq!(folder.all(), other.all());
+    let labels = card.model_list().unwrap().labels;
+    assert_eq!(labels, ["Favorites", "Hill", "Spare", "Fun"]);
+}
+
+#[test]
+fn copes_with_missing_and_empty_files() {
+    let (card, folder) = Folder::new("missing");
+    let index = folder.path("labels.yml");
+    // There is nothing to write in these cases.
+    fs::remove_file(&index).unwrap();
+    folder.write("model1.yml", &model("Wing", "Slope"));
+    card.set_model_order(ModelOrder::NameUp).unwrap();
+    card.delete_label("Slope").unwrap();
+    assert!(!index.exists());
+    card.add_label("New").unwrap();
+    assert_eq!(folder.read("labels.yml"), "Labels:\r\n  \"New\":\r\n");
+
+    // The radio can leave them empty if it loses power.
+    folder.write("labels.yml", "");
+    folder.write("model2.yml", "");
+    card.add_label("New").unwrap();
+    card.label_model("model1.yml", "New", true).unwrap();
+    card.rename_label("New", "Old").unwrap();
+    assert_eq!(folder.read("labels.yml"), "Labels:\r\n  \"Old\":\r\n");
+    assert_eq!(folder.read("model2.yml"), "");
+}
+
+#[test]
+fn keeps_comments_in_the_index() {
+    let (card, folder) = Folder::new("comments");
+    let index = "Labels:\n  # top\n  \"Slope\":\n    selected: true\n  # about fun\n  Fun:\n\n  \
+                 # about spare\n  \"Spare\":\n  # end\nSort: 1\n";
+    folder.write("labels.yml", index);
+    card.rename_label("Slope", "Hill").unwrap();
+    let renamed = index.replace("\"Slope\":\n    selected: true", "\"Hill\":");
+    assert_eq!(folder.read("labels.yml"), renamed);
+    card.move_label("Spare", 1).unwrap();
+    let moved = "Labels:\n  # top\n  \"Hill\":\n\n  # about spare\n  \"Spare\":\n  \
+                 # about fun\n  Fun:\n  # end\nSort: 1\n";
+    assert_eq!(folder.read("labels.yml"), moved);
+    card.delete_label("Hill").unwrap();
+    card.delete_label("Fun").unwrap();
+    let deleted = moved.replace("  \"Hill\":\n", "").replace("  Fun:\n", "");
+    assert_eq!(folder.read("labels.yml"), deleted);
+}
+
+/// The simulated T15 did this with a text that is too long.
+#[test]
+fn accepts_that_the_radio_drops_labels_without_room() {
+    let long: Vec<_> = (0..7).map(|n| format!("Label number {n:03}")).collect();
+    let long = long.join(",");
+    let open = |labels: &str| {
+        let text = model("Wing", &format!("\"{labels}\""));
+        Model::from_bytes("model1.yml", text.into())
+    };
+    let sent = open(&long);
+    let mut saved = open(&long[..100]);
+    saved.restore_lost_settings(&sent, &T15);
+    assert_eq!(saved.differences(&sent), []);
+    let mut other = open("Fun");
+    other.restore_lost_settings(&sent, &T15);
+    assert_eq!(other.differences(&sent), [Part::Setup]);
 }
 
 /// The radio cuts a label in the middle of a letter.
@@ -407,12 +609,12 @@ fn keeps_letters_that_it_cannot_read() {
     let place = bytes.windows(5).position(|part| part == b"LABEL").unwrap();
     bytes.splice(place..place + 5, *b"Pap\\xC3");
     let mut open = Model::from_bytes("model1.yml", bytes);
-    assert_eq!(open.labels(), ["Pap\u{FFFD}", "Fun"]);
+    assert_eq!(open.labels(), ["Pap\\xC3", "Fun"]);
     open.edit_setup(SetupEdit::Label("New".into(), true), &T15)
         .unwrap();
     let text = String::from_utf8(open.to_bytes()).unwrap();
     assert_eq!(text, model("Wing", "\"Pap\\xC3,Fun,New\""));
-    open.edit_setup(SetupEdit::Label("Pap\u{FFFD}".into(), false), &T15)
+    open.edit_setup(SetupEdit::Label("Pap\\xC3".into(), false), &T15)
         .unwrap();
     assert_eq!(open.labels(), ["Fun", "New"]);
 }
