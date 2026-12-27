@@ -238,7 +238,7 @@ impl Condition {
         }
     }
 
-    fn check(&self, variables: &[GlobalVariable]) -> Result<(), Error> {
+    fn check(&self, limits: &NumberLimits) -> Result<(), Error> {
         if !self.sources().iter().all(|source| source.is_writable()) {
             return Err(Error::BadValue("not a source"));
         }
@@ -262,7 +262,7 @@ impl Condition {
                 comparison,
                 source,
                 number,
-            } if !number_range(*comparison, source, variables).contains(number) => Err(
+            } if !number_range(*comparison, source, limits).contains(number) => Err(
                 Error::BadValue("the number is outside what this source can be compared with"),
             ),
             Condition::Edge { start, end, .. } => {
@@ -364,19 +364,30 @@ pub fn nearest_time(time: u32) -> u32 {
     }
 }
 
+/// What the numbers in a model's logical switches depend on.
+pub(crate) struct NumberLimits {
+    pub variables: Vec<GlobalVariable>,
+    /// The furthest that a channel goes, in percent.
+    pub channel: i32,
+    /// The furthest that a trim goes, in its own steps.
+    pub trim: i32,
+}
+
 /// The numbers that the radio offers for a source.
 pub(crate) fn number_range(
     comparison: Comparison,
     source: &Source,
-    variables: &[GlobalVariable],
+    limits: &NumberLimits,
 ) -> RangeInclusive<i32> {
     /// More than this doesn't fit.
     const MOST: i32 = 30000;
     let (low, high) = match &source.kind {
-        SourceKind::GlobalVariable(number) => match variables.get(usize::from(*number)) {
+        SourceKind::GlobalVariable(number) => match limits.variables.get(usize::from(*number)) {
             Some(variable) => variable.limits().into_inner(),
             None => (-MAX_GLOBAL_VALUE, MAX_GLOBAL_VALUE),
         },
+        SourceKind::Channel(_) => (-limits.channel, limits.channel),
+        SourceKind::Trim(_) => (-limits.trim, limits.trim),
         // Seconds. Just under nine hours.
         SourceKind::Timer(_) => (-32399, 32399),
         // Tenths of a volt.
@@ -465,7 +476,7 @@ impl LogicalSwitchEdit {
         &self,
         switches: &mut Section,
         number: u8,
-        variables: &[GlobalVariable],
+        limits: &NumberLimits,
     ) -> Result<(), Error> {
         let entry = entry(number)?;
         let now = LogicalSwitch::read(&switches.reader(), &entry, number);
@@ -481,7 +492,7 @@ impl LogicalSwitchEdit {
         let (key, (value, same)) = match self {
             LogicalSwitchEdit::Condition(condition) => {
                 if *condition != now.condition {
-                    condition.check(variables)?;
+                    condition.check(limits)?;
                     let (function, values) = condition.code();
                     switches.set(&[&entry, "func"], function);
                     switches.set(&[&entry, "def"], &values);

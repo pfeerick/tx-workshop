@@ -198,6 +198,8 @@ fn offers_the_numbers_that_the_radio_does() {
         (Above, "Thr", -100..=100),
         (Equal, "NONE", -100..=100),
         (AbsoluteBelow, "Thr", 0..=100),
+        (Above, "ch(0)", -100..=100),
+        (Above, "T1", -128..=128),
         (Change, "Thr", -200..=200),
         (AbsoluteChange, "Thr", 0..=200),
         (Above, "!gv(0)", -10..=50),
@@ -214,6 +216,19 @@ fn offers_the_numbers_that_the_radio_does() {
     ] {
         let range = model.comparison_range(comparison, &Source::parse(source));
         assert_eq!(range, expected, "{comparison:?} {source}");
+    }
+    let extended = format!("extendedLimits: 1\nextendedTrims: 1\n{RADIO}");
+    let extended = Model::from_bytes("model1.yml", extended.into_bytes());
+    for (comparison, source, expected) in [
+        (Above, "Thr", -100..=100),
+        (Above, "ch(0)", -150..=150),
+        (Change, "ch(0)", -300..=300),
+        (Below, "T1", -512..=512),
+        (AbsoluteAbove, "T1", 0..=512),
+        (Change, "T1", -1024..=1024),
+    ] {
+        let range = extended.comparison_range(comparison, &Source::parse(source));
+        assert_eq!(range, expected, "{comparison:?} {source}, extended");
     }
 }
 

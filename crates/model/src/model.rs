@@ -6,7 +6,9 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use crate::error::Error;
-use crate::flight_mode::{EXTENDED_TRIMS, FLIGHT_MODE_DATA, FlightMode, FlightModeEdit};
+use crate::flight_mode::{
+    EXTENDED_TRIMS, FLIGHT_MODE_DATA, FlightMode, FlightModeEdit, MAX_EXTENDED_TRIM, MAX_TRIM,
+};
 use crate::global_variable::{
     GLOBAL_VARIABLE_DATA, GlobalValue, GlobalVariable, GlobalVariableEdit, set_value,
 };
@@ -16,8 +18,8 @@ use crate::input::{
 };
 use crate::item::{Item, List, ListKind, check_name};
 use crate::logical_switch::{
-    Comparison, LOGICAL_SWITCH_DATA, LOGICAL_SWITCHES, LogicalSwitch, LogicalSwitchEdit, entry,
-    number_range,
+    Comparison, LOGICAL_SWITCH_DATA, LOGICAL_SWITCHES, LogicalSwitch, LogicalSwitchEdit,
+    NumberLimits, entry, number_range,
 };
 use crate::mix::{FLIGHT_MODES, MIXES, Mix, MixEdit, MixId, new_mix, shorten};
 use crate::names::{
@@ -682,8 +684,8 @@ impl Model {
         edit: LogicalSwitchEdit,
     ) -> Result<(), Error> {
         self.check_editable(Part::LogicalSwitches)?;
-        let variables = self.first_global_variables(MOST_GLOBAL_VARIABLES);
-        edit.apply(self.section_mut(&LOGICAL_SWITCH_DATA), number, &variables)
+        let limits = self.number_limits();
+        edit.apply(self.section_mut(&LOGICAL_SWITCH_DATA), number, &limits)
     }
 
     /// Removes everything about a logical switch, counted from 1.
@@ -695,16 +697,24 @@ impl Model {
     }
 
     /// The numbers that a logical switch can compare a source with. They are
-    /// percentages for most sources, tenths of a volt for the battery, seconds
+    /// percentages for most sources, a trim's own steps, tenths of a volt for the battery, seconds
     /// for a timer and minutes since midnight for the clock. For a global
     /// variable or a sensor they are the stored number, without its decimal
     /// point.
     pub fn comparison_range(&self, comparison: Comparison, source: &Source) -> RangeInclusive<i32> {
-        number_range(
-            comparison,
-            source,
-            &self.first_global_variables(MOST_GLOBAL_VARIABLES),
-        )
+        number_range(comparison, source, &self.number_limits())
+    }
+
+    fn number_limits(&self) -> NumberLimits {
+        NumberLimits {
+            variables: self.first_global_variables(MOST_GLOBAL_VARIABLES),
+            channel: self.override_limit(),
+            trim: if self.extended_trims() {
+                MAX_EXTENDED_TRIM
+            } else {
+                MAX_TRIM
+            },
+        }
     }
 
     /// All special functions, SF1 first. Unused ones are included.
