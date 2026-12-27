@@ -12,6 +12,8 @@ use crate::part::PartProblem;
 pub enum Error {
     /// A file or folder could not be read or written.
     Io { path: PathBuf, source: io::Error },
+    /// There is no such folder.
+    NoSuchFolder(PathBuf),
     /// The folder has no `RADIO/radio.yml`.
     NotACard(PathBuf),
     /// `radio.yml` doesn't name a selected model.
@@ -47,6 +49,11 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            Error::NoSuchFolder(path) => write!(
+                f,
+                "{} isn't there. If it's an SD card, check that it's plugged in",
+                path.display()
+            ),
             Error::NotACard(path) => {
                 write!(
                     f,

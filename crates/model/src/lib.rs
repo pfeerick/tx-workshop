@@ -5,8 +5,8 @@
 //! - [`Card`] opens an SD card folder and finds the selected model.
 //! - [`Model`] reads a model's mixes, inputs and outputs, edits them, and saves
 //!   them without touching any other setting in the file.
-//! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text. Nothing here
-//!   can write that file.
+//! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text. Only
+//!   [`Card::select_for_simulator`] writes that file, on a temporary copy.
 //!
 //! Reading and saving wait for the file to stop changing, so they can block for
 //! a few seconds. Call them away from the user interface thread.
@@ -28,7 +28,7 @@ mod storage;
 mod text;
 
 pub use amount::Amount;
-pub use card::Card;
+pub use card::{Card, ModelEntry};
 pub use curve::{CURVES, Curve, CurveFunction};
 pub use error::Error;
 pub use input::{
