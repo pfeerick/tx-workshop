@@ -3,8 +3,9 @@
 //! Reads and edits a radio's SD card for TX Workshop.
 //!
 //! - [`Card`] opens an SD card folder and finds the selected model.
-//! - [`Model`] reads a model's mixes, inputs, outputs and flight modes, edits them, and saves
-//!   them without touching any other setting in the file.
+//! - [`Model`] reads a model's mixes, inputs, outputs, flight modes and global
+//!   variables, edits them, and saves them without touching any other setting in
+//!   the file.
 //! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text. Only
 //!   [`Card::select_for_simulator`] writes that file, on a temporary copy.
 //!
@@ -16,6 +17,7 @@ mod card;
 mod curve;
 mod error;
 mod flight_mode;
+mod global_variable;
 mod input;
 mod item;
 mod mix;
@@ -35,6 +37,10 @@ pub use error::Error;
 pub use flight_mode::{
     FlightMode, FlightModeEdit, FlightModeTrim, MAX_EXTENDED_TRIM, MAX_FADE,
     MAX_FLIGHT_MODE_NAME_BYTES, MAX_TRIM, TRIMS, TrimUse,
+};
+pub use global_variable::{
+    GLOBAL_VARIABLES, GlobalValue, GlobalVariable, GlobalVariableEdit, MAX_GLOBAL_VALUE,
+    MAX_GLOBAL_VARIABLE_NAME_BYTES,
 };
 pub use input::{
     INPUTS, InputEdit, InputLine, InputLineId, InputTrim, MAX_INPUT_LINES, MAX_INPUT_NAME_BYTES,

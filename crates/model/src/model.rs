@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Error;
 use crate::flight_mode::{EXTENDED_TRIMS, FLIGHT_MODE_DATA, FlightMode, FlightModeEdit};
+use crate::global_variable::{
+    GLOBAL_VARIABLE_DATA, GLOBAL_VARIABLES, GlobalValue, GlobalVariable, GlobalVariableEdit,
+    set_value,
+};
 use crate::input::{
     INPUT_LINES, INPUT_NAMES, INPUTS, InputEdit, InputLine, InputLineId, MAX_INPUT_LINES,
     MAX_INPUT_NAME_BYTES, new_input_line,
@@ -18,7 +22,7 @@ use crate::part::{Part, PartProblem, ProblemKind};
 use crate::section::{Section, SectionKind};
 use crate::storage::{read_settled, replace};
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
-use crate::{flight_mode, input, mix, output};
+use crate::{flight_mode, global_variable, input, mix, output};
 
 pub const CHANNELS: u32 = 32;
 pub const MAX_MIXES: usize = 64;
@@ -135,7 +139,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 7] = [
+static KINDS: [(Part, Kind); 8] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -143,10 +147,11 @@ static KINDS: [(Part, Kind); 7] = [
     (Part::Outputs, Kind::Section(&EXTENDED_LIMITS)),
     (Part::FlightModes, Kind::Section(&FLIGHT_MODE_DATA)),
     (Part::FlightModes, Kind::Section(&EXTENDED_TRIMS)),
+    (Part::GlobalVariables, Kind::Section(&GLOBAL_VARIABLE_DATA)),
 ];
 
-/// A model file, with its mixes, inputs, outputs and flight modes ready to
-/// edit.
+/// A model file, with its mixes, inputs, outputs, flight modes and global
+/// variables ready to edit.
 ///
 /// Mixes are always in channel order and input lines in the order of their
 /// inputs, as the radio writes them. That doesn't change what they do. The file
@@ -276,7 +281,7 @@ impl Model {
         kinds.push(SourceKind::ButtonGroup);
         kinds.extend((1..=4).map(SourceKind::Trim));
         kinds.extend((0..32).map(SourceKind::Channel));
-        kinds.extend((0..9).map(SourceKind::GlobalVariable));
+        kinds.extend((0..GLOBAL_VARIABLES as u8).map(SourceKind::GlobalVariable));
         kinds.extend((1..=64).map(SourceKind::LogicalSwitch));
         if in_use(&["trainerData", "mode"], "OFF") {
             kinds.extend((0..16).map(SourceKind::Trainer));
@@ -312,7 +317,12 @@ impl Model {
         names.extend(in_buttons("name").filter(|(button, _)| !global.contains(button)));
         names.extend(numbered("inputNames", "val", 32, SourceKind::Input));
         names.extend(numbered("limitData", "name", 32, SourceKind::Channel));
-        names.extend(numbered("gvars", "name", 9, SourceKind::GlobalVariable));
+        names.extend(numbered(
+            "gvars",
+            "name",
+            GLOBAL_VARIABLES as u8,
+            SourceKind::GlobalVariable,
+        ));
         names
     }
 
@@ -515,6 +525,83 @@ impl Model {
         self.section(&EXTENDED_TRIMS).get(&[]).parse() == Ok(1)
     }
 
+    /// All global variables, GV1 first.
+    pub fn global_variables(&self) -> Vec<GlobalVariable> {
+        let variables = self.section(&GLOBAL_VARIABLE_DATA).reader();
+        let modes = self.section(&FLIGHT_MODE_DATA).reader();
+        (0..GLOBAL_VARIABLES as u8)
+            .map(|number| GlobalVariable::read(&variables, &modes, number))
+            .collect()
+    }
+
+    /// Changes one setting of a global variable, counted from 0.
+    pub fn edit_global_variable(
+        &mut self,
+        number: u8,
+        edit: GlobalVariableEdit,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::GlobalVariables)?;
+        let now = self.global_variable(number)?;
+        edit.apply(self.section_mut(&GLOBAL_VARIABLE_DATA), &now)
+    }
+
+    /// Sets what a global variable, counted from 0, is in a flight mode. This
+    /// changes [`Part::FlightModes`]. A new value must be within the variable's
+    /// limits.
+    pub fn set_global_value(
+        &mut self,
+        number: u8,
+        mode: u8,
+        value: GlobalValue,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::FlightModes)?;
+        // The limits can't be read otherwise.
+        self.check_editable(Part::GlobalVariables)?;
+        let now = self.global_variable(number)?;
+        if let GlobalValue::Own(own) = value
+            && now.values.get(usize::from(mode)) != Some(&value)
+            && !(now.min..=now.max).contains(&own)
+        {
+            return Err(Error::BadValue(
+                "a global variable must be within its limits",
+            ));
+        }
+        set_value(self.section_mut(&FLIGHT_MODE_DATA), &now, mode, value)
+    }
+
+    /// Makes a global variable 0 in every flight mode, even if that is outside
+    /// its limits. As on the radio, everything else about it stays.
+    pub fn clear_global_variable(&mut self, number: u8) -> Result<(), Error> {
+        self.set_global_values(number, GlobalValue::Own(0))
+    }
+
+    /// Makes a global variable 0 in FM0, and has the other flight modes use
+    /// that. As on the radio, everything else about it stays.
+    pub fn reset_global_variable(&mut self, number: u8) -> Result<(), Error> {
+        self.set_global_values(number, GlobalValue::Of(0))
+    }
+
+    fn set_global_values(&mut self, number: u8, others: GlobalValue) -> Result<(), Error> {
+        self.check_editable(Part::FlightModes)?;
+        let now = self.global_variable(number)?;
+        let modes = self.section_mut(&FLIGHT_MODE_DATA);
+        for mode in 0..FLIGHT_MODES as u8 {
+            let value = if mode == 0 {
+                GlobalValue::Own(0)
+            } else {
+                others
+            };
+            set_value(modes, &now, mode, value)?;
+        }
+        Ok(())
+    }
+
+    fn global_variable(&self, number: u8) -> Result<GlobalVariable, Error> {
+        let mut variables = self.global_variables().into_iter();
+        let variable = variables.nth(number.into());
+        variable.ok_or(Error::BadValue("a global variable must be from GV1 to GV9"))
+    }
+
     /// Takes over one part of another copy of the model, and nothing else. Use
     /// it to pass edits to and from the simulator's copy.
     pub fn replace_part(&mut self, part: Part, other: &Model) -> Result<(), Error> {
@@ -536,9 +623,9 @@ impl Model {
     /// Undoes what the radio does to every model that it saves. It replaces
     /// controls that it doesn't have with `NONE`, shortens names and drops
     /// settings that it doesn't know. `sent` is the model that the radio was
-    /// given. Mixes, input lines, outputs and flight modes that differ from it only in that
-    /// way become what they were; those that a person changed on the radio stay
-    /// changed.
+    /// given. Mixes, input lines, outputs, flight modes and global variables that
+    /// differ from it only in that way become what they were; those that a person
+    /// changed on the radio stay changed.
     pub fn restore_lost_settings(&mut self, sent: &Model) {
         for block in &mut self.blocks {
             let theirs = sent.matching(block);
@@ -795,6 +882,8 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str) -> bool {
         name == saved.get(&[entry, "val"])
     } else if sent.kind.key == FLIGHT_MODE_DATA.key {
         u8::try_from(number).is_ok_and(|n| flight_mode::is_after_saving(sent, saved, n))
+    } else if sent.kind.key == GLOBAL_VARIABLE_DATA.key {
+        global_variable::is_after_saving(sent, saved, entry)
     } else {
         false
     }

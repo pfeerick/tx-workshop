@@ -15,10 +15,18 @@ pub enum Part {
     /// The flight modes, with their trims and their values of the global
     /// variables.
     FlightModes,
+    /// The global variables' names, limits and so on, but not their values.
+    GlobalVariables,
 }
 
 impl Part {
-    pub const ALL: [Part; 4] = [Part::Mixes, Part::Inputs, Part::Outputs, Part::FlightModes];
+    pub const ALL: [Part; 5] = [
+        Part::Mixes,
+        Part::Inputs,
+        Part::Outputs,
+        Part::FlightModes,
+        Part::GlobalVariables,
+    ];
 }
 
 /// For the middle of a sentence, such as `mixes`.
@@ -29,6 +37,7 @@ impl fmt::Display for Part {
             Part::Inputs => "inputs",
             Part::Outputs => "outputs",
             Part::FlightModes => "flight modes",
+            Part::GlobalVariables => "global variables",
         })
     }
 }
