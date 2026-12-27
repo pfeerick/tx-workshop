@@ -15,12 +15,12 @@ Development has just started. The app can already:
 - edit, add, move and delete mixes and input lines, and save them without touching any other setting in the file
 - name inputs and outputs, and set each output's limits, subtrim, direction, curve and centre
 - draw curves by dragging their points, and use them in mixes, input lines and outputs
-- name the model, and set its timers, trims, throttle, pre-start checks and customizable switches
+- set up the model on one page: its name, timers, trims, throttle, pre-start checks, customizable switches, USB joystick and helicopter, and which pages the radio shows
 - edit flight modes with their trims, global variables, logical switches and special functions, with a warning where the radio would do something unexpected
 - set up the internal and external transmitter module, the failsafe and the trainer
 - set up telemetry sensors, also calculated ones, and the signal alarms and climb tones
 - ask which version to keep if the radio changed the same part of the model too
-- show the radio's own settings, read-only
+- show the radio's own settings, read-only, in the order of the radio's menus
 - run the model in a simulated radio next to the table, with its screen, keys, sticks, switches, knobs, buttons and channel outputs. It can have a window of its own, and the radio's screen can be zoomed in
 - send the edited model to the simulated radio, and take over what was changed on it
 

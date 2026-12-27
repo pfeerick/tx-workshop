@@ -38,15 +38,15 @@ use crate::models::{self, Action, CardChange, CardModels, ModelForm};
 use crate::new_transmitter::{NewEvent, NewTransmitterForm};
 use crate::output_table::OutputTable;
 use crate::parts;
+use crate::sections::SectionPage;
 use crate::session::{Places, RadioChanges};
-use crate::settings_view::SettingsView;
 use crate::simulator_panel::{PanelEvent, SimulatorPanel};
 use crate::simulator_window::SimulatorWindow;
 use crate::simulators::{Simulators, SimulatorsView};
 use crate::transmitter_form::{FormEvent, TransmitterForm};
 use crate::transmitters::{self, Found, Transmitter};
 use crate::window_place::{Keeper, Which};
-use crate::{buttons, checks, model_settings, modules, telemetry, timers};
+use crate::{buttons, checks, features, heli, model_settings, modules, telemetry, timers, usb};
 use crate::{curves, flight_modes, global_variables, logical_switches, special_functions};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,15 +76,8 @@ enum Next {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
-    Name,
-    Modules,
-    Trainer,
-    Timers,
-    Checks,
-    Trims,
-    Buttons,
-    Throttle,
-    Other,
+    /// One page with a section for each part.
+    Setup,
     FlightModes,
     Inputs,
     Mixes,
@@ -98,24 +91,17 @@ enum Screen {
     Settings,
 }
 
-/// The screens in the order of the list at the side, which is the radio's. Its
-/// Model setup also has Enabled features and USB joystick, before Other, and
-/// Heli, after it.
+/// The screens in the order of the list at the side. A model's are in the
+/// radio's order.
 const SCREENS: [(&str, &[(&str, Screen)]); 4] = [
     (
-        "Model setup",
+        "Radio",
         &[
-            ("Name and labels", Screen::Name),
-            ("RF modules", Screen::Modules),
-            ("Trainer", Screen::Trainer),
-            ("Timers", Screen::Timers),
-            ("Pre-start checks", Screen::Checks),
-            ("Trims", Screen::Trims),
-            ("Customizable switches", Screen::Buttons),
-            ("Throttle", Screen::Throttle),
-            ("Other", Screen::Other),
+            ("Models", Screen::Models),
+            ("Radio settings", Screen::Settings),
         ],
     ),
+    ("Model", &[("Model setup", Screen::Setup)]),
     (
         "Controls",
         &[
@@ -135,13 +121,6 @@ const SCREENS: [(&str, &[(&str, Screen)]); 4] = [
             ("Telemetry", Screen::Telemetry),
         ],
     ),
-    (
-        "Radio",
-        &[
-            ("Models", Screen::Models),
-            ("Radio settings", Screen::Settings),
-        ],
-    ),
 ];
 
 /// Next to the simulator in a small window, a table scrolls sideways.
@@ -154,6 +133,8 @@ trait ModelScreen {
     fn has_errors(&self, cx: &App) -> bool;
     /// Fills the open form again after the model changed outside it.
     fn refresh(&self, window: &mut Window, cx: &mut App);
+    /// Brings the field that isn't valid into view.
+    fn show_errors(&self, _: &mut Window, _: &mut App) {}
     /// Gets ready to come into view.
     fn show(&self, window: &mut Window, cx: &mut App);
     fn view(&self) -> AnyElement;
@@ -188,8 +169,31 @@ model_screen!(
     EntryTable => show
 );
 
+impl ModelScreen for Entity<SectionPage> {
+    fn has_errors(&self, cx: &App) -> bool {
+        self.read(cx).has_errors(cx)
+    }
+
+    fn refresh(&self, window: &mut Window, cx: &mut App) {
+        self.update(cx, |page, cx| page.refresh_editor(window, cx));
+    }
+
+    fn show_errors(&self, window: &mut Window, cx: &mut App) {
+        self.update(cx, |page, cx| page.show_errors(window, cx));
+    }
+
+    fn show(&self, window: &mut Window, cx: &mut App) {
+        self.update(cx, |page, cx| page.show(window, cx));
+    }
+
+    fn view(&self) -> AnyElement {
+        self.clone().into_any_element()
+    }
+}
+
 struct OpenModel {
     document: Entity<Document>,
+    setup: Entity<SectionPage>,
     screens: Rc<[(Screen, Box<dyn ModelScreen>)]>,
     _observer: Subscription,
 }
@@ -211,7 +215,8 @@ impl OpenModel {
 
 struct Open {
     card: Card,
-    settings: Entity<SettingsView>,
+    settings: RadioSettings,
+    settings_page: Entity<SectionPage>,
     board: Option<String>,
     models: CardModels,
     /// The model that is selected on the radio.
@@ -370,9 +375,9 @@ impl MainWindow {
     }
 
     /// The transmitter that the open card belongs to, once it is in the list.
-    fn open_transmitter(&self, cx: &App) -> Option<&Transmitter> {
+    fn open_transmitter(&self) -> Option<&Transmitter> {
         let open = self.open.as_ref()?;
-        let board = transmitters::board(open.settings.read(cx).settings());
+        let board = transmitters::board(&open.settings);
         let folder = std::path::absolute(open.card.folder()).ok()?;
         let mut all = self.transmitters.iter().map(|entry| &entry.transmitter);
         all.find(|known| known.folder == folder && known.board == board)
@@ -431,12 +436,6 @@ impl MainWindow {
 
     fn model(&self) -> Option<&OpenModel> {
         self.open.as_ref()?.model.as_ref().ok()
-    }
-
-    /// Whether the radio has buttons that a model can set up.
-    fn has_buttons(&self, cx: &App) -> bool {
-        let radio = |model: &OpenModel| model.document.read(cx).hardware().radio;
-        self.model().is_none_or(|model| radio(model).buttons > 0)
     }
 
     fn has_changes(&self, cx: &App) -> bool {
@@ -648,7 +647,7 @@ impl MainWindow {
                 match done {
                     Ok(Some(model)) => {
                         if model.is_some() {
-                            this.screen = Screen::Name;
+                            this.screen = Screen::Setup;
                         }
                         this.load(folder, model, None, window, cx);
                     }
@@ -816,11 +815,14 @@ impl MainWindow {
             models: contents.models,
             selected: contents.settings.selected_model().map(str::to_owned),
             chosen: contents.chosen,
-            settings: cx.new(|_| SettingsView::new(contents.settings)),
+            settings_page: cx.new(|cx| SectionPage::of_radio(&contents.settings, cx)),
+            settings: contents.settings,
             model: model.map(|model| {
                 let document = cx.new(|_| Document::new(model, &settings));
+                let setup = setup_page(&document, window, cx);
                 OpenModel {
-                    screens: screens(&document, cx),
+                    screens: screens(&document, &setup, cx),
+                    setup,
                     _observer: cx.observe_in(&document, window, |this, _, window, cx| {
                         window.set_window_edited(this.has_changes(cx));
                         cx.notify();
@@ -829,9 +831,6 @@ impl MainWindow {
                 }
             }),
         });
-        if self.screen == Screen::Buttons && !self.has_buttons(cx) {
-            self.screen = Screen::Name;
-        }
         let opened = self.open.as_ref().and_then(|open| {
             let model = open.model.as_ref().ok()?;
             Some((open.card.folder().to_owned(), model.document.clone()))
@@ -936,7 +935,7 @@ impl MainWindow {
 
     /// Shows the radio's settings again after they changed on the card.
     fn show_settings(&mut self, settings: RadioSettings, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
+        let Some(open) = &mut self.open else { return };
         if let Ok(model) = &open.model {
             model.document.update(cx, |document, cx| {
                 document.set_radio(&settings);
@@ -945,7 +944,10 @@ impl MainWindow {
         }
         self.simulator
             .update(cx, |simulator, cx| simulator.show_settings(&settings, cx));
-        open.settings.update(cx, |view, cx| view.show(settings, cx));
+        if open.settings != settings {
+            (open.settings_page).update(cx, |page, cx| page.set_settings(&settings, cx));
+            open.settings = settings;
+        }
     }
 
     /// Whether a form holds something that isn't valid. If so, shows it and says
@@ -955,6 +957,10 @@ impl MainWindow {
             return false;
         };
         self.screen = screen;
+        let screens = self.model().map(|open| open.screens.clone());
+        for (_, table) in screens.iter().flat_map(|screens| screens.iter()) {
+            table.show_errors(window, cx);
+        }
         window.activate_window();
         let text = format!("Correct the value marked in red first. {result}");
         window.push_notification(Notification::error(text), cx);
@@ -1381,18 +1387,50 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Adds what is on a long page to the list at the side, to jump to.
+    fn add_sections(&self, screen: Screen, items: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+        let page = match screen {
+            Screen::Setup => self.model().map(|open| &open.setup),
+            Screen::Settings => self.open.as_ref().map(|open| &open.settings_page),
+            _ => None,
+        };
+        let Some(page) = page.cloned() else { return };
+        let muted = cx.theme().muted_foreground;
+        for (index, (heading, title)) in page.read(cx).titles().into_iter().enumerate() {
+            let page = page.clone();
+            items.extend(heading.map(|heading| {
+                let line = div().pl_4().pt_1p5().text_xs().text_color(muted);
+                line.child(heading).into_any_element()
+            }));
+            let item = h_flex()
+                .id(("jump", index))
+                .debug_selector(move || format!("jump-{title}"))
+                .h_5()
+                .pl_4()
+                .pr_2()
+                .rounded(cx.theme().radius)
+                .cursor_pointer()
+                .tab_index(0)
+                .aria_label(title)
+                .text_color(muted)
+                .hover(|item| item.bg(cx.theme().accent.opacity(0.6)))
+                .focus_visible(|item| item.bg(cx.theme().accent))
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    page.update(cx, |page, cx| page.jump(index, window, cx));
+                }))
+                .child(title);
+            items.push(item.into_any_element());
+        }
+    }
+
     /// The list of screens at the side.
     fn side_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let has_buttons = self.has_buttons(cx);
         let mut groups = Vec::new();
         for (title, screens) in SCREENS {
             let mut items = Vec::new();
             for (label, screen) in screens {
                 let (label, screen) = (*label, *screen);
-                if screen == Screen::Buttons && !has_buttons {
-                    continue;
-                }
                 let selected = self.screen == screen;
                 let item = h_flex()
                     .id(label)
@@ -1414,7 +1452,10 @@ impl MainWindow {
                         this.show_screen(screen, window, cx);
                     }))
                     .child(label);
-                items.push(item);
+                items.push(item.into_any_element());
+                if selected {
+                    self.add_sections(screen, &mut items, cx);
+                }
             }
             groups.push(
                 v_flex()
@@ -1520,7 +1561,7 @@ impl MainWindow {
 
     fn card_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let entries = self.transmitters.clone();
-        let current = self.open_transmitter(cx).cloned();
+        let current = self.open_transmitter().cloned();
         let label = (current.as_ref()).map_or_else(|| "Open card".to_owned(), Transmitter::label);
         let this = cx.entity().downgrade();
         Button::new("open")
@@ -1876,7 +1917,7 @@ impl Render for MainWindow {
         .collect();
         let content = match (&self.open, self.screen) {
             (None, _) => self.welcome(cx).into_any_element(),
-            (Some(open), Screen::Settings) => open.settings.clone().into_any_element(),
+            (Some(open), Screen::Settings) => open.settings_page.clone().into_any_element(),
             (Some(open), Screen::Models) => {
                 let file = open.file(cx);
                 models::screen(&open.models, file.as_deref(), open.selected.as_deref(), cx)
@@ -1931,21 +1972,43 @@ impl Render for MainWindow {
     }
 }
 
+/// The parts of Model setup, in the radio's order.
+fn setup_page(
+    document: &Entity<Document>,
+    window: &mut Window,
+    cx: &mut Context<MainWindow>,
+) -> Entity<SectionPage> {
+    let radio = document.read(cx).hardware().radio;
+    let mut parts = vec![
+        ("Name and labels", &model_settings::NAME),
+        ("RF modules", &modules::PAGE),
+        ("Trainer", &modules::TRAINER_PAGE),
+        ("Timers", &timers::PAGE),
+        ("Pre-start checks", &checks::PAGE),
+        ("Trims", &model_settings::TRIM),
+    ];
+    if radio.button_count() > 0 {
+        parts.push(("Customizable switches", &buttons::PAGE));
+    }
+    parts.extend([
+        ("Throttle", &model_settings::THROTTLES),
+        ("Enabled features", &features::PAGE),
+        ("USB joystick", &usb::PAGE),
+        ("Other", &model_settings::OTHERS),
+    ]);
+    if radio.has_helicopter {
+        parts.push(("Heli", &heli::PAGE));
+    }
+    cx.new(|cx| SectionPage::of_model(document, &parts, window, cx))
+}
+
 /// The screens for the parts of a model.
 fn screens(
     document: &Entity<Document>,
+    setup: &Entity<SectionPage>,
     cx: &mut Context<MainWindow>,
 ) -> Rc<[(Screen, Box<dyn ModelScreen>)]> {
     let entries = [
-        (Screen::Name, &model_settings::NAME),
-        (Screen::Modules, &modules::PAGE),
-        (Screen::Trainer, &modules::TRAINER_PAGE),
-        (Screen::Trims, &model_settings::TRIM),
-        (Screen::Throttle, &model_settings::THROTTLES),
-        (Screen::Other, &model_settings::OTHERS),
-        (Screen::Timers, &timers::PAGE),
-        (Screen::Checks, &checks::PAGE),
-        (Screen::Buttons, &buttons::PAGE),
         (Screen::Curves, &curves::PAGE),
         (Screen::FlightModes, &flight_modes::PAGE),
         (Screen::GlobalVariables, &global_variables::PAGE),
@@ -1957,6 +2020,7 @@ fn screens(
     let mixes = cx.new(|cx| MixTable::new(document.clone(), cx));
     let outputs = cx.new(|cx| OutputTable::new(document.clone(), cx));
     let mut screens: Vec<(Screen, Box<dyn ModelScreen>)> = vec![
+        (Screen::Setup, Box::new(setup.clone())),
         (Screen::Inputs, Box::new(inputs)),
         (Screen::Mixes, Box::new(mixes)),
         (Screen::Outputs, Box::new(outputs)),
@@ -1999,6 +2063,7 @@ pub(crate) mod tests {
                     transmitters: "/no/such/folder/transmitters.txt".into(),
                     windows: "/no/such/folder/windows.txt".into(),
                     zoom: "/no/such/folder/zoom.txt".into(),
+                    sections: "/no/such/folder/sections.txt".into(),
                 });
             }
             crate::app::set_up(cx);
@@ -2264,6 +2329,7 @@ pub(crate) mod tests {
                 transmitters: list.clone(),
                 windows: place.join("windows.txt"),
                 zoom: place.join("zoom.txt"),
+                sections: place.join("sections.txt"),
             });
         });
         let card = TestCard::new();
@@ -2300,8 +2366,8 @@ pub(crate) mod tests {
         // The MK3's folder has the T15's card now. The T15 is what opens.
         click("transmitter-0", cx);
         assert_eq!(labels(cx), ["Glider radio", "RadioMaster TX16S MK3"]);
-        main.read_with(cx, |main, cx| {
-            assert_eq!(main.open_transmitter(cx).unwrap().name, "Glider radio");
+        main.read_with(cx, |main, _| {
+            assert_eq!(main.open_transmitter().unwrap().name, "Glider radio");
             let other = Found::OtherRadio("Jumper T15".into());
             assert_eq!(main.transmitters[1].found, other);
         });
@@ -2806,6 +2872,41 @@ pub(crate) mod tests {
         assert_eq!(card.read(), before);
         let screen = main.read_with(cx, |main, _| main.screen);
         assert_eq!(screen, Screen::SpecialFunctions);
+    }
+
+    #[gpui::test]
+    async fn model_setup_is_one_page(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (main, cx) = open(&card, cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(700.)));
+        click("screen-Model setup", cx);
+        // The name is ready to change, and the rest is folded.
+        type_in("field-Name", "Glider", cx);
+        assert!(cx.debug_bounds("choice-Trim step").is_none());
+        click("section-Name and labels", cx);
+        assert!(cx.debug_bounds("field-Name").is_none());
+        click("section-Trims", cx);
+        assert!(cx.debug_bounds("choice-Trim step").is_some());
+
+        // The list at the side opens a section and brings it to the top.
+        click("jump-Timers", cx);
+        let timers = cx.debug_bounds("section-Timers").unwrap();
+        let top = cx.debug_bounds("section-Trims").unwrap().top();
+        assert!(timers.top() < px(120.) && top > timers.top(), "{timers:?}");
+        click("timer-1", cx);
+        type_in("field-Start", "nonsense", cx);
+
+        // Saving shows the field that isn't valid, also in a folded section.
+        click("section-Timers", cx);
+        assert!(cx.debug_bounds("field-Start").is_none());
+        click("screen-Mixes", cx);
+        save(cx);
+        assert_eq!(main.read_with(cx, |main, _| main.screen), Screen::Setup);
+        assert!(cx.debug_bounds("field-Start").is_some());
+
+        click("screen-Radio settings", cx);
+        click("jump-General", cx);
+        assert!(cx.debug_bounds("section-General").is_some());
     }
 
     #[gpui::test]

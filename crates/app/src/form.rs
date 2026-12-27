@@ -537,6 +537,17 @@ pub fn whole_percent(text: &str, furthest: i32) -> Result<Amount, String> {
         .ok_or_else(|| format!("Type a whole number from -{furthest} to {furthest}"))
 }
 
+/// Reads a number that is typed.
+pub fn whole_number(text: &str, range: &std::ops::RangeInclusive<i32>) -> Result<i32, String> {
+    let number = text.trim().parse().ok();
+    number
+        .filter(|number| range.contains(number))
+        .ok_or_else(|| {
+            let (lowest, highest) = (range.start(), range.end());
+            format!("Type a whole number from {lowest} to {highest}")
+        })
+}
+
 /// The percentage in a field for an amount, and the source if it has one.
 pub fn amount_parts(amount: &Amount, otherwise: i32) -> (String, Option<&Source>) {
     match amount {

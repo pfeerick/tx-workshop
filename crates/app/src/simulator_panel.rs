@@ -1063,6 +1063,7 @@ mod tests {
             transmitters: folder.join("transmitters.txt"),
             windows: folder.join("windows.txt"),
             zoom: folder.join("zoom.txt"),
+            sections: folder.join("sections.txt"),
         };
         if has_module {
             fs::create_dir_all(&places.modules).unwrap();
@@ -1515,10 +1516,16 @@ mod tests {
                 "{}",
                 radio.name
             );
-            assert_eq!(
-                cx.debug_bounds("screen-Customizable switches").is_some(),
-                radio.buttons > 0
-            );
+            // Model setup leaves out what the radio doesn't have.
+            let setup = cx.debug_bounds("screen-Model setup").unwrap().center();
+            cx.simulate_click(setup, Modifiers::none());
+            cx.run_until_parked();
+            for (section, has_it) in [
+                ("section-Customizable switches", radio.buttons > 0),
+                ("section-Heli", radio.has_helicopter),
+            ] {
+                assert_eq!(cx.debug_bounds(section).is_some(), has_it, "{}", radio.name);
+            }
         }
     }
 

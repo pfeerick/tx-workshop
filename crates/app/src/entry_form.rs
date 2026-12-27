@@ -381,6 +381,8 @@ pub struct EntryForm {
     document: Entity<Document>,
     page: &'static Page,
     number: u8,
+    /// Whether it is all that its section shows, so that it stays open.
+    alone: bool,
     layout: Layout,
     states: BTreeMap<&'static str, State>,
     /// The fields that hold something that isn't in the model, because it isn't
@@ -407,6 +409,7 @@ impl EntryForm {
             document,
             page,
             number,
+            alone: false,
             layout: Layout::default(),
             states: BTreeMap::new(),
             errors: BTreeMap::new(),
@@ -416,6 +419,10 @@ impl EntryForm {
         };
         this.fill(window, cx);
         this
+    }
+
+    pub fn set_alone(&mut self, alone: bool) {
+        self.alone = alone;
     }
 
     pub fn number(&self) -> u8 {
@@ -722,19 +729,22 @@ impl Render for EntryForm {
                     .child(controls.flex_1().min_w_0())
                     .children(drawing),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .pt_1()
-                    .children(buttons)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("done")
-                            .small()
-                            .label("Done")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Closed))),
-                    ),
-            )
+            .when(!self.alone || !buttons.is_empty(), |body| {
+                let done = (!self.alone).then(|| {
+                    Button::new("done")
+                        .small()
+                        .label("Done")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Closed)))
+                });
+                body.child(
+                    h_flex()
+                        .gap_2()
+                        .pt_1()
+                        .children(buttons)
+                        .child(div().flex_1())
+                        .children(done),
+                )
+            })
     }
 }
 
@@ -745,8 +755,8 @@ mod tests {
     use super::*;
     use crate::test_card::TestCard;
     use crate::{
-        buttons, checks, curves, flight_modes, global_variables, logical_switches, model_settings,
-        modules, special_functions, telemetry, timers,
+        buttons, checks, curves, features, flight_modes, global_variables, heli, logical_switches,
+        model_settings, modules, special_functions, telemetry, timers, usb,
     };
 
     fn layout(document: &Document, page: &Page, number: u8) -> Layout {
@@ -893,6 +903,17 @@ mod tests {
         // DSM has no positions for a lost signal, but this one has.
         card.write(&card.read().replace("subType: 6,0", "subType: 15,0"));
         check_offered_on(&card, &modules::PAGE, modules::FIRST_POSITION);
+    }
+
+    #[test]
+    fn everything_offered_for_the_last_settings_can_be_chosen() {
+        let card = TestCard::new();
+        card.write(&format!("{}{}", card.read(), usb::TEST_JOYSTICK));
+        for number in usb::NUMBERS {
+            check_offered_on(&card, &usb::PAGE, number);
+        }
+        check_everything_offered(&heli::PAGE);
+        check_everything_offered(&features::PAGE);
     }
 
     #[test]
