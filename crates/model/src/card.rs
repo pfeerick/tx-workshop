@@ -5,29 +5,39 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Error;
 use crate::model::Model;
+use crate::model_list::Index;
 use crate::radio::{self, RadioSettings};
 use crate::storage::read_settled;
 
 /// The radio's own index of models. It isn't a model.
-const INDEX: &str = "labels.yml";
+pub(crate) const INDEX: &str = "labels.yml";
 
 /// A model on the card, for choosing one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelEntry {
     /// The file's name, such as `model1.yml`.
     pub file: String,
     /// The model's own name. Empty if it has none or can't be read.
     pub name: String,
+    /// The labels that the radio's list of models has it under.
+    pub labels: Vec<String>,
+    /// When someone last selected it on the radio, in seconds by the radio's
+    /// clock. `None` if nobody did, or if the radio doesn't keep this.
+    pub selected_at: Option<i64>,
 }
 
 impl ModelEntry {
     pub(crate) fn read_all(folder: &Path, files: Vec<String>) -> Vec<ModelEntry> {
+        let index = Index::open(folder).unwrap_or_default();
         let read = |file: String| {
             let path = folder.join(&file);
-            let name = fs::read(&path)
-                .map(|bytes| Model::from_bytes(path, bytes).name())
-                .unwrap_or_default();
-            ModelEntry { file, name }
+            let model = Model::from_bytes(&path, fs::read(&path).unwrap_or_default());
+            ModelEntry {
+                name: model.name(),
+                labels: model.labels(),
+                selected_at: index.selected_at(&file),
+                file,
+            }
         };
         files.into_iter().map(read).collect()
     }

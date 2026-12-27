@@ -3,7 +3,8 @@
 //! Reads and edits a radio's SD card for TX Workshop.
 //!
 //! - [`Card`] opens an SD card folder and finds the selected model. It also
-//!   creates, copies, deletes and restores models.
+//!   creates, copies, deletes and restores models. [`ModelList`] has all of them
+//!   with their labels, which [`Card`] renames, deletes and sorts.
 //! - [`Model`] reads a model's mixes, inputs, outputs, curves, flight modes,
 //!   global variables, logical switches, special functions, timers, main
 //!   settings, telemetry, transmitter modules, trainer, helicopter mix, USB
@@ -31,6 +32,7 @@ mod labels;
 mod logical_switch;
 mod mix;
 mod model;
+mod model_list;
 mod module_setup;
 mod module_type;
 mod multi_protocol;
@@ -90,6 +92,7 @@ pub use mix::{
     FLIGHT_MODES, MAX_NAME_BYTES, MAX_PERCENT, MAX_TIME, Mix, MixEdit, MixId, Multiplex, TimeUnit,
 };
 pub use model::{CHANNELS, DiskState, MAX_MIXES, Model, Overwrite, SaveOutcome};
+pub use model_list::{LabelMatch, ModelList, ModelOrder};
 pub use module_setup::{
     FailsafeMode, FailsafePosition, MAX_FAILSAFE_POSITION, ModuleEdit, ModuleKind, ModuleSetting,
     ModuleSetup, SettingValues,

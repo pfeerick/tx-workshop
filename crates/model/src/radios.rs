@@ -207,6 +207,12 @@ impl RadioType {
         self.button_switches.get(usize::from(index)).copied()
     }
 
+    /// Whether models can have labels. Others leave them out of the files that
+    /// they save.
+    pub fn has_labels(&self) -> bool {
+        self.has_colour_screen
+    }
+
     /// Whether it has a wheel and a trigger instead of sticks.
     pub fn is_for_cars(&self) -> bool {
         self.sticks == Stick::CAR

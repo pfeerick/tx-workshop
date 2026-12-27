@@ -36,6 +36,16 @@ pub enum Error {
     NoSuchMix,
     /// The new value is outside what the radio accepts.
     BadValue(&'static str),
+    /// Something that is about many models failed for this one, so none was
+    /// changed.
+    InModel { model: String, source: Box<Error> },
+    /// Something that is about many files failed, and these ones that were
+    /// already changed couldn't be changed back, for example because the card
+    /// was taken out. Doing it again finishes it.
+    PartlyChanged {
+        changed: Vec<PathBuf>,
+        source: Box<Error>,
+    },
 }
 
 impl Error {
@@ -78,6 +88,17 @@ impl fmt::Display for Error {
             Error::NoSuchInputLine => f.write_str("the input line is no longer in the model"),
             Error::NoSuchMix => f.write_str("the mix is no longer in the model"),
             Error::BadValue(what) => f.write_str(what),
+            Error::InModel { model, source } => {
+                write!(f, "nothing was changed, because of {model}: {source}")
+            }
+            Error::PartlyChanged { changed, source } => {
+                let count = changed.len();
+                let files = if count == 1 { "file" } else { "files" };
+                write!(
+                    f,
+                    "{source}. {count} {files} had already changed. Do the same again to finish it"
+                )
+            }
         }
     }
 }
@@ -86,6 +107,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Io { source, .. } => Some(source),
+            Error::InModel { source, .. } | Error::PartlyChanged { source, .. } => Some(source),
             _ => None,
         }
     }
