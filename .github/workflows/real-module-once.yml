@@ -1,0 +1,34 @@
+# Temporary, for one run: checks the simulator library with the real module on
+# all six targets. It attaches and caches nothing.
+name: Real module, once
+on:
+  push:
+    branches: [claude/project-thread-v7662c]
+    paths: [.github/workflows/real-module-once.yml]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-26-intel, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo test --release --locked --no-run -p tx-workshop-simulator --test real_module
+      - name: Run the real module
+        env:
+          RUST_BACKTRACE: 1
+        run: |
+          file="$RUNNER_TEMP/t15.wasm"
+          curl -sSfL --retry 3 -o "$file" https://sim.edgetx.org/edgetx-t15-simulator.wasm
+          if [ "$RUNNER_OS" = Windows ]; then file="$(cygpath -w "$file")"; fi
+          TX_WORKSHOP_MODULE="$file" cargo test --release --locked --no-fail-fast -p tx-workshop-simulator --test real_module -- --ignored
