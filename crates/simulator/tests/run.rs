@@ -95,19 +95,48 @@ fn a_radio_starts_with_the_controls_it_is_given() {
 }
 
 #[test]
-fn the_screen_debug_text_and_sound_come_out() {
+fn the_screen_and_debug_text_come_out() {
     let card = card();
     let (radio, events) = start(&card);
     wait_for(&events, |event| *event == Event::Trace("defaults".into()));
     wait_for(&events, |event| *event == Event::Trace("started".into()));
-    wait_for(
-        &events,
-        |event| matches!(event, Event::Audio(samples) if samples.len() == 2),
-    );
     wait_for(&events, |event| *event == Event::Screen);
     let screen = radio.screen().unwrap();
     assert_eq!((screen.width, screen.height), (8, 4));
     assert_eq!(screen.to_rgba().unwrap(), [255, 0, 0, 255].repeat(32));
+}
+
+#[test]
+fn sound_comes_out_at_the_speed_at_which_it_is_played() {
+    let card = card();
+    let (radio, _events) = start(&card);
+    let sound = radio.sound();
+    // The stand-in makes two samples when it starts.
+    let mut samples = [0; 480];
+    wait_until("the first sound", || sound.waiting() == 2);
+    assert_eq!(sound.take(&mut samples), 2);
+    assert_eq!(
+        samples[..2],
+        [i16::from_le_bytes(*b"sa"), i16::from_le_bytes(*b"ve")]
+    );
+
+    radio.set_key(Key(6), true).unwrap();
+    for _ in 0..100 {
+        wait_until("more sound", || sound.waiting() >= samples.len());
+        assert!(sound.waiting() < 3200);
+        assert_eq!(sound.take(&mut samples), samples.len());
+        assert_eq!(samples, [0x0101; 480]);
+    }
+    // The radio goes on when nobody takes its sound any more.
+    std::thread::sleep(Duration::from_millis(600));
+    radio.set_analog(Analog::LeftStickUp, 100);
+    wait_until("the channel", || radio.channels().get(1) == Some(&100));
+
+    assert!(!sound.is_over());
+    let started = Instant::now();
+    radio.stop().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(sound.is_over());
 }
 
 #[test]
@@ -166,6 +195,7 @@ fn a_failing_module_does_not_take_the_app_with_it() {
     failing.set_key(Key::EXIT, true).unwrap();
     wait_for(&events, |event| matches!(event, Event::Crashed(_)));
     assert!(!failing.is_running());
+    assert!(failing.sound().is_over());
     assert!(matches!(failing.stop(), Err(Error::Crashed(_))));
 
     other.set_analog(Analog::LeftStickUp, 100);
