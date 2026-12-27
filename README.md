@@ -23,6 +23,7 @@ Development has just started. The app can already:
 - set up the internal and external transmitter module, the failsafe and the trainer
 - set up telemetry sensors, also calculated ones, and the signal alarms and climb tones
 - ask which version to keep if the radio changed the same part of the model too
+- get EdgeTX's SD card and sound packs, and put them on a card. You see what would change first, and the app keeps a copy of each file that it replaces
 - show the radio's own settings, its global functions included, in the order of the radio's menus. You can change them for the simulated radio, but not on the card
 - follow the computer's light or dark mode, or always use one of them
 - run the model in a simulated radio next to the table, with its screen, keys, sticks, switches, knobs, buttons, channel outputs and sound. It can have a window of its own, and the radio's screen can be zoomed in
@@ -34,7 +35,11 @@ Nearly all of these radios have only been tried in the simulator, not with a rea
 
 The simulator runs EdgeTX's own simulator modules, one for each type of radio. The EdgeTX project makes them and publishes them under the GNU GPL, version 2. **They aren't part of TX Workshop.** Press **Simulator** in the app to download the one for your radio from `sim.edgetx.org`, 5 to 7 MB, or to choose a file that you have. **Simulators** on the first screen lists them all, to update or remove them. Everything else works without them.
 
-The simulated radio works on a temporary copy of your card. Nothing it does reaches the card, or the table, until you say so. You hear its beeps and tones. It can't speak or play music yet, because the app doesn't give it the card's sound files.
+The simulated radio works on a temporary copy of your card. Nothing it does reaches the card, or the table, until you say so. It speaks with the voice on your card, or with one that you downloaded in the app.
+
+### SD card and sound packs
+
+The EdgeTX project makes packs with the scripts, widgets, themes and voices that a radio's SD card should have. **They aren't part of TX Workshop**, and its licence doesn't cover them. **SD card** in the list at the side downloads them from EdgeTX's pages on GitHub ([SD card packs](https://github.com/EdgeTX/edgetx-sdcard/releases), [voices](https://github.com/EdgeTX/edgetx-sdcard-sounds/releases)) when you ask for it, and puts them on the open card. Your models and the radio's settings stay as they are. If the card comes out halfway, open it again and the app finishes the change.
 
 ## Try a build
 
