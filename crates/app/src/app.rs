@@ -96,11 +96,19 @@ pub fn set_up(cx: &mut App) {
             MenuItem::action("Redo", Redo),
         ]),
     ]);
-    cx.on_window_closed(|cx, _| {
-        // The simulator's window is of no use without the main one.
-        if main_window(cx).is_none() {
-            cx.quit();
-        }
+    // The simulator's window is of no use without the main one.
+    when_main_window_closes(cx, |cx| cx.quit());
+}
+
+pub fn when_main_window_closes(cx: &App, then: fn(&mut App)) {
+    cx.on_window_closed(move |cx, _| {
+        // The main window can be the one that closes the simulator's, and is out
+        // of reach until it's done.
+        cx.defer(move |cx| {
+            if main_window(cx).is_none() {
+                then(cx);
+            }
+        });
     })
     .detach();
 }
