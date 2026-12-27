@@ -2402,6 +2402,7 @@ pub(crate) mod tests {
                     transmitters: nowhere.join("transmitters.txt"),
                     windows: nowhere.join("windows.txt"),
                     zoom: nowhere.join("zoom.txt"),
+                    sound: nowhere.join("sound.txt"),
                     sections: nowhere.join("sections.txt"),
                     preferences: nowhere.join("preferences.txt"),
                 });
@@ -3202,6 +3203,7 @@ pub(crate) mod tests {
                 transmitters: list.clone(),
                 windows: place.join("windows.txt"),
                 zoom: place.join("zoom.txt"),
+                sound: place.join("sound.txt"),
                 sections: place.join("sections.txt"),
                 preferences: place.join("preferences.txt"),
             });

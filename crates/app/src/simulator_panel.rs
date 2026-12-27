@@ -12,6 +12,7 @@ use gpui::{
     App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, RenderImage, ScrollHandle,
     SharedString, Subscription, Task, WeakEntity, Window, prelude::*,
 };
+use gpui_component::slider::{SliderEvent, SliderState};
 use tx_workshop_model::{
     ButtonKind, Hardware, KnobType, Model, Part, RadioChange, RadioFile, RadioSettings,
     SwitchLetter,
@@ -19,6 +20,8 @@ use tx_workshop_model::{
 use tx_workshop_simulator::{
     Analog, Controls, Event, Firmware, Key, Position, Screen, Switch, fixed_position,
 };
+
+use tx_workshop_sound::{Player, Status, Volume};
 
 use crate::describe;
 use crate::document::Document;
@@ -138,6 +141,12 @@ pub struct SimulatorPanel {
     /// How often the picture repeats each dot, across and down.
     repeats: u32,
     zooms: Zooms,
+    /// Plays the sound of the radio that is on.
+    player: Option<Player>,
+    pub(crate) volume: Volume,
+    pub(crate) volume_slider: Entity<SliderState>,
+    /// Why the radio can't be heard.
+    pub(crate) no_sound: Option<SharedString>,
     /// Where the part of a large screen is that is shown.
     pub(crate) scroll: ScrollHandle,
     pub(crate) channels: Vec<i16>,
@@ -147,7 +156,17 @@ pub struct SimulatorPanel {
     _blur: Subscription,
     _refresh: Option<Task<()>>,
     _watch: Option<Task<()>>,
+    _volume: Subscription,
     _subscriptions: [Subscription; 2],
+}
+
+/// Why the radio can't be heard, if there is a reason.
+fn reason(status: Status) -> Option<SharedString> {
+    match status {
+        Status::NoDevice => Some("No speakers or headphones found".into()),
+        Status::Failed(reason) => Some(format!("The sound doesn't work: {reason}").into()),
+        _ => None,
+    }
 }
 
 const SWITCHING_ON: &str = "Switching on";
@@ -163,6 +182,7 @@ impl SimulatorPanel {
         let places = cx.global::<Places>().clone();
         // The copy of the card has a person's files, so don't leave it behind.
         let quit = cx.on_app_quit(|this, _| {
+            this.player = None;
             this.radio = None;
             this.session = None;
             async {}
@@ -172,7 +192,25 @@ impl SimulatorPanel {
         let focus = cx.focus_handle();
         let blur = release_on_blur(&focus, window, cx);
         let modules = cx.observe(&simulators, |_, _, cx| cx.notify());
+        let volume = Volume::load(&places.sound);
+        let volume_slider = cx.new(|_| {
+            let percent = f32::from(volume.percent());
+            (SliderState::new().min(0.).max(100.).step(5.)).default_value(percent)
+        });
+        let follow_volume = cx.subscribe(&volume_slider, |this, _, event, cx| match event {
+            // Heard at once, but only written when the slider is let go.
+            SliderEvent::Change(value) => {
+                this.volume.set_percent(value.end().round() as u8);
+                cx.notify();
+            }
+            SliderEvent::Release(_) => this.keep_volume(),
+        });
         SimulatorPanel {
+            player: None,
+            volume,
+            volume_slider,
+            no_sound: None,
+            _volume: follow_volume,
             zooms: Zooms::read(&places.zoom),
             places,
             model: None,
@@ -349,6 +387,8 @@ impl SimulatorPanel {
 
     /// Clears what only a running radio has.
     fn radio_gone(&mut self, cx: &mut Context<Self>) {
+        self.player = None;
+        self.no_sound = None;
         drop_later(self.radio.take(), cx);
         self._refresh = None;
         self._watch = None;
@@ -473,6 +513,10 @@ impl SimulatorPanel {
             if radio.simulator.controls().switch(switch) != position {
                 let _ = radio.simulator.set_switch(switch, position);
             }
+        }
+        // Tests don't make a noise.
+        if cfg!(not(test)) {
+            self.player = Some(Player::start(radio.simulator.sound(), &self.volume));
         }
         self.radio = Some(radio);
         self.refresh(cx);
@@ -630,6 +674,14 @@ impl SimulatorPanel {
             self.crashed(reason, cx);
             return;
         }
+        let no_sound = self
+            .player
+            .as_ref()
+            .and_then(|player| reason(player.status()));
+        if no_sound != self.no_sound {
+            self.no_sound = no_sound;
+            cx.notify();
+        }
         let simulator = &radio.simulator;
         let (channels, buttons, screen) = (
             simulator.channels(),
@@ -674,6 +726,18 @@ impl SimulatorPanel {
         match self.has_own_window {
             true => self.zooms.own_window,
             false => self.zooms.panel,
+        }
+    }
+
+    pub(crate) fn mute(&mut self, muted: bool, cx: &mut Context<Self>) {
+        self.volume.set_muted(muted);
+        self.keep_volume();
+        cx.notify();
+    }
+
+    fn keep_volume(&self) {
+        if let Err(error) = self.volume.save(&self.places.sound) {
+            eprintln!("The volume wasn't saved: {error}");
         }
     }
 
@@ -1197,6 +1261,7 @@ mod tests {
             transmitters: folder.join("transmitters.txt"),
             windows: folder.join("windows.txt"),
             zoom: folder.join("zoom.txt"),
+            sound: folder.join("sound.txt"),
             sections: folder.join("sections.txt"),
             preferences: folder.join("preferences.txt"),
         };
@@ -1474,6 +1539,27 @@ mod tests {
         cx.executor().advance_clock(LOOK_FOR_CHANGES * 2);
         cx.run_until_parked();
         assert_eq!(panel.read_with(cx, |panel, _| panel.sync), Sync::Same);
+    }
+
+    #[gpui::test]
+    async fn remembers_the_volume(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_main, panel, cx) = open(&card, true, cx);
+        let kept = |cx: &mut VisualTestContext| {
+            let volume = panel.read_with(cx, |panel, _| Volume::load(&panel.places.sound));
+            (volume.percent(), volume.is_muted())
+        };
+        assert_eq!(kept(cx), (100, false));
+        let mute = cx.debug_bounds("mute").unwrap().center();
+        cx.simulate_click(mute, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(kept(cx), (100, true));
+        cx.simulate_click(mute, Modifiers::none());
+        // In the middle of the slider.
+        let slider = cx.debug_bounds("volume").unwrap().center();
+        cx.simulate_click(slider, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(kept(cx), (50, false));
     }
 
     #[gpui::test]
