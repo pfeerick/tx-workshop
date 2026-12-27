@@ -33,4 +33,4 @@ pub use names::{
     SwitchLetter, TrimButton,
 };
 pub use radio::{RadioSettings, Setting, SettingGroup};
-pub use radios::{Hardware, KnobPlace, RadioType, SwitchType, T15};
+pub use radios::{Hardware, KnobPlace, RadioType, SwitchType, T15, TX16S_MK3};

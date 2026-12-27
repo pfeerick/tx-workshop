@@ -59,6 +59,7 @@ pub struct RadioSettings {
     groups: Vec<SettingGroup>,
     selected_model: Option<String>,
     board: Option<String>,
+    version: Option<String>,
     stick_mode: Option<u8>,
     names: SourceNames,
     hardware: Hardware,
@@ -136,6 +137,7 @@ impl RadioSettings {
             groups,
             selected_model: text("currModelFilename"),
             board: text("board"),
+            version: text("semver"),
             stick_mode: text("stickMode")
                 .and_then(|mode| mode.parse().ok())
                 .filter(|mode| *mode < 4),
@@ -165,9 +167,23 @@ impl RadioSettings {
         self.selected_model.as_deref()
     }
 
-    /// The radio that wrote the file. It is `t15` for the Jumper T15.
+    /// The radio that wrote the file, such as `t15`.
     pub fn board(&self) -> Option<&str> {
         self.board.as_deref()
+    }
+
+    /// The type of radio that wrote the file, or `None` if this library
+    /// doesn't know it. A file that doesn't say is taken for a T15's.
+    pub fn radio(&self) -> Option<&'static RadioType> {
+        match &self.board {
+            Some(board) => RadioType::for_board(board),
+            None => Some(&T15),
+        }
+    }
+
+    /// The version of the firmware that wrote the file.
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
     }
 
     /// What the sticks control, from 0 for mode 1 to 3 for mode 4.
@@ -273,6 +289,7 @@ fn nested_text(
         ("potsConfig", "type") => (
             "Type",
             match raw {
+                "slider" => Some("Slider"),
                 "with_detent" => Some("With centre click"),
                 "without_detent" => Some("Without centre click"),
                 _ => None,

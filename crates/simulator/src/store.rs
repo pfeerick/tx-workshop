@@ -40,6 +40,12 @@ impl ModuleStore {
         self.folder.join(format!("{}-new.wasm", self.name))
     }
 
+    /// Removes the module in use.
+    pub fn remove(&self) -> Result<()> {
+        let path = self.accepted_path();
+        fs::remove_file(&path).at(path)
+    }
+
     /// The module in use, if there is one.
     pub fn current(&self) -> Option<PathBuf> {
         Some(self.accepted_path()).filter(|path| path.is_file())
@@ -134,6 +140,9 @@ mod tests {
         }
         let current = store.current().unwrap();
         assert_eq!(fs::read_to_string(current).unwrap(), "\0asm one");
+
+        store.remove().unwrap();
+        assert_eq!(store.current(), None);
     }
 
     #[test]

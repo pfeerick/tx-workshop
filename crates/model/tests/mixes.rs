@@ -685,3 +685,16 @@ fn writes_sources_and_switches_like_the_radio() {
         assert_eq!(Switch::parse(file).label(), radio);
     }
 }
+
+#[test]
+fn a_global_variable_that_the_radio_lacks_is_restored() {
+    let sent = model(RADIO.replace("srcRaw: SL1", "srcRaw: gv(9)"));
+    // A T15 takes the name for that of another source.
+    let mut saved = model(text(&sent).replace("srcRaw: gv(9)", "srcRaw: TX_VOLTAGE"));
+    saved.restore_lost_settings(&sent, &T15);
+    assert!(saved.has_same_mixes(&sent));
+    // On an MK3, only a person can have changed it.
+    let mut saved = model(text(&sent).replace("srcRaw: gv(9)", "srcRaw: TX_VOLTAGE"));
+    saved.restore_lost_settings(&sent, &TX16S_MK3);
+    assert!(!saved.has_same_mixes(&sent));
+}

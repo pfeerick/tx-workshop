@@ -155,8 +155,8 @@ pub struct Mix {
 }
 
 impl Mix {
-    /// Names in this mix of controls that the radio doesn't have. It replaces
-    /// them with `NONE` when it saves the model.
+    /// Names in this mix of things that the radio doesn't have. It replaces
+    /// them when it saves the model.
     pub fn missing_on(&self, radio: &RadioType) -> Vec<String> {
         let mut names = Vec::new();
         let mut check = |support, name: String| {
@@ -297,7 +297,15 @@ impl Item {
     /// without anyone having changed it.
     pub fn is_after_saving(&self, saved: &Item, radio: &RadioType) -> bool {
         let source = |given: &Source, saved: &Source| {
-            given == saved || (saved.is_none() && given.support(radio) != Support::Available)
+            given == saved
+                || match given.support(radio) {
+                    Support::Available => false,
+                    // It becomes a source of another kind, such as a timer.
+                    Support::Missing if matches!(given.kind, SourceKind::GlobalVariable(_)) => {
+                        matches!(saved.kind, SourceKind::Unknown(_))
+                    }
+                    _ => saved.is_none(),
+                }
         };
         let amount = |given: &Amount, saved: &Amount| match (given, saved) {
             (Amount::Source(given), Amount::Source(saved)) => source(given, saved),

@@ -24,6 +24,27 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+/// A module that the app has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installed {
+    /// The firmware's version, unless the module is from before the app kept
+    /// that.
+    pub version: Option<String>,
+    /// The day it was installed, in words.
+    pub since: Option<String>,
+}
+
+impl std::fmt::Display for Installed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.version, &self.since) {
+            (Some(version), Some(since)) => write!(f, "Version {version}, installed {since}"),
+            (Some(version), None) => write!(f, "Version {version}"),
+            (None, Some(since)) => write!(f, "Installed {since}"),
+            (None, None) => f.write_str("Installed"),
+        }
+    }
+}
+
 /// Where the app keeps its own files.
 #[derive(Clone, Debug)]
 pub struct Places {
@@ -49,12 +70,29 @@ impl Places {
     }
 
     pub fn store(&self, radio: &RadioType) -> ModuleStore {
-        // The first radio's module has no radio in its name.
-        let name = match radio.board {
-            "t15" => "simulator".to_owned(),
-            board => format!("simulator-{board}"),
-        };
-        ModuleStore::new(&self.modules, name)
+        ModuleStore::new(&self.modules, module_name(radio))
+    }
+
+    /// The file with the version of a radio's module.
+    fn version_file(&self, radio: &RadioType) -> PathBuf {
+        (self.modules).join(format!("{}-version.txt", module_name(radio)))
+    }
+
+    pub fn installed(&self, radio: &RadioType) -> Option<Installed> {
+        let module = self.store(radio).current()?;
+        let changed = |file: &Path| std::fs::metadata(file).and_then(|data| data.modified());
+        let since = changed(&module).ok();
+        let file = self.version_file(radio);
+        // A version from before the module is another one's.
+        let version = (changed(&file).ok())
+            .filter(|written| since.is_some_and(|since| *written >= since))
+            .and_then(|_| std::fs::read_to_string(&file).ok());
+        Some(Installed {
+            version: version.filter(|version| !version.is_empty()),
+            since: since
+                .and_then(|time| jiff::ZonedDateTime::try_from(time).ok())
+                .map(|time| time.strftime("%-d %B %Y").to_string()),
+        })
     }
 
     pub fn load(&self, radio: &RadioType) -> Result<Firmware> {
@@ -66,7 +104,7 @@ impl Places {
     }
 
     /// Gets a new module, and puts it in the place of the old one only if it
-    /// starts and draws a screen.
+    /// starts, draws a screen, and is for this radio.
     pub fn install(
         &self,
         radio: &RadioType,
@@ -79,12 +117,25 @@ impl Places {
             .and_then(|firmware| {
                 let card = WorkingCard::empty().map_err(text)?;
                 std::fs::create_dir(card.path().join("MODELS")).map_err(text)?;
-                switch_on(&firmware, card.path(), &Controls::new(0, 0), &[])?;
-                Ok(firmware)
+                let started = switch_on(&firmware, card.path(), &Controls::new(0, 0), &[])?;
+                started.simulator.stop().map_err(text)?;
+                // The radio has created its settings on the empty card.
+                let settings = Card::open(card.path())
+                    .and_then(|card| card.radio_settings())
+                    .ok();
+                Ok((firmware, settings))
             });
         match tried {
-            Ok(firmware) => {
+            Ok((firmware, settings)) => {
+                let settings = settings.as_ref();
+                if let Err(error) = check_board(settings.and_then(|s| s.board()), radio) {
+                    let _ = store.reject();
+                    return Err(error);
+                }
                 store.accept().map_err(text)?;
+                // Only shown to the person, so go on without it.
+                let version = settings.and_then(|settings| settings.version());
+                let _ = std::fs::write(self.version_file(radio), version.unwrap_or_default());
                 Ok(firmware)
             }
             Err(error) => {
@@ -94,6 +145,27 @@ impl Places {
                 ))
             }
         }
+    }
+}
+
+fn module_name(radio: &RadioType) -> String {
+    match radio.board {
+        // The first radio's module has no radio in its name.
+        "t15" => "simulator".to_owned(),
+        board => format!("simulator-{board}"),
+    }
+}
+
+/// Refuses a module that says it is for another radio.
+fn check_board(board: Option<&str>, radio: &RadioType) -> Result<()> {
+    match board {
+        Some(board) if board != radio.board => {
+            let other = RadioType::for_board(board).map_or(board, |other| other.name);
+            Err(format!(
+                "This module is for another radio ({other}), so it isn't used."
+            ))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -305,7 +377,7 @@ pub mod tests {
     use std::fs;
     use std::sync::LazyLock;
 
-    use tx_workshop_model::{Amount, MixEdit, T15};
+    use tx_workshop_model::{Amount, MixEdit, T15, TX16S_MK3};
     use tx_workshop_simulator::{Position, Switch};
 
     use super::*;
@@ -466,6 +538,46 @@ pub mod tests {
         );
         assert!(places.load(&T15).is_ok());
         let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn each_radio_has_its_own_module() {
+        let folder = own_folder();
+        let places = Places {
+            modules: folder.join("modules"),
+            cache: folder.join("cache"),
+            recent: folder.join("recent.txt"),
+        };
+        // Where the app kept the T15's before it knew other radios.
+        fs::create_dir_all(&places.modules).unwrap();
+        fs::write(places.modules.join("simulator.wasm"), &*STAND_IN).unwrap();
+        let installed = places.installed(&T15).unwrap();
+        assert_eq!(installed.version, None);
+        assert!(installed.to_string().starts_with("Installed "));
+        assert_eq!(places.installed(&TX16S_MK3), None);
+
+        let chosen = folder.join("chosen.wasm");
+        fs::write(&chosen, &*STAND_IN).unwrap();
+        (places.install(&TX16S_MK3, |store| store.import(&chosen))).unwrap();
+        assert!(places.installed(&TX16S_MK3).is_some());
+        fs::write(places.version_file(&TX16S_MK3), "3.1.0").unwrap();
+        let version = places.installed(&TX16S_MK3).unwrap().version;
+        assert_eq!(version.as_deref(), Some("3.1.0"));
+        places.store(&T15).remove().unwrap();
+        assert_eq!(places.installed(&T15), None);
+        assert!(places.load(&TX16S_MK3).is_ok());
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn refuses_a_module_for_another_radio() {
+        assert_eq!(check_board(Some("t15"), &T15), Ok(()));
+        // The module might not say.
+        assert_eq!(check_board(None, &T15), Ok(()));
+        let error = check_board(Some("tx16smk3"), &T15).unwrap_err();
+        assert!(error.contains("RadioMaster TX16S MK3"), "{error}");
+        let error = check_board(Some("other"), &TX16S_MK3).unwrap_err();
+        assert!(error.contains("(other)"), "{error}");
     }
 
     /// A folder of its own for one test.

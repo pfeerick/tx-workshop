@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The simulated radio next to the table: getting a module, switching the radio
-//! on and off, and comparing its mixes with the table's. `simulator_view` draws
+//! The simulated radio next to the table: switching it on and off, and comparing its mixes with the table's. `simulator_view` draws
 //! it, and the main window does what changes the table.
 
 use std::collections::{HashMap, HashSet};
@@ -10,17 +9,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, PathPromptOptions, RenderImage,
-    SharedString, Subscription, Task, WeakEntity, Window, prelude::*,
+    App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, RenderImage, SharedString,
+    Subscription, Task, WeakEntity, Window, prelude::*,
 };
 use tx_workshop_model::{Hardware, Model, RadioSettings, SwitchLetter};
-use tx_workshop_simulator::{
-    Analog, Controls, Event, Firmware, Key, ModuleStore, Position, Screen, Switch,
-};
+use tx_workshop_simulator::{Analog, Controls, Event, Firmware, Key, Position, Screen, Switch};
 
 use crate::describe;
 use crate::document::Document;
 use crate::session::{Places, Radio, Readback, Result, SHORTEST_PRESS, Sent, Session, Snapshot};
+use crate::simulators::Simulators;
 
 const REFRESH: Duration = Duration::from_millis(33);
 /// The radio saves about a second after the last change.
@@ -35,6 +33,8 @@ pub enum PanelEvent {
     Use(Box<Model>),
     /// Ask which mixes to keep: the table's, or these from the radio.
     Compare(Box<Model>),
+    /// Show the list of simulator modules.
+    ShowSimulators,
 }
 
 /// How the table's mixes compare with the radio's.
@@ -76,11 +76,14 @@ struct OpenModel {
 
 pub struct SimulatorPanel {
     places: Places,
+    pub(crate) simulators: Entity<Simulators>,
     model: Option<OpenModel>,
     pub(crate) hardware: Hardware,
+    /// Whether the card is from a radio that the app knows.
+    pub(crate) is_known: bool,
     /// 0 for mode 1 to 3 for mode 4.
     pub(crate) stick_mode: u8,
-    pub(crate) has_module: bool,
+    /// The module that the radio was last switched on with.
     firmware: Option<Firmware>,
     session: Option<Session>,
     radio: Option<Radio>,
@@ -114,7 +117,7 @@ pub struct SimulatorPanel {
     pub(crate) focus: FocusHandle,
     _refresh: Option<Task<()>>,
     _watch: Option<Task<()>>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 const SWITCHING_ON: &str = "Switching on";
@@ -122,7 +125,11 @@ const SWITCHING_ON: &str = "Switching on";
 impl EventEmitter<PanelEvent> for SimulatorPanel {}
 
 impl SimulatorPanel {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> SimulatorPanel {
+    pub fn new(
+        simulators: Entity<Simulators>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SimulatorPanel {
         let places = cx.global::<Places>().clone();
         // The copy of the card has a person's files, so don't leave it behind.
         let quit = cx.on_app_quit(|this, _| {
@@ -135,13 +142,14 @@ impl SimulatorPanel {
         let focus = cx.focus_handle();
         // The release of a key goes elsewhere once the focus has moved.
         let blur = cx.on_blur(&focus, window, |this, _, cx| this.release_all(cx));
+        let modules = cx.observe(&simulators, |_, _, cx| cx.notify());
         SimulatorPanel {
-            has_module: places.store(hardware.radio).current().is_some(),
             places,
             model: None,
             stick_mode: 1,
             controls: middle(&hardware),
             hardware,
+            is_known: true,
             firmware: None,
             session: None,
             radio: None,
@@ -166,7 +174,8 @@ impl SimulatorPanel {
             focus,
             _refresh: None,
             _watch: None,
-            _subscriptions: [quit, blur],
+            _subscriptions: [quit, blur, modules],
+            simulators,
         }
     }
 
@@ -251,12 +260,10 @@ impl SimulatorPanel {
 
     fn show_radio(&mut self, settings: &RadioSettings) {
         if self.hardware.radio != settings.hardware().radio {
-            self.firmware = None;
-            let store = self.places.store(settings.hardware().radio);
-            self.has_module = store.current().is_some();
             self.controls = middle(settings.hardware());
         }
         self.hardware = settings.hardware().clone();
+        self.is_known = settings.radio().is_some();
     }
 
     /// The stick direction that stays where it is put, as on a real radio.
@@ -329,68 +336,16 @@ impl SimulatorPanel {
         cx.notify();
     }
 
-    // Getting a module
-
-    pub fn download(&mut self, cx: &mut Context<Self>) {
-        let address = self.hardware.radio.simulator_address;
-        self.install(
-            "Downloading the module and trying it",
-            |store| store.download(address),
-            cx,
-        );
+    /// Whether there is a radio to show, or everything that it takes to switch
+    /// one on.
+    pub(crate) fn is_ready(&self, cx: &App) -> bool {
+        self.is_on() || (self.is_known && self.simulators.read(cx).has(self.hardware.radio))
     }
 
-    pub fn choose_module(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Use".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let chosen = chosen.await;
-            let _ = this.update(cx, |this, cx| match chosen {
-                Ok(Ok(Some(files))) => {
-                    if let Some(file) = files.into_iter().next() {
-                        this.import(file, cx);
-                    }
-                }
-                Ok(Err(error)) => {
-                    this.fail(format!("Couldn't show the file picker: {error}"), cx);
-                }
-                Ok(Ok(None)) | Err(_) => {}
-            });
-        })
-        .detach();
-    }
-
-    pub fn import(&mut self, file: PathBuf, cx: &mut Context<Self>) {
-        self.install("Trying the module", move |store| store.import(&file), cx);
-    }
-
-    fn install(
-        &mut self,
-        what: &'static str,
-        fetch: impl FnOnce(&ModuleStore) -> tx_workshop_simulator::Result<PathBuf> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        if self.busy.is_some() || self.is_on() {
-            return;
-        }
-        let places = self.places.clone();
-        let radio = self.hardware.radio;
-        self.run(
-            what,
-            move || places.install(radio, fetch),
-            |this, result, cx| match result {
-                Ok(firmware) => {
-                    this.firmware = Some(firmware);
-                    this.has_module = true;
-                }
-                Err(error) => this.fail(error, cx),
-            },
-            cx,
-        );
+    /// What is being done in the background, in words.
+    pub(crate) fn work(&self, cx: &App) -> Option<SharedString> {
+        let module = || self.simulators.read(cx).busy(self.hardware.radio);
+        self.busy.clone().or_else(module)
     }
 
     // Switching on and off
@@ -398,13 +353,14 @@ impl SimulatorPanel {
     /// Switches the radio on, with a fresh copy of the card and the table's
     /// mixes.
     pub fn start(&mut self, cx: &mut Context<Self>) {
-        if self.busy.is_some() || self.is_on() || self.has_radio_changes() {
+        if self.work(cx).is_some() || !self.is_ready(cx) || self.is_on() || self.has_radio_changes()
+        {
             return;
         }
         let Some(model) = &self.model else { return };
         let folder = model.folder.clone();
         let table = model.document.read(cx).model().clone();
-        let firmware = self.firmware.clone();
+        let (firmware, changes) = self.simulators.read(cx).firmware(self.hardware.radio);
         let places = self.places.clone();
         let controls = self.controls.clone();
         let radio = self.hardware.radio;
@@ -419,8 +375,12 @@ impl SimulatorPanel {
                 let radio = session.switch_on(&firmware, &controls, &[])?;
                 Ok((firmware, session, radio))
             },
-            |this, result, cx| match result {
+            move |this, result, cx| match result {
                 Ok((firmware, session, radio)) => {
+                    let kind = this.hardware.radio;
+                    this.simulators.update(cx, |simulators, _| {
+                        simulators.keep(kind, &firmware, changes);
+                    });
                     this.firmware = Some(firmware);
                     this.session = Some(session);
                     this.switched_on(radio, cx);
@@ -976,6 +936,8 @@ mod tests {
         px,
     };
 
+    use tx_workshop_model::{T15, TX16S_MK3};
+
     use super::*;
     use crate::session::tests::{STAND_IN, own_folder};
     use crate::test_card::TestCard;
@@ -1302,17 +1264,124 @@ mod tests {
     async fn takes_a_chosen_module_once_it_has_started(cx: &mut TestAppContext) {
         let card = TestCard::new();
         let (_main, panel, cx) = open(&card, false, cx);
-        assert!(!panel.read_with(cx, |panel, _| panel.has_module));
+        assert!(!panel.read_with(cx, |panel, cx| panel.is_ready(cx)));
+        let simulators = panel.read_with(cx, |panel, _| panel.simulators.clone());
         let file = own_folder().join("chosen.wasm");
         fs::write(&file, b"not a module").unwrap();
-        panel.update(cx, |panel, cx| panel.import(file.clone(), cx));
+        simulators.update(cx, |all, cx| all.import(&T15, file.clone(), cx));
         cx.run_until_parked();
-        assert!(panel.read_with(cx, |panel, _| !panel.has_module && panel.error.is_some()));
+        assert!(simulators.read_with(cx, |all, _| !all.has(&T15) && all.error(&T15).is_some()));
 
         fs::write(&file, &*STAND_IN).unwrap();
-        panel.update(cx, |panel, cx| panel.import(file, cx));
+        simulators.update(cx, |all, cx| all.import(&T15, file.clone(), cx));
         cx.run_until_parked();
-        assert!(panel.read_with(cx, |panel, _| panel.has_module));
+        assert!(panel.read_with(cx, |panel, cx| panel.is_ready(cx)));
         switch_on(&panel, cx);
+
+        // A radio that is on goes on without its module.
+        simulators.update(cx, |all, cx| all.remove(&T15, cx));
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| {
+            assert!(!panel.simulators.read(cx).has(&T15) && panel.is_on());
+        });
+        panel.update(cx, |panel, cx| panel.stop(cx));
+        cx.run_until_parked();
+        assert!(!panel.read_with(cx, |panel, cx| panel.is_ready(cx)));
+        assert!(cx.debug_bounds("press-SW2").is_none());
+    }
+
+    #[gpui::test]
+    async fn an_mk3_has_its_own_controls_and_module(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.change_radio("board: t15", "board: tx16smk3");
+        // The T15's module is there, and is of no use to this radio.
+        let (_main, panel, cx) = open(&card, true, cx);
+        assert!(!panel.read_with(cx, |panel, cx| panel.is_ready(cx)));
+        let file = own_folder().join("chosen.wasm");
+        fs::write(&file, &*STAND_IN).unwrap();
+        let simulators = panel.read_with(cx, |panel, _| panel.simulators.clone());
+        simulators.update(cx, |all, cx| all.import(&TX16S_MK3, file, cx));
+        cx.run_until_parked();
+        assert!(simulators.read_with(cx, |all, _| all.has(&T15) && all.has(&TX16S_MK3)));
+        switch_on(&panel, cx);
+        for shown in ["S1", "LS", "RS", "SG-Middle", "SH-Down"] {
+            assert!(cx.debug_bounds(shown).is_some(), "{shown}");
+        }
+        for hidden in ["EXT1", "SI-Down", "SH-Middle"] {
+            assert!(cx.debug_bounds(hidden).is_none(), "{hidden}");
+        }
+        let screen = cx.debug_bounds("radio-screen").unwrap().size;
+        assert!((screen.width / screen.height - 800. / 480.).abs() < 0.01);
+
+        // They all fit, also in the narrow panel of a small window.
+        let shown = [
+            "press-RTN",
+            "press-PAGE<",
+            "press-PAGE>",
+            "press-Enter",
+            "press-MDL",
+            "press-SYS",
+            "press-TELE",
+            "LeftStick",
+            "RightStick",
+            "S1",
+            "S2",
+            "LS",
+            "RS",
+            "SA-Up",
+            "SB-Up",
+            "SC-Up",
+            "SD-Up",
+            "SE-Up",
+            "SF-Up",
+            "SG-Up",
+            "SH-Up",
+        ];
+        for width in [1000., 1400.] {
+            cx.simulate_resize(gpui::size(px(width), px(1200.)));
+            cx.run_until_parked();
+            let screen = cx.debug_bounds("radio-screen").unwrap();
+            let places = shown.map(|name| (name, cx.debug_bounds(name).expect(name)));
+            for (index, (name, place)) in places.iter().enumerate() {
+                assert!(
+                    place.left() >= screen.left() && place.right() <= screen.right(),
+                    "{name} is outside the panel at {width}: {place:?}, {screen:?}"
+                );
+                for (other, its_place) in &places[index + 1..] {
+                    assert!(
+                        !place.intersects(its_place),
+                        "{name} covers {other} at {width}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn offers_no_module_for_an_unknown_radio(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.change_radio("board: t15", "board: other");
+        let (_main, panel, cx) = open(&card, true, cx);
+        assert!(!panel.read_with(cx, |panel, cx| panel.is_ready(cx)));
+        panel.update(cx, |panel, cx| panel.start(cx));
+        cx.run_until_parked();
+        assert!(!panel.read_with(cx, |panel, _| panel.is_on()));
+    }
+
+    #[gpui::test]
+    async fn the_simulators_list_removes_a_module(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (main, panel, cx) = open(&card, true, cx);
+        panel.update(cx, |_, cx| cx.emit(PanelEvent::ShowSimulators));
+        cx.run_until_parked();
+        assert!(main_window::has_dialog(cx));
+        assert!(cx.debug_bounds("download-tx16smk3").is_some());
+        assert!(cx.debug_bounds("remove-tx16smk3").is_none());
+        let remove = cx.debug_bounds("remove-t15").expect("it is installed");
+        cx.simulate_click(remove.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(!panel.read_with(cx, |panel, cx| panel.is_ready(cx)));
+        assert!(cx.debug_bounds("remove-t15").is_none());
+        drop(main);
     }
 }

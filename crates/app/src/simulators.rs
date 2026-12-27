@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The simulator modules, one for each type of radio, and the list of them.
+
+use std::path::PathBuf;
+
+use gpui::{
+    App, Context, Entity, IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
+    Styled, Subscription, Window, div, prelude::*,
+};
+use gpui_component::{
+    ActiveTheme, Disableable, Sizable,
+    button::{Button, ButtonVariants},
+    h_flex,
+    spinner::Spinner,
+    v_flex,
+};
+use tx_workshop_model::RadioType;
+use tx_workshop_simulator::{Firmware, ModuleStore};
+
+use crate::session::{Installed, Places};
+
+/// What is known about one radio's module.
+struct Entry {
+    radio: &'static RadioType,
+    installed: Option<Installed>,
+    /// The module once it is loaded. Loading it takes a while.
+    firmware: Option<Firmware>,
+    /// What is being done in the background, in words.
+    busy: Option<SharedString>,
+    error: Option<SharedString>,
+    /// Counts new and removed modules, so that one that was being loaded
+    /// meanwhile isn't taken for the current one.
+    changes: u64,
+}
+
+pub struct Simulators {
+    places: Places,
+    entries: Vec<Entry>,
+}
+
+impl Simulators {
+    pub fn new(cx: &App) -> Simulators {
+        let places = cx.global::<Places>().clone();
+        let entries = (RadioType::ALL.iter().copied())
+            .map(|radio| Entry {
+                installed: places.installed(radio),
+                radio,
+                firmware: None,
+                busy: None,
+                error: None,
+                changes: 0,
+            })
+            .collect();
+        Simulators { places, entries }
+    }
+
+    fn entry(&self, radio: &RadioType) -> &Entry {
+        let entry = self.entries.iter().find(|entry| entry.radio == radio);
+        entry.expect("there is an entry for every radio")
+    }
+
+    fn entry_mut(&mut self, radio: &RadioType) -> &mut Entry {
+        let entry = self.entries.iter_mut().find(|entry| entry.radio == radio);
+        entry.expect("there is an entry for every radio")
+    }
+
+    pub fn has(&self, radio: &RadioType) -> bool {
+        self.entry(radio).installed.is_some()
+    }
+
+    pub fn installed(&self, radio: &RadioType) -> Option<&Installed> {
+        self.entry(radio).installed.as_ref()
+    }
+
+    pub fn busy(&self, radio: &RadioType) -> Option<SharedString> {
+        self.entry(radio).busy.clone()
+    }
+
+    pub fn error(&self, radio: &RadioType) -> Option<SharedString> {
+        self.entry(radio).error.clone()
+    }
+
+    /// The module if it is loaded already, and what to give
+    /// [`keep`](Self::keep) if it isn't.
+    pub fn firmware(&self, radio: &RadioType) -> (Option<Firmware>, u64) {
+        let entry = self.entry(radio);
+        (entry.firmware.clone(), entry.changes)
+    }
+
+    /// Keeps a module that was loaded, unless there has been another since.
+    pub fn keep(&mut self, radio: &RadioType, firmware: &Firmware, changes: u64) {
+        let entry = self.entry_mut(radio);
+        if entry.changes == changes {
+            entry.firmware = Some(firmware.clone());
+        }
+    }
+
+    pub fn download(&mut self, radio: &'static RadioType, cx: &mut Context<Self>) {
+        self.install(
+            radio,
+            "Downloading the module and trying it",
+            |store| store.download(radio.simulator_address),
+            cx,
+        );
+    }
+
+    /// Asks for a file, and installs it.
+    pub fn choose(
+        &mut self,
+        radio: &'static RadioType,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = chosen.await;
+            let _ = this.update(cx, |this, cx| match chosen {
+                Ok(Ok(Some(files))) => {
+                    if let Some(file) = files.into_iter().next() {
+                        this.import(radio, file, cx);
+                    }
+                }
+                Ok(Err(error)) => {
+                    let text = format!("Couldn't show the file picker: {error}");
+                    this.entry_mut(radio).error = Some(text.into());
+                    cx.notify();
+                }
+                Ok(Ok(None)) | Err(_) => {}
+            });
+        })
+        .detach();
+    }
+
+    pub fn import(&mut self, radio: &'static RadioType, file: PathBuf, cx: &mut Context<Self>) {
+        self.install(
+            radio,
+            "Trying the module",
+            move |store| store.import(&file),
+            cx,
+        );
+    }
+
+    /// A radio that is on keeps running with the module that it has.
+    fn install(
+        &mut self,
+        radio: &'static RadioType,
+        what: &'static str,
+        fetch: impl FnOnce(&ModuleStore) -> tx_workshop_simulator::Result<PathBuf> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let entry = self.entry_mut(radio);
+        if entry.busy.is_some() {
+            return;
+        }
+        entry.busy = Some(what.into());
+        entry.error = None;
+        cx.notify();
+        let places = self.places.clone();
+        let work = cx.background_spawn(async move {
+            let result = places.install(radio, fetch);
+            (result, places.installed(radio))
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, installed) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                let entry = this.entry_mut(radio);
+                entry.busy = None;
+                entry.installed = installed;
+                match result {
+                    Ok(firmware) => {
+                        entry.changes += 1;
+                        entry.firmware = Some(firmware);
+                    }
+                    Err(error) => entry.error = Some(error.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove(&mut self, radio: &'static RadioType, cx: &mut Context<Self>) {
+        if self.entry(radio).busy.is_some() {
+            return;
+        }
+        let result = self.places.store(radio).remove();
+        let installed = self.places.installed(radio);
+        let entry = self.entry_mut(radio);
+        entry.changes += 1;
+        entry.firmware = None;
+        entry.installed = installed;
+        entry.error = result.err().map(|error| error.to_string().into());
+        cx.notify();
+    }
+}
+
+/// The list of radios with what can be done about each one's module.
+pub struct SimulatorsView {
+    simulators: Entity<Simulators>,
+    _observer: Subscription,
+}
+
+impl SimulatorsView {
+    pub fn new(simulators: Entity<Simulators>, cx: &mut Context<Self>) -> SimulatorsView {
+        SimulatorsView {
+            _observer: cx.observe(&simulators, |_, _, cx| cx.notify()),
+            simulators,
+        }
+    }
+
+    fn row(&self, entry: &Entry, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let radio = entry.radio;
+        let is_busy = entry.busy.is_some();
+        let status = match (&entry.busy, &entry.installed) {
+            (Some(busy), _) => format!("{busy}…"),
+            (None, Some(installed)) => installed.to_string(),
+            (None, None) => "Not installed".into(),
+        };
+        let button = |action: &'static str, label: &'static str| {
+            Button::new(SharedString::from(format!("{action}-{}", radio.board)))
+                .small()
+                .label(label)
+                .accessibility_label(format!("{label}, {}", radio.name))
+                .debug_selector(|| format!("{action}-{}", radio.board))
+                .disabled(is_busy)
+        };
+        let act = |act: fn(&mut Simulators, &'static RadioType, &mut Context<Simulators>)| {
+            let simulators = self.simulators.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                simulators.update(cx, |simulators, cx| act(simulators, radio, cx));
+            }
+        };
+        let simulators = self.simulators.clone();
+        let choose = button("choose", "Choose a file").outline().on_click(
+            move |_, window: &mut Window, cx: &mut App| {
+                simulators.update(cx, |simulators, cx| simulators.choose(radio, window, cx));
+            },
+        );
+        let buttons = if entry.installed.is_some() {
+            vec![
+                (button("download", "Update").outline()).on_click(act(Simulators::download)),
+                choose,
+                (button("remove", "Remove").outline()).on_click(act(Simulators::remove)),
+            ]
+        } else {
+            vec![
+                (button("download", "Download").primary()).on_click(act(Simulators::download)),
+                choose,
+            ]
+        };
+        v_flex()
+            .gap_2()
+            .py_3()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child(radio.name),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .when(is_busy, |status| status.child(Spinner::new().xsmall()))
+                                    .child(status),
+                            ),
+                    )
+                    .children(buttons),
+            )
+            .children(entry.error.clone().map(|error| {
+                div()
+                    .p_2()
+                    .rounded(theme.radius)
+                    .bg(theme.danger.opacity(0.12))
+                    .child(error)
+            }))
+    }
+}
+
+impl Render for SimulatorsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entries = &self.simulators.read(cx).entries;
+        let rows: Vec<_> = entries.iter().map(|entry| self.row(entry, cx)).collect();
+        v_flex()
+            .gap_3()
+            .text_sm()
+            .child(
+                "To simulate a radio, the app needs EdgeTX's simulator module for it. It is the \
+                 radio's real firmware. The EdgeTX project makes these modules, under the GPL \
+                 version 2, and they aren't part of TX Workshop.",
+            )
+            .child(v_flex().children(rows))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "Downloads come from sim.edgetx.org and are 5 to 7 MB each. EdgeTX \
+                         rebuilds them every night. The app keeps yours until a new one has \
+                         started properly.",
+                    ),
+            )
+    }
+}

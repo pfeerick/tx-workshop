@@ -13,8 +13,9 @@ use crate::radios::{RadioType, T15};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Support {
     Available,
-    /// Belongs to a control that the radio doesn't have. The radio replaces it
-    /// with `NONE` when it next saves the model, so warn about it.
+    /// Belongs to something that the radio doesn't have. The radio replaces it
+    /// when it next saves the model, so warn about it. A control becomes
+    /// `NONE`, but a global variable becomes some other source.
     Missing,
     /// Not a name this library knows. Show it as it is.
     Unknown,
@@ -211,14 +212,12 @@ impl Source {
         let available = match &self.kind {
             SourceKind::Switch(letter) => radio.has_switch(*letter),
             SourceKind::Knob(knob) => radio.knob(*knob).is_some(),
-            SourceKind::Trim(number) => *number <= radio.trims,
-            // What a radio does with one that it doesn't have isn't known.
-            SourceKind::GlobalVariable(n) if *n >= radio.global_variables => {
-                return Support::Unknown;
-            }
+            // Radios keep the names of trims that they don't have.
+            SourceKind::Trim(number) if *number > radio.trims => return Support::Unknown,
+            SourceKind::GlobalVariable(number) => *number < radio.global_variables,
             SourceKind::Unknown(name) => {
                 let missing = missing_switch(name).is_some_and(str::is_empty)
-                    || ["SL", "P", "T", "SW"]
+                    || ["SL", "P", "SW"]
                         .iter()
                         .any(|p| name.strip_prefix(p).is_some_and(is_index));
                 if !missing {
@@ -251,7 +250,7 @@ impl Source {
             SourceKind::ButtonGroup => "GR1".to_owned(),
             SourceKind::Trim(n) => match trimmed_stick(*n) {
                 Some(stick) => format!("Trim {}", stick.code()),
-                None => self.kind.to_string(),
+                None => format!("Trim T{n}"),
             },
             SourceKind::Channel(n) => format!("CH{}", n + 1),
             SourceKind::GlobalVariable(n) => format!("GV{}", n + 1),
@@ -542,7 +541,7 @@ impl Switch {
             SwitchKind::Position(letter, _) if !radio.has_switch(*letter) => {
                 return Support::Missing;
             }
-            SwitchKind::Trim(button) if button.trim > radio.trims => return Support::Missing,
+            SwitchKind::Trim(button) if button.trim > radio.trims => return Support::Unknown,
             SwitchKind::Unknown(name) => name,
             _ => return Support::Available,
         };
@@ -550,13 +549,8 @@ impl Switch {
             let (number, state) = name.strip_prefix("SW")?.split_at_checked(1)?;
             Some(is_index(number) && matches!(state, "0" | "2"))
         };
-        let missing_trim = || {
-            let rest = name.strip_prefix("TrimT")?;
-            Some(rest.starts_with(|c: char| c.is_ascii_digit()))
-        };
         if missing_switch(name).is_some_and(|rest| matches!(rest, "0" | "1" | "2"))
             || missing_button().unwrap_or(false)
-            || missing_trim().unwrap_or(false)
         {
             Support::Missing
         } else {
@@ -725,7 +719,7 @@ mod tests {
             assert_eq!(source.to_string(), name);
             assert_eq!(source.support(&T15), Support::Unknown, "{name}");
         }
-        for name in ["SL1", "P3", "!SG", "T5", "SW7"] {
+        for name in ["SL1", "P3", "!SG", "SW7", "EXT1", "gv(9)"] {
             assert_eq!(
                 Source::parse(name).support(&T15),
                 Support::Missing,
@@ -754,7 +748,7 @@ mod tests {
                 on: true
             }
         );
-        for name in ["SG0", "TrimT5Down", "SW70"] {
+        for name in ["SG0", "SI2", "SW70"] {
             assert_eq!(
                 Switch::parse(name).support(&T15),
                 Support::Missing,

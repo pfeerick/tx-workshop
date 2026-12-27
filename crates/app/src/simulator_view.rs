@@ -16,7 +16,7 @@ use gpui_component::{
     switch::Switch as Toggle,
     v_flex,
 };
-use tx_workshop_model::{self as model, SwitchLetter};
+use tx_workshop_model::{self as model, RadioType, SwitchLetter};
 use tx_workshop_simulator::{Analog, Key, Position};
 
 use crate::simulator_panel::{Drag, PanelEvent, Press, SimulatorPanel, Sync};
@@ -32,13 +32,15 @@ const HANDLE: Pixels = px(18.);
 const WHEEL_STEP: f32 = 24.;
 
 /// The computer's keys for the radio's, while its screen has the focus.
-fn key_for(name: &str) -> Option<Key> {
-    match name {
+fn key_for(name: &str, radio: &RadioType) -> Option<Key> {
+    let key = match name {
         "enter" => Some(Key::ENTER),
         "escape" => Some(Key::EXIT),
         "pagedown" => Some(Key::NEXT_PAGE),
+        "pageup" => Some(Key::PREVIOUS_PAGE),
         _ => None,
-    }
+    }?;
+    (radio.keys.iter().any(|(_, number)| *number == key.0)).then_some(key)
 }
 
 impl Render for SimulatorPanel {
@@ -46,7 +48,7 @@ impl Render for SimulatorPanel {
         let wide = window.viewport_size().width >= WIDE_WINDOW;
         let width = if wide { WIDTH } else { NARROW_WIDTH };
         let error = self.error.clone().map(|error| note(error, true, cx));
-        let (top, rest) = if self.has_module {
+        let (top, rest) = if self.is_ready(cx) {
             let top = v_flex()
                 .gap_3()
                 .children(self.sync_note(cx))
@@ -58,7 +60,7 @@ impl Render for SimulatorPanel {
                 .child(self.switches(cx))
                 .child(self.custom_buttons(cx))
                 .child(self.outputs(cx))
-                .when(!self.is_on(), |rest| rest.child(self.replace_module(cx)));
+                .child(self.module(cx));
             (Some(top), rest)
         } else {
             (None, v_flex().child(self.module_offer(cx)))
@@ -115,14 +117,14 @@ impl SimulatorPanel {
                     .gap_2()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .children(self.busy.clone().map(|busy| {
+                    .children(self.work(cx).map(|busy| {
                         h_flex()
                             .gap_2()
                             .child(Spinner::new().xsmall())
                             .child(format!("{busy}…"))
                     })),
             )
-            .when(self.has_module, |header| {
+            .when(self.is_ready(cx), |header| {
                 let button = Button::new("power").small().label(label);
                 let button = if is_on {
                     button.outline()
@@ -132,7 +134,9 @@ impl SimulatorPanel {
                 header.child(
                     button
                         .disabled(
-                            self.busy.is_some() || !self.has_model() || self.has_radio_changes(),
+                            self.work(cx).is_some()
+                                || !self.has_model()
+                                || self.has_radio_changes(),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.is_on() {
@@ -145,24 +149,60 @@ impl SimulatorPanel {
             })
     }
 
+    /// What to do before a radio of this type can be simulated.
     fn module_offer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.is_known {
+            return v_flex().child("The app can't simulate this radio yet.");
+        }
+        let radio = self.hardware.radio;
+        let simulators = self.simulators.read(cx);
+        let busy = simulators.busy(radio).is_some();
+        let error = simulators.error(radio).map(|error| note(error, true, cx));
         v_flex()
             .gap_3()
+            .children(error)
             .child(format!(
                 "To simulate the radio, the app needs EdgeTX's simulator module for the {}. It is \
                  the radio's real firmware. The EdgeTX project makes it, under the GPL version 2, \
                  and it isn't part of TX Workshop.",
-                self.hardware.radio.name
+                radio.name
             ))
             .child(
                 div()
                     .text_color(cx.theme().muted_foreground)
-                    .child("The download is about 5 MB, from sim.edgetx.org."),
+                    .child("The download is 5 to 7 MB, from sim.edgetx.org."),
             )
-            .child(self.module_buttons(true, cx))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("download-module")
+                            .small()
+                            .primary()
+                            .label("Download module")
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.simulators
+                                    .update(cx, |simulators, cx| simulators.download(radio, cx));
+                            })),
+                    )
+                    .child(
+                        Button::new("choose-module")
+                            .small()
+                            .outline()
+                            .label("Choose a file")
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.simulators.update(cx, |simulators, cx| {
+                                    simulators.choose(radio, window, cx);
+                                });
+                            })),
+                    ),
+            )
     }
 
-    fn replace_module(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn module(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let installed = self.simulators.read(cx).installed(self.hardware.radio);
         v_flex()
             .pt_3()
             .gap_2()
@@ -170,42 +210,25 @@ impl SimulatorPanel {
             .border_color(cx.theme().border)
             .child(heading("Simulator module", cx))
             .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                h_flex()
+                    .gap_2()
                     .child(
-                        "EdgeTX rebuilds it every night. The app keeps yours until a new one has \
-                         started properly.",
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .children(installed.map(|installed| installed.to_string())),
+                    )
+                    .child(
+                        Button::new("show-simulators")
+                            .small()
+                            .outline()
+                            .label("Manage simulators")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(PanelEvent::ShowSimulators)),
+                            ),
                     ),
-            )
-            .child(self.module_buttons(false, cx))
-    }
-
-    fn module_buttons(&self, first: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy = self.busy.is_some();
-        let download = Button::new("download-module")
-            .small()
-            .label(if first {
-                "Download module"
-            } else {
-                "Download the latest"
-            })
-            .disabled(busy)
-            .on_click(cx.listener(|this, _, _, cx| this.download(cx)));
-        h_flex()
-            .gap_2()
-            .child(if first {
-                download.primary()
-            } else {
-                download.outline()
-            })
-            .child(
-                Button::new("choose-module")
-                    .small()
-                    .outline()
-                    .label("Choose a file")
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.choose_module(window, cx))),
             )
     }
 
@@ -345,7 +368,7 @@ impl SimulatorPanel {
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 let name = event.keystroke.key.as_str();
-                match (key_for(name), name) {
+                match (key_for(name, self.hardware.radio), name) {
                     (Some(key), _) => this.press(Press::Key(key), cx),
                     (None, "up" | "left") => this.scroll(-1),
                     (None, "down" | "right") => this.scroll(1),
@@ -354,7 +377,7 @@ impl SimulatorPanel {
                 cx.stop_propagation();
             }))
             .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
-                if let Some(key) = key_for(&event.keystroke.key) {
+                if let Some(key) = key_for(&event.keystroke.key, self.hardware.radio) {
                     this.release(Press::Key(key), cx);
                 }
             }))

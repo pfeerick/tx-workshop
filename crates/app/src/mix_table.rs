@@ -390,8 +390,8 @@ fn warning(index: usize, line: &Line, radio: &RadioType, cx: &App) -> Option<imp
             .then(|| "This mix has no effect until it has a source.".to_owned())?
     } else {
         format!(
-            "The {} doesn't have {}. The radio will replace that with nothing the next time it \
-             saves this model.",
+            "The {} doesn't have {}. The radio will replace that the next time it saves this \
+             model.",
             radio.short_name,
             missing.join(" or ")
         )

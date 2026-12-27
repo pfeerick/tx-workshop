@@ -106,9 +106,57 @@ pub static T15: RadioType = RadioType {
     simulator_address: "https://sim.edgetx.org/edgetx-t15-simulator.wasm",
 };
 
+pub static TX16S_MK3: RadioType = RadioType {
+    board: "tx16smk3",
+    name: "RadioMaster TX16S MK3",
+    short_name: "TX16S MK3",
+    switches: &[
+        SwitchType::ThreePositions,
+        SwitchType::ThreePositions,
+        SwitchType::ThreePositions,
+        SwitchType::ThreePositions,
+        SwitchType::ThreePositions,
+        SwitchType::TwoPositions,
+        SwitchType::ThreePositions,
+        SwitchType::TwoPositions,
+        // SI and SJ do nothing unless the settings turn them on.
+        SwitchType::None,
+        SwitchType::None,
+    ],
+    knobs: &[
+        knob(Knob::P1, "S1"),
+        knob(Knob::P2, "S2"),
+        knob(Knob::SL1, "LS"),
+        knob(Knob::SL2, "RS"),
+        KnobPlace {
+            knob: Knob::EXT1,
+            label: "EXT1",
+            optional: true,
+        },
+        KnobPlace {
+            knob: Knob::EXT2,
+            label: "EXT2",
+            optional: true,
+        },
+    ],
+    trims: 6,
+    global_variables: 15,
+    keys: &[
+        ("RTN", 1),
+        ("PAGE<", 3),
+        ("PAGE>", 4),
+        ("Enter", 2),
+        ("MDL", 11),
+        ("SYS", 13),
+        ("TELE", 12),
+    ],
+    screen: (800, 480),
+    simulator_address: "https://sim.edgetx.org/edgetx-tx16smk3-simulator.wasm",
+};
+
 impl RadioType {
     /// Every radio that the app knows.
-    pub const ALL: &'static [&'static RadioType] = &[&T15];
+    pub const ALL: &'static [&'static RadioType] = &[&T15, &TX16S_MK3];
 
     pub fn for_board(board: &str) -> Option<&'static RadioType> {
         (Self::ALL.iter().copied()).find(|radio| radio.board == board)
