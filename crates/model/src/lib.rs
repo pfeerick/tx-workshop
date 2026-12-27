@@ -8,9 +8,9 @@
 //! - [`Model`] reads a model's mixes, inputs, outputs, curves, flight modes,
 //!   global variables, logical switches, special functions, timers, main
 //!   settings, telemetry, transmitter modules, trainer, helicopter mix, USB
-//!   joystick, mixer scripts, which pages the radio shows, and main
-//!   screens, edits them, and saves them without touching any other setting in
-//!   the file.
+//!   joystick, mixer scripts, which pages the radio shows, main screens and
+//!   telemetry screens, edits them, and saves them without touching any other
+//!   setting in the file.
 //! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text. Only
 //!   [`Card::select_for_simulator`] writes that file, on a temporary copy.
 //!
@@ -60,6 +60,7 @@ mod source_number;
 mod special_function;
 mod storage;
 mod telemetry;
+mod telemetry_screen;
 mod text;
 mod timer;
 mod trainer;
@@ -150,6 +151,10 @@ pub use telemetry::{
     BatteryCell, CLIMB_CENTERS, CLIMB_SPEEDS, COMBINED_SOURCES, Calculation, ClimbTones,
     MAX_PRECISION, MAX_SENSOR_NAME_BYTES, MAX_SENSOR_NUMBER, MAX_SIGNAL_ALARM, Sensor,
     SensorCombination, SensorEdit, SensorKind, SensorSource, TelemetryEdit, TelemetrySetup, Unit,
+};
+pub use telemetry_screen::{
+    MAX_TELEMETRY_SCRIPT_BYTES, TELEMETRY_LINES, TELEMETRY_SCREENS, TelemetryBar, TelemetryScreen,
+    TelemetryScreenEdit, TelemetryScreenKind,
 };
 pub use timer::{
     COUNTDOWN_STARTS, CountdownSound, MAX_TIMER_START, TIMERS, Timer, TimerEdit, TimerMemory,

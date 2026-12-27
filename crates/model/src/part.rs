@@ -44,10 +44,12 @@ pub enum Part {
     Pages,
     /// The main screens and the top bar of a colour radio, with their widgets.
     MainScreens,
+    /// The telemetry screens of a radio without colour.
+    TelemetryScreens,
 }
 
 impl Part {
-    pub const ALL: [Part; 19] = [
+    pub const ALL: [Part; 20] = [
         Part::Mixes,
         Part::Inputs,
         Part::Outputs,
@@ -67,6 +69,7 @@ impl Part {
         Part::Scripts,
         Part::Pages,
         Part::MainScreens,
+        Part::TelemetryScreens,
     ];
 }
 
@@ -93,6 +96,7 @@ impl fmt::Display for Part {
             Part::Scripts => "mixer scripts",
             Part::Pages => "choice of pages",
             Part::MainScreens => "main screens",
+            Part::TelemetryScreens => "telemetry screens",
         })
     }
 }
