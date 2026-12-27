@@ -12,10 +12,25 @@ pub enum Part {
     Inputs,
     /// The settings of the output channels, with their names.
     Outputs,
+    /// The flight modes, with their trims and their values of the global
+    /// variables.
+    FlightModes,
+    /// The global variables' names, limits and so on, but not their values.
+    GlobalVariables,
+    LogicalSwitches,
+    SpecialFunctions,
 }
 
 impl Part {
-    pub const ALL: [Part; 3] = [Part::Mixes, Part::Inputs, Part::Outputs];
+    pub const ALL: [Part; 7] = [
+        Part::Mixes,
+        Part::Inputs,
+        Part::Outputs,
+        Part::FlightModes,
+        Part::GlobalVariables,
+        Part::LogicalSwitches,
+        Part::SpecialFunctions,
+    ];
 }
 
 /// For the middle of a sentence, such as `mixes`.
@@ -25,6 +40,10 @@ impl fmt::Display for Part {
             Part::Mixes => "mixes",
             Part::Inputs => "inputs",
             Part::Outputs => "outputs",
+            Part::FlightModes => "flight modes",
+            Part::GlobalVariables => "global variables",
+            Part::LogicalSwitches => "logical switches",
+            Part::SpecialFunctions => "special functions",
         })
     }
 }

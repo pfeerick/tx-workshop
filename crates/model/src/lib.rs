@@ -3,8 +3,9 @@
 //! Reads and edits a radio's SD card for TX Workshop.
 //!
 //! - [`Card`] opens an SD card folder and finds the selected model.
-//! - [`Model`] reads a model's mixes, inputs and outputs, edits them, and saves
-//!   them without touching any other setting in the file.
+//! - [`Model`] reads a model's mixes, inputs, outputs, flight modes, global
+//!   variables, logical switches and special functions, edits them, and saves them without touching
+//!   any other setting in the file.
 //! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text. Only
 //!   [`Card::select_for_simulator`] writes that file, on a temporary copy.
 //!
@@ -13,10 +14,14 @@
 
 mod amount;
 mod card;
+mod codes;
 mod curve;
 mod error;
+mod flight_mode;
+mod global_variable;
 mod input;
 mod item;
+mod logical_switch;
 mod mix;
 mod model;
 mod names;
@@ -25,6 +30,7 @@ mod part;
 mod radio;
 mod radios;
 mod section;
+mod special_function;
 mod storage;
 mod text;
 
@@ -32,16 +38,28 @@ pub use amount::Amount;
 pub use card::{Card, ModelEntry};
 pub use curve::{CURVES, Curve, CurveFunction};
 pub use error::Error;
+pub use flight_mode::{
+    FlightMode, FlightModeEdit, FlightModeTrim, MAX_EXTENDED_TRIM, MAX_FADE,
+    MAX_FLIGHT_MODE_NAME_BYTES, MAX_TRIM, TRIMS, TrimUse,
+};
+pub use global_variable::{
+    GlobalValue, GlobalVariable, GlobalVariableEdit, MAX_GLOBAL_VALUE,
+    MAX_GLOBAL_VARIABLE_NAME_BYTES,
+};
 pub use input::{
     INPUTS, InputEdit, InputLine, InputLineId, InputTrim, MAX_INPUT_LINES, MAX_INPUT_NAME_BYTES,
     MAX_INPUT_PERCENT, MAX_SCALE, Side,
+};
+pub use logical_switch::{
+    Combination, Comparison, Condition, EdgeEnd, LOGICAL_SWITCHES, LogicalSwitch,
+    LogicalSwitchEdit, MAX_EDGE_END, MAX_LOGICAL_TIME, SourceComparison, nearest_time,
 };
 pub use mix::{
     FLIGHT_MODES, MAX_NAME_BYTES, MAX_PERCENT, MAX_TIME, Mix, MixEdit, MixId, Multiplex, TimeUnit,
 };
 pub use model::{CHANNELS, DiskState, MAX_MIXES, Model, Overwrite, SaveOutcome};
 pub use names::{
-    Knob, Position, Source, SourceKind, SourceNames, Stick, Support, Switch, SwitchKind,
+    Knob, Position, Reading, Source, SourceKind, SourceNames, Stick, Support, Switch, SwitchKind,
     SwitchLetter, TrimButton,
 };
 pub use output::{
@@ -51,3 +69,8 @@ pub use output::{
 pub use part::{Part, PartProblem, ProblemKind};
 pub use radio::{RadioSettings, Setting, SettingGroup};
 pub use radios::{Hardware, KnobPlace, RadioType, SwitchType, T15, TX16S_MK3};
+pub use special_function::{
+    Action, Adjustment, MAX_FILE_NAME_BYTES, MAX_HAPTIC_PATTERN, MAX_LOG_INTERVAL, MAX_REPEAT,
+    MAX_TIMER, Module, PlainAction, Repeat, ResetTarget, SPECIAL_FUNCTIONS, Sound, SpecialFunction,
+    SpecialFunctionEdit, TrainerControl,
+};

@@ -73,7 +73,13 @@ pub(crate) fn source_after_saving(given: &Source, saved: &Source, radio: &RadioT
             Support::Available => false,
             // It becomes a source of another kind, such as a timer.
             Support::Missing if matches!(given.kind, SourceKind::GlobalVariable(_)) => {
-                matches!(saved.kind, SourceKind::Unknown(_))
+                matches!(
+                    saved.kind,
+                    SourceKind::Unknown(_)
+                        | SourceKind::Battery
+                        | SourceKind::Clock
+                        | SourceKind::Timer(_)
+                )
             }
             _ => saved.is_none(),
         }

@@ -2,23 +2,39 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use crate::error::Error;
+use crate::flight_mode::{
+    EXTENDED_TRIMS, FLIGHT_MODE_DATA, FlightMode, FlightModeEdit, MAX_EXTENDED_TRIM, MAX_TRIM,
+};
+use crate::global_variable::{
+    GLOBAL_VARIABLE_DATA, GlobalValue, GlobalVariable, GlobalVariableEdit, set_value,
+};
 use crate::input::{
     INPUT_LINES, INPUT_NAMES, INPUTS, InputEdit, InputLine, InputLineId, MAX_INPUT_LINES,
     MAX_INPUT_NAME_BYTES, new_input_line,
 };
 use crate::item::{Item, List, ListKind, check_name};
-use crate::mix::{MIXES, Mix, MixEdit, MixId, new_mix, shorten};
-use crate::names::{MOST_GLOBAL_VARIABLES, Source, SourceKind, SourceNames, Stick};
+use crate::logical_switch::{
+    Comparison, LOGICAL_SWITCH_DATA, LOGICAL_SWITCHES, LogicalSwitch, LogicalSwitchEdit,
+    NumberLimits, entry, number_range,
+};
+use crate::mix::{FLIGHT_MODES, MIXES, Mix, MixEdit, MixId, new_mix, shorten};
+use crate::names::{
+    MOST_GLOBAL_VARIABLES, Reading, SENSORS, Source, SourceKind, SourceNames, Stick,
+};
 use crate::output::{EXTENDED_LIMITS, OUTPUTS, Output, OutputEdit};
 use crate::part::{Part, PartProblem, ProblemKind};
 use crate::radios::{Hardware, RadioType};
 use crate::section::{Section, SectionKind};
+use crate::special_function::{
+    Limits, SPECIAL_FUNCTION_DATA, SPECIAL_FUNCTIONS, SpecialFunction, SpecialFunctionEdit,
+};
 use crate::storage::{read_settled, replace};
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
-use crate::{input, mix, output};
+use crate::{flight_mode, global_variable, input, logical_switch, mix, output, special_function};
 
 pub const CHANNELS: u32 = 32;
 pub const MAX_MIXES: usize = 64;
@@ -135,15 +151,24 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 5] = [
+static KINDS: [(Part, Kind); 10] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
     (Part::Outputs, Kind::Section(&OUTPUTS)),
     (Part::Outputs, Kind::Section(&EXTENDED_LIMITS)),
+    (Part::FlightModes, Kind::Section(&FLIGHT_MODE_DATA)),
+    (Part::FlightModes, Kind::Section(&EXTENDED_TRIMS)),
+    (Part::GlobalVariables, Kind::Section(&GLOBAL_VARIABLE_DATA)),
+    (Part::LogicalSwitches, Kind::Section(&LOGICAL_SWITCH_DATA)),
+    (
+        Part::SpecialFunctions,
+        Kind::Section(&SPECIAL_FUNCTION_DATA),
+    ),
 ];
 
-/// A model file, with its mixes, inputs and outputs ready to edit.
+/// A model file, with its mixes, inputs, outputs, flight modes, global
+/// variables, logical switches and special functions ready to edit.
 ///
 /// Mixes are always in channel order and input lines in the order of their
 /// inputs, as the radio writes them. That doesn't change what they do. The file
@@ -288,6 +313,28 @@ impl Model {
         kinds.into_iter().map(Source::from).collect()
     }
 
+    /// Every source worth offering for a logical switch: those of
+    /// [`source_choices`](Model::source_choices), the timers, the battery, the
+    /// clock and the model's telemetry sensors. Mixes and inputs can use them
+    /// too, but few would.
+    pub fn logical_source_choices(&self, hardware: &Hardware) -> Vec<Source> {
+        let lines = self.lines();
+        let nodes = parse(&lines);
+        let mut choices = self.source_choices(hardware);
+        let mut add = |kind| choices.push(Source::from(kind));
+        (1..=3).map(SourceKind::Timer).for_each(&mut add);
+        add(SourceKind::Battery);
+        add(SourceKind::Clock);
+        for (sensor, _) in in_each(&lines, &nodes, "telemetrySensors", "label") {
+            if let Some(sensor) = sensor.parse().ok().filter(|n| *n < SENSORS) {
+                for reading in [Reading::Now, Reading::Lowest, Reading::Highest] {
+                    add(SourceKind::Telemetry { sensor, reading });
+                }
+            }
+        }
+        choices
+    }
+
     /// The names that the person gave to sources in this model, and those in
     /// `radio`. This reads the whole file, so keep the result for a list of
     /// mixes.
@@ -319,6 +366,12 @@ impl Model {
             MOST_GLOBAL_VARIABLES,
             SourceKind::GlobalVariable,
         ));
+        names.extend(numbered("telemetrySensors", "label", SENSORS, |sensor| {
+            SourceKind::Telemetry {
+                sensor,
+                reading: Reading::Now,
+            }
+        }));
         names
     }
 
@@ -498,6 +551,220 @@ impl Model {
         Ok(())
     }
 
+    /// All flight modes, FM0 first.
+    pub fn flight_modes(&self) -> Vec<FlightMode> {
+        let reader = self.section(&FLIGHT_MODE_DATA).reader();
+        (0..FLIGHT_MODES as u8)
+            .map(|number| FlightMode::read(&reader, number))
+            .collect()
+    }
+
+    /// Changes one setting of a flight mode, 0 to 8.
+    pub fn edit_flight_mode(
+        &mut self,
+        number: u8,
+        edit: FlightModeEdit,
+        radio: &RadioType,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::FlightModes)?;
+        if usize::from(number) >= FLIGHT_MODES {
+            return Err(Error::BadValue("a flight mode must be from FM0 to FM8"));
+        }
+        let extended = self.extended_trims();
+        edit.apply(self.section_mut(&FLIGHT_MODE_DATA), number, extended, radio)
+    }
+
+    /// Whether trims can go up to 512 instead of 128.
+    pub fn extended_trims(&self) -> bool {
+        self.section(&EXTENDED_TRIMS).get(&[]).parse() == Ok(1)
+    }
+
+    /// All global variables, GV1 first.
+    pub fn global_variables(&self, radio: &RadioType) -> Vec<GlobalVariable> {
+        self.first_global_variables(radio.global_variables)
+    }
+
+    fn first_global_variables(&self, count: u8) -> Vec<GlobalVariable> {
+        let variables = self.section(&GLOBAL_VARIABLE_DATA).reader();
+        let modes = self.section(&FLIGHT_MODE_DATA).reader();
+        (0..count)
+            .map(|number| GlobalVariable::read(&variables, &modes, number))
+            .collect()
+    }
+
+    /// Changes one setting of a global variable, counted from 0.
+    pub fn edit_global_variable(
+        &mut self,
+        number: u8,
+        edit: GlobalVariableEdit,
+        radio: &RadioType,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::GlobalVariables)?;
+        let now = self.global_variable(number, radio)?;
+        edit.apply(self.section_mut(&GLOBAL_VARIABLE_DATA), &now)
+    }
+
+    /// Sets what a global variable, counted from 0, is in a flight mode. This
+    /// changes [`Part::FlightModes`]. A new value must be within the variable's
+    /// limits.
+    pub fn set_global_value(
+        &mut self,
+        number: u8,
+        mode: u8,
+        value: GlobalValue,
+        radio: &RadioType,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::FlightModes)?;
+        // The limits can't be read otherwise.
+        self.check_editable(Part::GlobalVariables)?;
+        let now = self.global_variable(number, radio)?;
+        if let GlobalValue::Own(own) = value
+            && now.values.get(usize::from(mode)) != Some(&value)
+            && !(now.min..=now.max).contains(&own)
+        {
+            return Err(Error::BadValue(
+                "a global variable must be within its limits",
+            ));
+        }
+        set_value(self.section_mut(&FLIGHT_MODE_DATA), &now, mode, value)
+    }
+
+    /// Makes a global variable 0 in every flight mode, even if that is outside
+    /// its limits. As on the radio, everything else about it stays.
+    pub fn clear_global_variable(&mut self, number: u8, radio: &RadioType) -> Result<(), Error> {
+        self.set_global_values(number, GlobalValue::Own(0), radio)
+    }
+
+    /// Makes a global variable 0 in FM0, and has the other flight modes use
+    /// that. As on the radio, everything else about it stays.
+    pub fn reset_global_variable(&mut self, number: u8, radio: &RadioType) -> Result<(), Error> {
+        self.set_global_values(number, GlobalValue::Of(0), radio)
+    }
+
+    fn set_global_values(
+        &mut self,
+        number: u8,
+        others: GlobalValue,
+        radio: &RadioType,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::FlightModes)?;
+        let now = self.global_variable(number, radio)?;
+        let modes = self.section_mut(&FLIGHT_MODE_DATA);
+        for mode in 0..FLIGHT_MODES as u8 {
+            let value = if mode == 0 {
+                GlobalValue::Own(0)
+            } else {
+                others
+            };
+            set_value(modes, &now, mode, value)?;
+        }
+        Ok(())
+    }
+
+    fn global_variable(&self, number: u8, radio: &RadioType) -> Result<GlobalVariable, Error> {
+        let mut variables = self.global_variables(radio).into_iter();
+        let variable = variables.nth(number.into());
+        variable.ok_or(Error::BadValue(
+            "the radio doesn't have this global variable",
+        ))
+    }
+
+    /// All logical switches, L1 first. Unused ones are included.
+    pub fn logical_switches(&self) -> Vec<LogicalSwitch> {
+        let reader = self.section(&LOGICAL_SWITCH_DATA).reader();
+        (0..LOGICAL_SWITCHES as u8)
+            .map(|index| LogicalSwitch::read(&reader, &index.to_string(), index + 1))
+            .collect()
+    }
+
+    /// Changes one setting of a logical switch, counted from 1.
+    pub fn edit_logical_switch(
+        &mut self,
+        number: u8,
+        edit: LogicalSwitchEdit,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::LogicalSwitches)?;
+        let limits = self.number_limits();
+        edit.apply(self.section_mut(&LOGICAL_SWITCH_DATA), number, &limits)
+    }
+
+    /// Removes everything about a logical switch, counted from 1.
+    pub fn clear_logical_switch(&mut self, number: u8) -> Result<(), Error> {
+        self.check_editable(Part::LogicalSwitches)?;
+        let entry = entry(number)?;
+        self.section_mut(&LOGICAL_SWITCH_DATA).remove_entry(&entry);
+        Ok(())
+    }
+
+    /// The numbers that a logical switch can compare a source with. They are
+    /// percentages for most sources, a trim's own steps, tenths of a volt for the battery, seconds
+    /// for a timer and minutes since midnight for the clock. For a global
+    /// variable or a sensor they are the stored number, without its decimal
+    /// point.
+    pub fn comparison_range(&self, comparison: Comparison, source: &Source) -> RangeInclusive<i32> {
+        number_range(comparison, source, &self.number_limits())
+    }
+
+    fn number_limits(&self) -> NumberLimits {
+        NumberLimits {
+            variables: self.first_global_variables(MOST_GLOBAL_VARIABLES),
+            channel: self.override_limit(),
+            trim: if self.extended_trims() {
+                MAX_EXTENDED_TRIM
+            } else {
+                MAX_TRIM
+            },
+        }
+    }
+
+    /// All special functions, SF1 first. Unused ones are included.
+    pub fn special_functions(&self) -> Vec<SpecialFunction> {
+        let reader = self.section(&SPECIAL_FUNCTION_DATA).reader();
+        (0..SPECIAL_FUNCTIONS as u8)
+            .map(|index| SpecialFunction::read(&reader, &index.to_string(), index + 1))
+            .collect()
+    }
+
+    /// Changes one setting of a special function, counted from 1.
+    pub fn edit_special_function(
+        &mut self,
+        number: u8,
+        edit: SpecialFunctionEdit,
+        radio: &RadioType,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::SpecialFunctions)?;
+        let variables = self.global_variables(radio);
+        let limits = Limits {
+            override_channel: self.override_limit(),
+            screens: self.screens(),
+            variables: variables.iter().map(GlobalVariable::limits).collect(),
+        };
+        edit.apply(self.section_mut(&SPECIAL_FUNCTION_DATA), number, &limits)
+    }
+
+    /// Removes a special function, counted from 1. The others keep their
+    /// numbers.
+    pub fn clear_special_function(&mut self, number: u8) -> Result<(), Error> {
+        self.check_editable(Part::SpecialFunctions)?;
+        let entry = special_function::entry(number)?;
+        self.section_mut(&SPECIAL_FUNCTION_DATA)
+            .remove_entry(&entry);
+        Ok(())
+    }
+
+    /// The furthest that a special function can override a channel, in percent.
+    pub fn override_limit(&self) -> i32 {
+        if self.extended_limits() { 150 } else { 100 }
+    }
+
+    /// How many main screens the model has.
+    pub fn screens(&self) -> u8 {
+        let lines = self.lines();
+        let nodes = parse(&lines);
+        let count = find(&nodes, "screenData").map_or(0, |screens| screens.children.len());
+        count.clamp(1, u8::MAX.into()) as u8
+    }
+
     /// Takes over one part of another copy of the model, and nothing else. Use
     /// it to pass edits to and from the simulator's copy.
     pub fn replace_part(&mut self, part: Part, other: &Model) -> Result<(), Error> {
@@ -519,9 +786,10 @@ impl Model {
     /// Undoes what the radio does to every model that it saves. It replaces
     /// controls that it doesn't have with `NONE`, shortens names and drops
     /// settings that it doesn't know. `sent` is the model that the radio was
-    /// given. Mixes, input lines and outputs that differ from it only in that
-    /// way become what they were; those that a person changed on the radio stay
-    /// changed.
+    /// given. Mixes, input lines, outputs, flight modes, global variables,
+    /// logical switches and special functions that differ from it only in
+    /// that way become what they were; those that a person changed on the radio
+    /// stay changed.
     pub fn restore_lost_settings(&mut self, sent: &Model, radio: &RadioType) {
         for block in &mut self.blocks {
             let theirs = sent.matching(block);
@@ -692,7 +960,7 @@ impl Model {
     fn matching(&self, block: &Block) -> Option<&Block> {
         self.blocks.iter().find(|own| match (own, block) {
             (Block::List(a), Block::List(b)) => a.kind == b.kind,
-            (Block::Section(a), Block::Section(b)) => a.kind == b.kind,
+            (Block::Section(a), Block::Section(b)) => a.kind.key == b.kind.key,
             _ => false,
         })
     }
@@ -715,7 +983,7 @@ impl Model {
 
     fn section(&self, kind: &SectionKind) -> &Section {
         let mut sections = self.blocks.iter().filter_map(|block| match block {
-            Block::Section(section) if section.kind == kind => Some(section),
+            Block::Section(section) if section.kind.key == kind.key => Some(section),
             _ => None,
         });
         sections.next().expect("a model has every section")
@@ -723,7 +991,7 @@ impl Model {
 
     fn section_mut(&mut self, kind: &SectionKind) -> &mut Section {
         let mut sections = self.blocks.iter_mut().filter_map(|block| match block {
-            Block::Section(section) if section.kind == kind => Some(section),
+            Block::Section(section) if section.kind.key == kind.key => Some(section),
             _ => None,
         });
         sections.next().expect("a model has every section")
@@ -767,16 +1035,24 @@ impl Model {
 /// Whether `saved` has what the radio makes of an entry of `sent` when it saves
 /// it without anyone having changed it.
 fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &RadioType) -> bool {
-    let Ok(number) = entry.parse() else {
+    let Ok(number) = entry.parse::<u32>() else {
         return false;
     };
-    if sent.kind == &OUTPUTS {
+    if sent.kind.key == OUTPUTS.key {
         let read = |section: &Section| Output::read(&section.reader(), number);
         output::is_after_saving(&read(sent), &read(saved), radio)
-    } else if sent.kind == &INPUT_NAMES {
+    } else if sent.kind.key == INPUT_NAMES.key {
         let mut name = sent.get(&[entry, "val"]);
         shorten(&mut name, MAX_INPUT_NAME_BYTES);
         name == saved.get(&[entry, "val"])
+    } else if sent.kind.key == FLIGHT_MODE_DATA.key {
+        u8::try_from(number).is_ok_and(|n| flight_mode::is_after_saving(sent, saved, n, radio))
+    } else if sent.kind.key == GLOBAL_VARIABLE_DATA.key {
+        global_variable::is_after_saving(sent, saved, entry)
+    } else if sent.kind.key == LOGICAL_SWITCH_DATA.key {
+        logical_switch::is_after_saving(sent, saved, entry, radio)
+    } else if sent.kind.key == SPECIAL_FUNCTION_DATA.key {
+        special_function::is_after_saving(sent, saved, entry, radio)
     } else {
         false
     }
