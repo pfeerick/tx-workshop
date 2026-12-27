@@ -4,7 +4,6 @@ use std::ops::RangeInclusive;
 
 use crate::codes::codes;
 use crate::error::Error;
-use crate::global_variable::GLOBAL_VARIABLES;
 use crate::item::{check_name, normal_number};
 use crate::logical_switch::split_values;
 use crate::mix::switch_after_saving;
@@ -567,8 +566,8 @@ impl Action {
         }
         let timer = |number: &u8| bad((1..=3).contains(number), "a timer must be from 1 to 3");
         let variable = |number: &u8| {
-            let error = "a global variable must be from GV1 to GV9";
-            bad(usize::from(*number) < GLOBAL_VARIABLES, error)
+            let error = "the radio doesn't have this global variable";
+            bad(usize::from(*number) < limits.variables.len(), error)
         };
         match self {
             Action::None => bad(false, "clear the special function instead"),

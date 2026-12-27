@@ -57,7 +57,7 @@ fn text(model: &Model) -> String {
 #[test]
 fn reads_global_variables() {
     let variables = model(RADIO).global_variables();
-    assert_eq!(variables.len(), GLOBAL_VARIABLES);
+    assert_eq!(variables.len(), usize::from(GLOBAL_VARIABLES));
     let first = &variables[0];
     assert_eq!(
         (first.name.as_str(), first.min, first.max),
@@ -234,4 +234,40 @@ fn unclear_global_variables_are_left_alone() {
     // The limits are unknown.
     assert!(unclear.set_global_value(0, 0, GlobalValue::Own(1)).is_err());
     unclear.reset_global_variable(0).unwrap();
+}
+
+#[test]
+fn a_radio_can_have_more_of_them() {
+    let folder = std::env::temp_dir().join(format!("tx-workshop-gvars-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("model1.yml");
+    let file = RADIO.replace("other: 1", "   14:\n      name: \"Fif\"\nother: 1");
+    std::fs::write(&path, &file).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let edit = || GlobalVariableEdit::Popup(true);
+    let last = Source::parse("gv(14)");
+    assert!(model.edit_global_variable(14, edit()).is_err());
+    assert!(!model.source_choices().contains(&last));
+    assert_eq!(last.support(), Support::MissingOnT15);
+
+    model.set_global_variable_count(15);
+    assert_eq!(model.global_variables().len(), 15);
+    assert_eq!(model.global_variables()[14].name, "Fif");
+    assert!(model.source_choices().contains(&last));
+    let names = model.source_names(&SourceNames::default());
+    assert_eq!(names.label(&last), "GV15 Fif");
+    model.edit_global_variable(14, edit()).unwrap();
+    model.set_global_value(14, 0, GlobalValue::Own(7)).unwrap();
+    let step = Action::AdjustVariable {
+        variable: 14,
+        adjustment: Adjustment::Step(1),
+    };
+    let step = SpecialFunctionEdit::Action(step);
+    model.edit_special_function(1, step).unwrap();
+
+    // Saving over a file that changed in the meantime keeps the count.
+    std::fs::write(&path, file.replace("other: 1", "other: 2")).unwrap();
+    assert!(matches!(model.save(Overwrite::Ask), Ok(SaveOutcome::Saved)));
+    assert_eq!(model.global_variables()[14].values[0], GlobalValue::Own(7));
+    std::fs::remove_dir_all(&folder).unwrap();
 }

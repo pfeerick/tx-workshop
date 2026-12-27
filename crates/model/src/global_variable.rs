@@ -7,8 +7,11 @@ use crate::item::check_name;
 use crate::mix::{FLIGHT_MODES, shorten};
 use crate::section::{Reader, Section, SectionKind, plain_number};
 
-/// Global variables on the T15.
-pub const GLOBAL_VARIABLES: usize = 9;
+/// Global variables on the T15. See
+/// [`Model::set_global_variable_count`](crate::Model::set_global_variable_count).
+pub const GLOBAL_VARIABLES: u8 = 9;
+/// The most that any radio has.
+pub const MAX_GLOBAL_VARIABLES: u8 = 15;
 pub const MAX_GLOBAL_VARIABLE_NAME_BYTES: usize = 3;
 /// A global variable goes from minus this to this.
 pub const MAX_GLOBAL_VALUE: i32 = 1024;

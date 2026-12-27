@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use crate::global_variable::{GLOBAL_VARIABLES, MAX_GLOBAL_VARIABLES};
+
 /// What is known about a name on the Jumper T15.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Support {
@@ -173,7 +175,10 @@ impl Source {
             Some(name) => (true, name),
             None => (false, text),
         };
-        match name.strip_prefix("GV").and_then(|n| number(n, 1, 9)) {
+        match name
+            .strip_prefix("GV")
+            .and_then(|n| number(n, 1, MAX_GLOBAL_VARIABLES))
+        {
             Some(n) => Source {
                 inverted,
                 kind: SourceKind::GlobalVariable(n - 1),
@@ -187,8 +192,13 @@ impl Source {
     }
 
     pub fn support(&self) -> Support {
-        let SourceKind::Unknown(name) = &self.kind else {
-            return Support::Available;
+        let name = match &self.kind {
+            SourceKind::Unknown(name) => name,
+            // The T15 would take it for another source, such as its battery.
+            SourceKind::GlobalVariable(n) if *n >= GLOBAL_VARIABLES => {
+                return Support::MissingOnT15;
+            }
+            _ => return Support::Available,
         };
         let missing = missing_switch(name).is_some_and(str::is_empty)
             || ["SL", "P", "T", "SW"]
@@ -348,7 +358,7 @@ impl SourceKind {
             .or_else(|| numbered("T", 1, 4).map(SourceKind::Trim))
             .or_else(|| numbered("CYC", 1, 3).map(SourceKind::Cyclic))
             .or_else(|| called("ch", 0, 31).map(SourceKind::Channel))
-            .or_else(|| called("gv", 0, 8).map(SourceKind::GlobalVariable))
+            .or_else(|| called("gv", 0, MAX_GLOBAL_VARIABLES - 1).map(SourceKind::GlobalVariable))
             .or_else(|| called("ls", 1, 64).map(SourceKind::LogicalSwitch))
             .or_else(|| called("tr", 0, 15).map(SourceKind::Trainer))
             .or_else(|| numbered("Tmr", 1, 3).map(SourceKind::Timer))

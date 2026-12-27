@@ -9,7 +9,7 @@ use crate::error::Error;
 use crate::flight_mode::{EXTENDED_TRIMS, FLIGHT_MODE_DATA, FlightMode, FlightModeEdit};
 use crate::global_variable::{
     GLOBAL_VARIABLE_DATA, GLOBAL_VARIABLES, GlobalValue, GlobalVariable, GlobalVariableEdit,
-    set_value,
+    MAX_GLOBAL_VARIABLES, set_value,
 };
 use crate::input::{
     INPUT_LINES, INPUT_NAMES, INPUTS, InputEdit, InputLine, InputLineId, MAX_INPUT_LINES,
@@ -179,6 +179,7 @@ pub struct Model {
     /// which is empty if the file doesn't have it or it can't be edited.
     blocks: Vec<Block>,
     problems: Vec<PartProblem>,
+    global_variable_count: u8,
     ending: &'static str,
 }
 
@@ -234,6 +235,7 @@ impl Model {
             disk: bytes,
             blocks,
             problems,
+            global_variable_count: GLOBAL_VARIABLES,
             ending: Style::detect(&lines, &nodes, "").ending,
         }
     }
@@ -294,7 +296,7 @@ impl Model {
         kinds.push(SourceKind::ButtonGroup);
         kinds.extend((1..=4).map(SourceKind::Trim));
         kinds.extend((0..32).map(SourceKind::Channel));
-        kinds.extend((0..GLOBAL_VARIABLES as u8).map(SourceKind::GlobalVariable));
+        kinds.extend((0..self.global_variable_count).map(SourceKind::GlobalVariable));
         kinds.extend((1..=64).map(SourceKind::LogicalSwitch));
         if in_use(&["trainerData", "mode"], "OFF") {
             kinds.extend((0..16).map(SourceKind::Trainer));
@@ -355,7 +357,7 @@ impl Model {
         names.extend(numbered(
             "gvars",
             "name",
-            GLOBAL_VARIABLES as u8,
+            self.global_variable_count,
             SourceKind::GlobalVariable,
         ));
         names.extend(numbered("telemetrySensors", "label", SENSORS, |sensor| {
@@ -566,11 +568,19 @@ impl Model {
         self.section(&EXTENDED_TRIMS).get(&[]).parse() == Ok(1)
     }
 
+    /// Says how many global variables the radio has, up to
+    /// [`MAX_GLOBAL_VARIABLES`]. Call this after opening a model for a radio
+    /// that doesn't have the [`GLOBAL_VARIABLES`] of the T15. Any others in the
+    /// file are kept, but can't be seen or edited.
+    pub fn set_global_variable_count(&mut self, count: u8) {
+        self.global_variable_count = count.min(MAX_GLOBAL_VARIABLES);
+    }
+
     /// All global variables, GV1 first.
     pub fn global_variables(&self) -> Vec<GlobalVariable> {
         let variables = self.section(&GLOBAL_VARIABLE_DATA).reader();
         let modes = self.section(&FLIGHT_MODE_DATA).reader();
-        (0..GLOBAL_VARIABLES as u8)
+        (0..self.global_variable_count)
             .map(|number| GlobalVariable::read(&variables, &modes, number))
             .collect()
     }
@@ -640,7 +650,9 @@ impl Model {
     fn global_variable(&self, number: u8) -> Result<GlobalVariable, Error> {
         let mut variables = self.global_variables().into_iter();
         let variable = variables.nth(number.into());
-        variable.ok_or(Error::BadValue("a global variable must be from GV1 to GV9"))
+        variable.ok_or(Error::BadValue(
+            "the radio doesn't have this global variable",
+        ))
     }
 
     /// All logical switches, L1 first. Unused ones are included.
@@ -861,6 +873,7 @@ impl Model {
             return Ok(SaveOutcome::Saved);
         }
         let mut merged = Model::from_bytes(&self.path, on_disk);
+        merged.global_variable_count = self.global_variable_count;
         let parts = self.conflicts(&merged);
         if overwrite == Overwrite::Ask && !parts.is_empty() {
             let on_disk = Box::new(merged);

@@ -43,7 +43,7 @@ pub use flight_mode::{
 };
 pub use global_variable::{
     GLOBAL_VARIABLES, GlobalValue, GlobalVariable, GlobalVariableEdit, MAX_GLOBAL_VALUE,
-    MAX_GLOBAL_VARIABLE_NAME_BYTES,
+    MAX_GLOBAL_VARIABLE_NAME_BYTES, MAX_GLOBAL_VARIABLES,
 };
 pub use input::{
     INPUTS, InputEdit, InputLine, InputLineId, InputTrim, MAX_INPUT_LINES, MAX_INPUT_NAME_BYTES,
