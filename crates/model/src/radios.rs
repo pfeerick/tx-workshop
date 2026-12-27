@@ -3,7 +3,7 @@
 //! The radios that the app knows. Everything that differs from one type of
 //! radio to another is described here, once.
 
-use crate::module_type::{ModuleSupport, ModuleType};
+use crate::module_type::{Bluetooth, ModuleSupport, ModuleType};
 use crate::names::{
     KNOB_POSITIONS, Knob, Position, Stick, Switch, SwitchKind, SwitchLetter, TrimButton,
 };
@@ -144,6 +144,7 @@ pub struct RadioType {
     pub has_helicopter: bool,
     /// Without one, it has no touch screen, themes or labels either.
     pub has_colour_screen: bool,
+    pub bluetooth: Bluetooth,
     /// The keys next to the screen, with their numbers in the simulator module.
     pub keys: &'static [(&'static str, u8)],
     /// The width and height of the screen.
@@ -240,6 +241,10 @@ pub struct Hardware {
     pub(crate) has_module_on_aux_port: bool,
     /// Whether they give one to a trainer that sends SBUS.
     pub(crate) has_trainer_on_aux_port: bool,
+    /// Whether they leave the choice of antenna to each model.
+    pub(crate) has_antenna_per_model: bool,
+    /// What they use Bluetooth for, as in the file.
+    pub(crate) bluetooth_mode: Option<String>,
     switches: Vec<SwitchType>,
     /// In the order of the radio's knobs.
     knobs: Vec<KnobType>,
@@ -255,6 +260,10 @@ pub(crate) struct OtherSettings {
     pub internal_module: Option<String>,
     pub has_module_on_aux_port: bool,
     pub has_trainer_on_aux_port: bool,
+    /// `antennaMode`, if the file has it.
+    pub antenna_mode: Option<String>,
+    /// `bluetoothMode`, if the file has it.
+    pub bluetooth_mode: Option<String>,
 }
 
 impl Hardware {
@@ -300,6 +309,11 @@ impl Hardware {
             },
             has_module_on_aux_port: others.has_module_on_aux_port,
             has_trainer_on_aux_port: others.has_trainer_on_aux_port,
+            has_antenna_per_model: matches!(
+                others.antenna_mode.as_deref(),
+                None | Some("MODE_PER_MODEL")
+            ),
+            bluetooth_mode: others.bluetooth_mode,
             switches,
             knobs,
             flex_switches,
