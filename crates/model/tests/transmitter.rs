@@ -416,7 +416,8 @@ fn sets_up_a_trainer() {
     assert_eq!(text(&model), format!("{NEW}{expected}"));
 }
 
-/// What the simulated T15 and MK3 offered (2026-12-27).
+/// What the simulated T15 and MK3 offered (2026-12-27). They never have a module
+/// with ExpressLRS 4.0, so they leave out the trainer that needs one.
 #[test]
 fn offers_the_trainers_that_the_radio_offers() {
     use TrainerMode::*;
@@ -431,10 +432,11 @@ fn offers_the_trainers_that_the_radio_offers() {
     let serial = "board: t15\nserialPort:\n   AUX1:\n      mode: SBUS_TRAINER\n";
     let expected = [&cable[..], &bay, &[TeacherBySerialPort]].concat();
     assert_eq!(modes(&empty, serial), expected);
-    let expected = [&cable[..], &[TeacherByMulti]].concat();
+    let expected = [&cable[..], &[TeacherByMulti, TeacherByCrossfire]].concat();
     assert_eq!(modes(&model(MODEL), "board: t15\n"), expected);
     let crossfire = external(ModuleType::Crossfire);
-    assert_eq!(modes(&crossfire, "board: t15\n"), cable);
+    let expected = [&cable[..], &[TeacherByCrossfire]].concat();
+    assert_eq!(modes(&crossfire, "board: t15\n"), expected);
 }
 
 #[test]
