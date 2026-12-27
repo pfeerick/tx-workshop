@@ -2,15 +2,15 @@
 
 use std::fs;
 use std::io::{Read, Write};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+
+use tx_workshop_download::{Request, fetch};
 
 use crate::error::{AtPath, Error, Result};
 
 /// Far above the 5 to 7 MB of a real module, to stop at if a server sends rubbish.
 const LARGEST_MODULE: u64 = 100 * 1024 * 1024;
-const DOWNLOAD_LIMIT: Duration = Duration::from_secs(300);
 
 /// The place in which the app keeps the simulator module of one type of radio.
 ///
@@ -54,27 +54,14 @@ impl ModuleStore {
     /// Downloads a module, and returns the path to try it from. Blocks until it
     /// is done.
     pub fn download(&self, address: &str) -> Result<PathBuf> {
-        let failed = |error: ureq::Error| Error::Download(error.to_string());
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(DOWNLOAD_LIMIT))
-            .user_agent("tx-workshop")
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .unversioned_rustls_crypto_provider(Arc::new(
-                        rustls::crypto::aws_lc_rs::default_provider(),
-                    ))
-                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .build()
-            .into();
-        let mut response = agent.get(address).call().map_err(failed)?;
-        let bytes = response
-            .body_mut()
-            .with_config()
-            .limit(LARGEST_MODULE)
-            .read_to_vec()
-            .map_err(failed)?;
+        let request = Request {
+            address,
+            limit: LARGEST_MODULE,
+            unless_tag: None,
+        };
+        let mut bytes = Vec::new();
+        fetch(&request, &mut bytes, &mut |_| ControlFlow::Continue(()))
+            .map_err(|error| Error::Download(error.to_string()))?;
         self.add(&bytes)
     }
 
