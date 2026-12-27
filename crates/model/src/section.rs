@@ -14,16 +14,26 @@ use crate::text::{
 };
 
 /// Which section this is, and what the library knows about it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct SectionKind {
     pub key: &'static str,
     /// The settings of an entry that hold a single value. Empty if the section
     /// has no entries, only a value of its own.
     pub values: &'static [&'static str],
+    /// The settings of an entry that hold numbered entries of their own, with
+    /// the settings that those have.
+    pub nested: &'static [(&'static str, &'static [&'static str])],
     /// Those that hold free text.
     pub texts: &'static [&'static str],
     /// Those that hold a number or a source.
     pub amounts: &'static [&'static str],
+    /// Gives the usual form of any other value from its path and text, or `None`
+    /// if leaving it out means the same.
+    pub normal: fn(&str, &str) -> Option<Vec<u8>>,
+}
+
+pub(crate) fn plain_number(_: &str, text: &str) -> Option<Vec<u8>> {
+    normal_number(text)
 }
 
 #[derive(Clone, Debug)]
@@ -76,26 +86,7 @@ impl Section {
         if kind.values.is_empty() {
             return (!node.children.is_empty()).then_some(ProblemKind::BadLayout);
         }
-        let mut numbers = BTreeSet::new();
-        let mut is_new_number = |node: &Node| {
-            let key = node.key.as_deref().unwrap_or_default();
-            let number = key.parse::<u32>().ok();
-            number.is_some_and(|n| n.to_string() == key && numbers.insert(n))
-        };
-        let is_setting = |node: &Node| match node.key.as_deref() {
-            Some(key) => node.children.is_empty() || !kind.values.contains(&key),
-            None => false,
-        };
-        let mut is_entry = |entry: &Node| {
-            is_new_number(entry)
-                && entry.value.is_none()
-                && aligned(&entry.children)
-                && entry.children.iter().all(is_setting)
-        };
-        let is_section = node.value.is_none()
-            && aligned(&node.children)
-            && node.children.iter().all(&mut is_entry);
-        (!is_section).then_some(ProblemKind::BadLayout)
+        (!has_entries(node, kind.values, kind.nested)).then_some(ProblemKind::BadLayout)
     }
 
     pub fn has_changes(&self) -> bool {
@@ -212,6 +203,42 @@ impl Section {
     }
 }
 
+/// Whether a setting holds evenly indented entries, each with its own number.
+fn has_entries(
+    node: &Node,
+    values: &[&str],
+    nested: &[(&'static str, &'static [&'static str])],
+) -> bool {
+    let mut numbers = BTreeSet::new();
+    let mut is_new_number = |node: &Node| {
+        let key = node.key.as_deref().unwrap_or_default();
+        let number = key.parse::<u32>().ok();
+        number.is_some_and(|n| n.to_string() == key && numbers.insert(n))
+    };
+    let is_setting = |node: &Node| {
+        let Some(key) = node.key.as_deref() else {
+            return false;
+        };
+        match nested.iter().find(|(own, _)| *own == key) {
+            Some((_, values)) => has_entries(node, values, &[]),
+            None => node.children.is_empty() || !values.contains(&key),
+        }
+    };
+    let mut is_entry = |entry: &Node| {
+        is_new_number(entry)
+            && entry.value.is_none()
+            && aligned(&entry.children)
+            && entry.children.iter().all(is_setting)
+            // The last of two equal settings counts, but it isn't clear whether
+            // the entries of the first one do too.
+            && nested.iter().all(|(own, _)| {
+                let same = entry.children.iter().filter(|n| n.key.as_deref() == Some(*own));
+                same.count() < 2
+            })
+    };
+    node.value.is_none() && aligned(&node.children) && node.children.iter().all(&mut is_entry)
+}
+
 pub(crate) struct Reader<'a> {
     lines: &'a [Line],
     root: Option<Node>,
@@ -244,7 +271,7 @@ fn meaning_of(kind: &SectionKind, lines: &[Line]) -> Meaning {
         }
         match std::str::from_utf8(&value) {
             Ok(text) if kind.amounts.contains(&key) => normal_amount(text),
-            Ok(text) => normal_number(text),
+            Ok(text) => (kind.normal)(path, text),
             Err(_) => Some(value),
         }
     };

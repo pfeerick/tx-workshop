@@ -6,7 +6,7 @@ use crate::error::Error;
 use crate::item::check_name;
 use crate::mix::{MAX_NAME_BYTES, shorten};
 use crate::names::{Source, Support};
-use crate::section::{Reader, Section, SectionKind};
+use crate::section::{Reader, Section, SectionKind, plain_number};
 
 /// Limits go this far from 0, in tenths of a percent, or up to
 /// [`MAX_EXTENDED_LIMIT`] if the model has extended limits.
@@ -31,15 +31,19 @@ pub(crate) const OUTPUTS: SectionKind = SectionKind {
         "ppmCenter",
         "name",
     ],
+    nested: &[],
     texts: &["name"],
     amounts: &["min", "max", "offset"],
+    normal: plain_number,
 };
 
 pub(crate) const EXTENDED_LIMITS: SectionKind = SectionKind {
     key: "extendedLimits",
     values: &[],
+    nested: &[],
     texts: &[],
     amounts: &[],
+    normal: plain_number,
 };
 
 /// A channel's limit or subtrim.

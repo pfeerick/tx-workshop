@@ -5,19 +5,20 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::Error;
+use crate::flight_mode::{EXTENDED_TRIMS, FLIGHT_MODE_DATA, FlightMode, FlightModeEdit};
 use crate::input::{
     INPUT_LINES, INPUT_NAMES, INPUTS, InputEdit, InputLine, InputLineId, MAX_INPUT_LINES,
     MAX_INPUT_NAME_BYTES, new_input_line,
 };
 use crate::item::{Item, List, ListKind, check_name};
-use crate::mix::{MIXES, Mix, MixEdit, MixId, new_mix, shorten};
+use crate::mix::{FLIGHT_MODES, MIXES, Mix, MixEdit, MixId, new_mix, shorten};
 use crate::names::{Source, SourceKind, SourceNames, Stick, SwitchLetter};
 use crate::output::{EXTENDED_LIMITS, OUTPUTS, Output, OutputEdit};
 use crate::part::{Part, PartProblem, ProblemKind};
 use crate::section::{Section, SectionKind};
 use crate::storage::{read_settled, replace};
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
-use crate::{input, mix, output};
+use crate::{flight_mode, input, mix, output};
 
 pub const CHANNELS: u32 = 32;
 pub const MAX_MIXES: usize = 64;
@@ -134,15 +135,18 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 5] = [
+static KINDS: [(Part, Kind); 7] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
     (Part::Outputs, Kind::Section(&OUTPUTS)),
     (Part::Outputs, Kind::Section(&EXTENDED_LIMITS)),
+    (Part::FlightModes, Kind::Section(&FLIGHT_MODE_DATA)),
+    (Part::FlightModes, Kind::Section(&EXTENDED_TRIMS)),
 ];
 
-/// A model file, with its mixes, inputs and outputs ready to edit.
+/// A model file, with its mixes, inputs, outputs and flight modes ready to
+/// edit.
 ///
 /// Mixes are always in channel order and input lines in the order of their
 /// inputs, as the radio writes them. That doesn't change what they do. The file
@@ -488,6 +492,29 @@ impl Model {
         Ok(())
     }
 
+    /// All flight modes, FM0 first.
+    pub fn flight_modes(&self) -> Vec<FlightMode> {
+        let reader = self.section(&FLIGHT_MODE_DATA).reader();
+        (0..FLIGHT_MODES as u8)
+            .map(|number| FlightMode::read(&reader, number))
+            .collect()
+    }
+
+    /// Changes one setting of a flight mode, 0 to 8.
+    pub fn edit_flight_mode(&mut self, number: u8, edit: FlightModeEdit) -> Result<(), Error> {
+        self.check_editable(Part::FlightModes)?;
+        if usize::from(number) >= FLIGHT_MODES {
+            return Err(Error::BadValue("a flight mode must be from FM0 to FM8"));
+        }
+        let extended = self.extended_trims();
+        edit.apply(self.section_mut(&FLIGHT_MODE_DATA), number, extended)
+    }
+
+    /// Whether trims can go up to 512 instead of 128.
+    pub fn extended_trims(&self) -> bool {
+        self.section(&EXTENDED_TRIMS).get(&[]).parse() == Ok(1)
+    }
+
     /// Takes over one part of another copy of the model, and nothing else. Use
     /// it to pass edits to and from the simulator's copy.
     pub fn replace_part(&mut self, part: Part, other: &Model) -> Result<(), Error> {
@@ -509,7 +536,7 @@ impl Model {
     /// Undoes what the radio does to every model that it saves. It replaces
     /// controls that it doesn't have with `NONE`, shortens names and drops
     /// settings that it doesn't know. `sent` is the model that the radio was
-    /// given. Mixes, input lines and outputs that differ from it only in that
+    /// given. Mixes, input lines, outputs and flight modes that differ from it only in that
     /// way become what they were; those that a person changed on the radio stay
     /// changed.
     pub fn restore_lost_settings(&mut self, sent: &Model) {
@@ -681,7 +708,7 @@ impl Model {
     fn matching(&self, block: &Block) -> Option<&Block> {
         self.blocks.iter().find(|own| match (own, block) {
             (Block::List(a), Block::List(b)) => a.kind == b.kind,
-            (Block::Section(a), Block::Section(b)) => a.kind == b.kind,
+            (Block::Section(a), Block::Section(b)) => a.kind.key == b.kind.key,
             _ => false,
         })
     }
@@ -704,7 +731,7 @@ impl Model {
 
     fn section(&self, kind: &SectionKind) -> &Section {
         let mut sections = self.blocks.iter().filter_map(|block| match block {
-            Block::Section(section) if section.kind == kind => Some(section),
+            Block::Section(section) if section.kind.key == kind.key => Some(section),
             _ => None,
         });
         sections.next().expect("a model has every section")
@@ -712,7 +739,7 @@ impl Model {
 
     fn section_mut(&mut self, kind: &SectionKind) -> &mut Section {
         let mut sections = self.blocks.iter_mut().filter_map(|block| match block {
-            Block::Section(section) if section.kind == kind => Some(section),
+            Block::Section(section) if section.kind.key == kind.key => Some(section),
             _ => None,
         });
         sections.next().expect("a model has every section")
@@ -756,16 +783,18 @@ impl Model {
 /// Whether `saved` has what the radio makes of an entry of `sent` when it saves
 /// it without anyone having changed it.
 fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str) -> bool {
-    let Ok(number) = entry.parse() else {
+    let Ok(number) = entry.parse::<u32>() else {
         return false;
     };
-    if sent.kind == &OUTPUTS {
+    if sent.kind.key == OUTPUTS.key {
         let read = |section: &Section| Output::read(&section.reader(), number);
         output::is_after_saving(&read(sent), &read(saved))
-    } else if sent.kind == &INPUT_NAMES {
+    } else if sent.kind.key == INPUT_NAMES.key {
         let mut name = sent.get(&[entry, "val"]);
         shorten(&mut name, MAX_INPUT_NAME_BYTES);
         name == saved.get(&[entry, "val"])
+    } else if sent.kind.key == FLIGHT_MODE_DATA.key {
+        u8::try_from(number).is_ok_and(|n| flight_mode::is_after_saving(sent, saved, n))
     } else {
         false
     }

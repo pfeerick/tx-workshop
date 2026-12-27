@@ -9,7 +9,7 @@ use crate::mix::{
     read_flight_modes, shorten, switch_after_saving,
 };
 use crate::names::{Source, Switch};
-use crate::section::SectionKind;
+use crate::section::{SectionKind, plain_number};
 use crate::text::Style;
 
 pub const INPUTS: u32 = 32;
@@ -40,8 +40,10 @@ pub(crate) const INPUT_LINES: ListKind = ListKind {
 pub(crate) const INPUT_NAMES: SectionKind = SectionKind {
     key: "inputNames",
     values: &["val"],
+    nested: &[],
     texts: &["val"],
     amounts: &[],
+    normal: plain_number,
 };
 
 /// A new line that works on both sides at 100%. `source` goes in `srcRaw`.
