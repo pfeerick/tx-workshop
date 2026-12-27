@@ -6,6 +6,7 @@ TX Workshop is written independently of EdgeTX, OpenTX and Companion. **Don't co
 
 You can work from:
 
+- [the specification](docs/t15-specification.md). It is a copy, so open an issue if something in it is wrong or missing, and don't change it here
 - EdgeTX's public user manual
 - files that a radio saved
 - what a running radio or simulator does
@@ -146,6 +147,7 @@ cargo deny check licenses bans sources
 | `crates/packs` | Gets EdgeTX's SD card and sound packs, and puts them on a card, without a user interface |
 | `crates/simulator` | Loads and runs the simulator module, without a user interface |
 | `crates/sound` | Plays the simulated radio's sound on the computer's speakers |
+| `docs` | A copy of the specification |
 | `packaging` | Files that go into the ready-to-run apps |
 | `scripts` | Scripts to pack the app, collect its libraries' licences and check that it starts |
 
