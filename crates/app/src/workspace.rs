@@ -11,7 +11,7 @@ use gpui::{
     WindowHandle, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, Icon, IconName, Root, Selectable, Sizable, Theme, WindowExt,
+    ActiveTheme, Disableable, Icon, IconName, Root, Selectable, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     dialog::DialogFooter,
     h_flex,
@@ -27,7 +27,7 @@ use tx_workshop_model::{
     SaveOutcome,
 };
 
-use crate::app::{APP_NAME, open_window};
+use crate::app::{APP_NAME, Settings, open_window};
 use crate::describe;
 use crate::document::Document;
 use crate::entry_table::EntryTable;
@@ -38,6 +38,7 @@ use crate::models::{self, Action, CardChange, CardModels, ModelForm};
 use crate::new_transmitter::{NewEvent, NewTransmitterForm};
 use crate::output_table::OutputTable;
 use crate::parts;
+use crate::preferences;
 use crate::sections::SectionPage;
 use crate::session::{Places, RadioChanges};
 use crate::simulator_panel::{PanelEvent, SimulatorPanel};
@@ -306,7 +307,7 @@ impl MainWindow {
                 this.simulator_event(event.clone(), window, cx);
             }),
             cx.observe_window_appearance(window, |_, window, cx| {
-                Theme::sync_system_appearance(Some(window), cx);
+                preferences::system_appearance_changed(window, cx);
             }),
             // The radio may have written to the card while the person was away.
             cx.observe_window_activation(window, |this, window, cx| {
@@ -1602,6 +1603,11 @@ impl MainWindow {
                         ),
                     );
                 }
+                // Not every system has a menu bar.
+                menu = menu.item(
+                    PopupMenuItem::new(format!("{APP_NAME} settings…"))
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(Settings), cx)),
+                );
                 if entries.is_empty() {
                     return menu;
                 }
@@ -2064,6 +2070,7 @@ pub(crate) mod tests {
                     windows: "/no/such/folder/windows.txt".into(),
                     zoom: "/no/such/folder/zoom.txt".into(),
                     sections: "/no/such/folder/sections.txt".into(),
+                    preferences: "/no/such/folder/preferences.txt".into(),
                 });
             }
             crate::app::set_up(cx);
@@ -2330,6 +2337,7 @@ pub(crate) mod tests {
                 windows: place.join("windows.txt"),
                 zoom: place.join("zoom.txt"),
                 sections: place.join("sections.txt"),
+                preferences: place.join("preferences.txt"),
             });
         });
         let card = TestCard::new();

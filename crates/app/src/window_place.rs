@@ -30,6 +30,8 @@ const LARGEST: f32 = 20_000.;
 pub enum Which {
     Main,
     Simulator,
+    /// The app's own settings.
+    Preferences,
 }
 
 impl Which {
@@ -37,6 +39,7 @@ impl Which {
         match self {
             Which::Main => "main",
             Which::Simulator => "simulator",
+            Which::Preferences => "settings",
         }
     }
 
@@ -44,6 +47,7 @@ impl Which {
         match self {
             Which::Main => size(px(800.), px(480.)),
             Which::Simulator => size(px(380.), px(480.)),
+            Which::Preferences => size(px(360.), px(200.)),
         }
     }
 
@@ -51,6 +55,7 @@ impl Which {
         match self {
             Which::Main => size(px(1280.), px(800.)),
             Which::Simulator => size(px(544.), px(860.)),
+            Which::Preferences => size(px(460.), px(240.)),
         }
     }
 }
