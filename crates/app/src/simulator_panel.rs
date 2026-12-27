@@ -38,6 +38,10 @@ pub enum PanelEvent {
     Compare(RadioChanges),
     /// Show the list of simulator modules.
     ShowSimulators,
+    /// Show the panel in a window of its own.
+    PopOut,
+    /// Show the panel next to the table again.
+    PutBack,
 }
 
 /// How the table's model compares with the radio's.
@@ -118,9 +122,11 @@ pub struct SimulatorPanel {
     pub(crate) channels: Vec<i16>,
     pub(crate) buttons: Vec<bool>,
     pub(crate) focus: FocusHandle,
+    pub(crate) has_own_window: bool,
+    _blur: Subscription,
     _refresh: Option<Task<()>>,
     _watch: Option<Task<()>>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 2],
 }
 
 const SWITCHING_ON: &str = "Switching on";
@@ -143,8 +149,7 @@ impl SimulatorPanel {
         // For the panel to have some radio before a card is opened.
         let hardware = RadioSettings::from_bytes(b"").hardware().clone();
         let focus = cx.focus_handle();
-        // The release of a key goes elsewhere once the focus has moved.
-        let blur = cx.on_blur(&focus, window, |this, _, cx| this.release_all(cx));
+        let blur = release_on_blur(&focus, window, cx);
         let modules = cx.observe(&simulators, |_, _, cx| cx.notify());
         SimulatorPanel {
             places,
@@ -175,11 +180,24 @@ impl SimulatorPanel {
             channels: Vec::new(),
             buttons: Vec::new(),
             focus,
+            has_own_window: false,
+            _blur: blur,
             _refresh: None,
             _watch: None,
-            _subscriptions: [quit, blur, modules],
+            _subscriptions: [quit, modules],
             simulators,
         }
+    }
+
+    /// Gets ready to be shown in another window. The radio keeps running.
+    pub fn move_to(&mut self, own_window: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // The old window won't tell when a key or the mouse is let go.
+        self.release_all(cx);
+        self.end_drag(cx);
+        self.focus = cx.focus_handle();
+        self._blur = release_on_blur(&self.focus, window, cx);
+        self.has_own_window = own_window;
+        cx.notify();
     }
 
     pub fn is_on(&self) -> bool {
@@ -864,6 +882,15 @@ impl SimulatorPanel {
 }
 
 /// The radio's controls, with the sticks and knobs in the middle.
+/// The release of a key goes elsewhere once the focus has moved.
+fn release_on_blur(
+    focus: &FocusHandle,
+    window: &mut Window,
+    cx: &mut Context<SimulatorPanel>,
+) -> Subscription {
+    cx.on_blur(focus, window, |this, _, cx| this.release_all(cx))
+}
+
 fn middle(hardware: &Hardware) -> Controls {
     Controls::new(hardware.radio.knobs.len(), hardware.radio.switch_count())
 }
@@ -967,6 +994,7 @@ mod tests {
             modules: folder.join("modules"),
             cache: folder.join("cache"),
             recent: folder.join("recent.txt"),
+            windows: folder.join("windows.txt"),
         };
         if has_module {
             fs::create_dir_all(&places.modules).unwrap();

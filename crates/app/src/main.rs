@@ -30,18 +30,23 @@ mod session;
 mod settings_view;
 mod simulator_panel;
 mod simulator_view;
+mod simulator_window;
 mod simulators;
 mod special_functions;
 #[cfg(test)]
 mod test_card;
 mod times;
+mod window_place;
 mod workspace;
 
 use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
 
-gpui_kit_assets::icon_assets!(MoreIcons, [Lock, LockOpen]);
+gpui_kit_assets::icon_assets!(
+    MoreIcons,
+    [Lock, LockOpen, PictureInPicture2, SquareArrowOutUpRight]
+);
 
 /// The icons that the library's own controls use, and ours.
 struct Icons;
@@ -73,7 +78,13 @@ mod tests {
 
     #[test]
     fn the_app_has_the_icons_that_it_names() {
-        for icon in ["lock", "lock-open", "plus"] {
+        for icon in [
+            "lock",
+            "lock-open",
+            "picture-in-picture-2",
+            "square-arrow-out-up-right",
+            "plus",
+        ] {
             let icon = Icons.load(&format!("icons/{icon}.svg")).unwrap();
             assert!(icon.is_some());
         }

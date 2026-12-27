@@ -55,6 +55,8 @@ pub struct Places {
     pub cache: PathBuf,
     /// The list of cards that were opened last.
     pub recent: PathBuf,
+    /// The places of the app's windows.
+    pub windows: PathBuf,
 }
 
 impl gpui::Global for Places {}
@@ -68,6 +70,7 @@ impl Places {
             modules: data.join("simulator"),
             cache: folder(dirs::cache_dir()).join("simulator/compiled"),
             recent: data.join("recent-cards.txt"),
+            windows: data.join("windows.txt"),
         }
     }
 
@@ -585,6 +588,7 @@ pub mod tests {
             modules: folder.join("modules"),
             cache: folder.join("cache"),
             recent: folder.join("recent.txt"),
+            windows: folder.join("windows.txt"),
         };
         let chosen = folder.join("chosen.wasm");
         fs::write(&chosen, &*STAND_IN).unwrap();
@@ -608,6 +612,7 @@ pub mod tests {
             modules: folder.join("modules"),
             cache: folder.join("cache"),
             recent: folder.join("recent.txt"),
+            windows: folder.join("windows.txt"),
         };
         // Where the app kept the T15's before it knew other radios.
         fs::create_dir_all(&places.modules).unwrap();
