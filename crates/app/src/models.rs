@@ -13,7 +13,8 @@ use gpui_component::{
     checkbox::Checkbox,
     h_flex,
     input::{Input, InputState},
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::PopupMenuItem,
+    popover::Popover,
     tag::Tag,
     v_flex,
 };
@@ -151,35 +152,39 @@ pub fn screen(
     let new = button("new-model".into(), "New model…", Action::New, cx)
         .icon(IconName::Plus)
         .disabled(!can_change);
-    let line = |entry: &ModelEntry| {
+    // The buttons stay in reach in a small window, so the name gives way.
+    let line = |entry: &ModelEntry, tags: Vec<Tag>| {
+        let mut more = vec![entry.file.clone()];
+        if card.has_labels && !entry.labels.is_empty() {
+            more.push(entry.labels.join(", "));
+        }
         h_flex()
-            .min_h(px(40.))
+            .flex_none()
+            .min_h(px(44.))
             .px_3()
-            .gap_3()
+            .py_1()
+            .gap_1()
             .border_b_1()
             .border_color(border)
             .child(
                 v_flex()
-                    .w(px(200.))
-                    .flex_none()
+                    .flex_1()
+                    .min_w_0()
+                    .pr_2()
                     .child(
-                        div()
-                            .truncate()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(shown_name(entry).to_owned()),
+                        h_flex()
+                            .flex_wrap()
+                            .gap_x_2()
+                            .child(
+                                div()
+                                    .max_w_full()
+                                    .truncate()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(shown_name(entry).to_owned()),
+                            )
+                            .children(tags),
                     )
-                    .when(card.has_labels && !entry.labels.is_empty(), |name| {
-                        let labels = entry.labels.join(", ");
-                        name.child(div().text_xs().truncate().text_color(muted).child(labels))
-                    }),
-            )
-            .child(
-                div()
-                    .w(px(120.))
-                    .flex_none()
-                    .truncate()
-                    .text_color(muted)
-                    .child(entry.file.clone()),
+                    .child(div().text_xs().text_color(muted).child(more.join(" · "))),
             )
     };
     let mut models = Vec::new();
@@ -192,7 +197,9 @@ pub fn screen(
             (is_selected, "Selected on the radio"),
         ];
         let tags = tags.into_iter().filter(|(shown, _)| *shown);
-        let tags = tags.map(|(_, text)| Tag::secondary().small().child(text));
+        let tags = tags
+            .map(|(_, text)| Tag::secondary().small().child(text))
+            .collect();
         // Every row has these buttons, so they say which model they are for.
         let about = |action: &str| format!("{action} {}", shown_name(entry));
         let id = |action: &str| format!("{action}-{file}");
@@ -203,8 +210,7 @@ pub fn screen(
                 button.tooltip("Select another model on the radio first")
             });
         models.push(
-            line(entry)
-                .child(h_flex().flex_1().gap_1().children(tags))
+            line(entry, tags)
                 .child(
                     button(id("open"), "Open", Action::Open(file.clone()), cx)
                         .accessibility_label(about("Open"))
@@ -224,7 +230,7 @@ pub fn screen(
     let deleted = card.deleted.iter().map(|entry| {
         let file = &entry.file;
         let restore = Action::Restore(file.clone());
-        line(entry).child(div().flex_1()).child(
+        line(entry, Vec::new()).child(
             button(format!("restore-{file}"), "Bring back", restore, cx)
                 .accessibility_label(format!("Bring back {}", shown_name(entry)))
                 .disabled(!can_change),
@@ -291,7 +297,7 @@ pub fn screen(
         .child(list)
 }
 
-/// A menu to tick a model's labels.
+/// A list to tick a model's labels in, which stays open for more of them.
 fn labels_of(
     entry: &ModelEntry,
     labels: &[String],
@@ -299,23 +305,58 @@ fn labels_of(
 ) -> impl IntoElement + use<> {
     let (entry, labels) = (entry.clone(), labels.to_vec());
     let main = cx.entity().downgrade();
-    Button::new(SharedString::from(format!("labels-{}", entry.file)))
+    let button = Button::new(SharedString::from(format!("labels-{}", entry.file)))
         .small()
         .outline()
         .label("Labels")
         .accessibility_label(format!("Labels of {}", shown_name(&entry)))
-        .on_click(|_, _, _| {})
-        .dropdown_menu(move |menu, _, _| {
-            labels.iter().fold(menu, |menu, label| {
+        .on_click(|_, _, _| {});
+    let area = format!("labels-{}", entry.file);
+    let list = Popover::new(SharedString::from(format!("labels-of-{}", entry.file)))
+        .anchor(gpui::Anchor::TopRight)
+        .trigger(button)
+        .content(move |_, _, cx| {
+            let mut is_full = false;
+            let ticks = labels.iter().map(|label| {
                 let on = entry.labels.contains(label);
-                let change = CardChange::Label(entry.file.clone(), label.clone(), !on);
-                menu.item(
-                    menu_item(label.clone(), Action::Change(change), &main)
-                        .checked(on)
-                        .disabled(!on && !label_fits(&entry.labels, label)),
-                )
-            })
-        })
+                let fits = on || label_fits(&entry.labels, label);
+                is_full |= !fits;
+                let action =
+                    Action::Change(CardChange::Label(entry.file.clone(), label.clone(), !on));
+                let (main, id) = (main.clone(), label.clone());
+                div()
+                    .debug_selector(move || format!("label-of-{id}"))
+                    .child(
+                        Checkbox::new(SharedString::from(format!("label-of-{label}")))
+                            .small()
+                            .label(label.clone())
+                            .checked(on)
+                            .disabled(!fits)
+                            .on_click(move |_, window, cx| {
+                                let _ = main.update(cx, |main, cx| {
+                                    main.model_action(action.clone(), window, cx);
+                                });
+                            }),
+                    )
+            });
+            let ticks: Vec<_> = ticks.collect();
+            v_flex()
+                .id("labels-of")
+                .min_w(px(160.))
+                .max_w(px(260.))
+                .max_h(px(360.))
+                .overflow_y_scroll()
+                .gap_2()
+                .text_sm()
+                .children(ticks)
+                .when(is_full, |list| {
+                    list.child(hint(
+                        "The radio has no room for the grey ones in this model.",
+                        cx,
+                    ))
+                })
+        });
+    div().debug_selector(move || area).child(list)
 }
 
 pub fn menu_item(

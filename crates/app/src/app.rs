@@ -69,6 +69,10 @@ fn exit_without_window(reason: &str) -> ! {
 
 pub fn set_up(cx: &mut App) {
     gpui_component::init(cx);
+    // Linux has no questions of its own. Tests answer through the system.
+    if cfg!(all(target_os = "linux", not(test))) {
+        crate::question::use_own(cx);
+    }
     if !cx.has_global::<Places>() {
         cx.set_global(Places::of_this_computer());
     }

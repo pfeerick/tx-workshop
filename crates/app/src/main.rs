@@ -41,6 +41,7 @@ mod output_table;
 mod parts;
 mod percent;
 mod preferences;
+mod question;
 mod sections;
 mod session;
 mod simulator_panel;

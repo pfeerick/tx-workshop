@@ -509,7 +509,7 @@ impl SimulatorPanel {
         // Shown until the radio is back.
         self.picture = picture;
         self.run(
-            "Restarting the radio with your changes",
+            "Restarting the radio",
             move || {
                 let result = session.send(radio, &firmware, &table, approved.as_deref());
                 (session, result)
