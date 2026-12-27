@@ -20,6 +20,7 @@ use gpui_component::{
 use tx_workshop_model::{self as model, KnobType, RadioType, SwitchLetter};
 use tx_workshop_simulator::{Analog, Key, Position, fixed_position, position_of};
 
+use crate::buttons;
 use crate::simulator_panel::{Drag, PanelEvent, Press, SimulatorPanel, Sync};
 use crate::zoom::Zoom;
 
@@ -495,7 +496,10 @@ impl SimulatorPanel {
         };
         screen
             .child(img(picture).size_full())
-            .child(self.drag_area(Drag::Screen, cx))
+            // The others don't feel touches.
+            .children(
+                (self.hardware.radio.has_colour_screen).then(|| self.drag_area(Drag::Screen, cx)),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
@@ -543,7 +547,7 @@ impl SimulatorPanel {
             wheel("wheel-forward", "Wheel +", 1),
         );
         let keys: Vec<_> = (self.hardware.radio.keys.iter())
-            .map(|(label, key)| self.hold_button(label, Press::Key(Key(*key)), false, cx))
+            .map(|(label, key)| self.hold_button((*label).into(), Press::Key(Key(*key)), false, cx))
             .collect();
         Some(
             h_flex()
@@ -558,7 +562,7 @@ impl SimulatorPanel {
     /// A button that stays down for as long as the mouse does, for long presses.
     fn hold_button(
         &self,
-        label: &'static str,
+        label: SharedString,
         press: Press,
         lit: bool,
         cx: &mut Context<Self>,
@@ -566,10 +570,10 @@ impl SimulatorPanel {
         let theme = cx.theme();
         let down = self.is_pressed(press);
         div()
-            .id(label)
+            .id(label.clone())
             .debug_selector(|| format!("press-{label}"))
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(label.clone())
             .px_2()
             .py_1()
             .min_w(px(40.))
@@ -904,7 +908,12 @@ impl SimulatorPanel {
     }
 
     fn switches(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.hardware.switches().count();
+        let radio = self.hardware.radio;
+        let buttons = self.shown_buttons(cx).into_iter();
+        let buttons: Vec<_> = buttons.filter_map(|n| radio.button_switch(n)).collect();
+        let switches = self.hardware.switches();
+        let switches: Vec<_> = switches.filter(|each| !buttons.contains(each)).collect();
+        let count = switches.len();
         h_flex()
             .items_start()
             .flex_wrap()
@@ -913,7 +922,7 @@ impl SimulatorPanel {
             .when(count < 5, |row| row.gap_6())
             .when(count >= 5, |row| row.justify_between())
             .children(
-                (self.hardware.switches())
+                (switches.into_iter())
                     .map(|switch| self.switch(switch, cx))
                     .collect::<Vec<_>>(),
             )
@@ -984,11 +993,12 @@ impl SimulatorPanel {
     }
 
     fn custom_buttons(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        const NAMES: [&str; 6] = ["SW1", "SW2", "SW3", "SW4", "SW5", "SW6"];
-        let buttons = (0..self.hardware.radio.buttons).zip(NAMES);
-        let buttons = buttons.map(|(number, name)| {
-            let lit = self.buttons.get(usize::from(number)) == Some(&true);
-            self.hold_button(name, Press::Button(number), lit, cx)
+        let buttons = self.shown_buttons(cx).into_iter().map(|number| {
+            let name = buttons::label(number, self.hardware.radio);
+            // The simulator counts from 0.
+            let index = number - 1;
+            let lit = self.buttons.get(usize::from(index)) == Some(&true);
+            self.hold_button(name.into(), Press::Button(index), lit, cx)
         });
         let buttons: Vec<_> = buttons.collect();
         (!buttons.is_empty()).then(|| h_flex().gap_1().children(buttons))

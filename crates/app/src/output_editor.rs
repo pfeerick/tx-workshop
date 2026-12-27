@@ -7,7 +7,7 @@ use gpui::{
     Window, div, prelude::*,
 };
 use gpui_component::{Disableable, Sizable, button::Button, checkbox::Checkbox, h_flex};
-use tx_workshop_model::{Limit, MAX_LIMIT, Model, Output, OutputEdit, SourceKind};
+use tx_workshop_model::{Limit, MAX_LIMIT, Model, Output, OutputEdit, RadioType, SourceKind};
 
 use crate::document::{Document, Field, Typing};
 use crate::form::{
@@ -96,7 +96,8 @@ impl OutputEditor {
             (Field::Name, output.name.clone()),
             (Field::Center, output.center.to_string()),
         ];
-        let mut inputs = Inputs::default();
+        let radio = document.read(cx).hardware().radio;
+        let mut inputs = Inputs::new(radio.channel_name_bytes, radio);
         for (field, text) in texts {
             subscriptions.push(inputs.add(field, text, window, cx, Self::type_in));
         }
@@ -133,7 +134,8 @@ impl OutputEditor {
 
     fn type_in(&mut self, field: Field, text: &str, cx: &mut Context<Self>) {
         let channel = self.channel;
-        let change = typed_edit(field, text)
+        let radio = self.document.read(cx).hardware().radio;
+        let change = typed_edit(field, text, radio)
             .map(|edit| move |model: &mut Model| model.edit_output(channel, edit));
         let result = self.document.update(cx, |document, cx| {
             cx.notify();
@@ -258,9 +260,12 @@ fn limit_edit(field: Field, limit: Limit) -> Option<OutputEdit> {
 
 /// The change that typing `text` into a field asks for. The model checks how
 /// far a limit can go, since that depends on another setting.
-fn typed_edit(field: Field, text: &str) -> Result<OutputEdit, String> {
+fn typed_edit(field: Field, text: &str, radio: &RadioType) -> Result<OutputEdit, String> {
     match field {
-        Field::Name => Ok(OutputEdit::Name(form::line_name(text)?)),
+        Field::Name => Ok(OutputEdit::Name(form::name(
+            text,
+            radio.channel_name_bytes,
+        )?)),
         Field::Center => (text.trim().parse().ok())
             .filter(|center| (1000..=2000).contains(center))
             .map(OutputEdit::Center)

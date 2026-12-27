@@ -1985,8 +1985,12 @@ fn setup_page(
     cx: &mut Context<MainWindow>,
 ) -> Entity<SectionPage> {
     let radio = document.read(cx).hardware().radio;
+    let name = match radio.has_labels() {
+        true => "Name and labels",
+        false => "Name",
+    };
     let mut parts = vec![
-        ("Name and labels", &model_settings::NAME),
+        (name, &model_settings::NAME),
         ("RF modules", &modules::PAGE),
         ("Trainer", &modules::TRAINER_PAGE),
         ("Timers", &timers::PAGE),
