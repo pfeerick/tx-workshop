@@ -3,6 +3,8 @@
 //! The radios that the app knows. Everything that differs from one type of
 //! radio to another is described here, once.
 
+use std::sync::Arc;
+
 use crate::module_type::{Bluetooth, ModuleSupport, ModuleType};
 use crate::names::{
     KNOB_POSITIONS, Knob, Position, Stick, Switch, SwitchKind, SwitchLetter, TrimButton,
@@ -11,6 +13,7 @@ use crate::plain_radio_list;
 pub use crate::plain_radio_list::GX12;
 use crate::radio_list;
 pub use crate::radio_list::{T15, TX16S_MK3};
+use crate::script_file::ScriptFile;
 use crate::special_function::{Action, PlainAction};
 
 /// How a switch is built.
@@ -230,7 +233,7 @@ impl RadioType {
 }
 
 /// The controls of one radio: what its type has, as its settings say it is set
-/// up.
+/// up. It also knows the mixer scripts on the card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hardware {
     pub radio: &'static RadioType,
@@ -248,6 +251,8 @@ pub struct Hardware {
     pub(crate) has_antenna_per_model: bool,
     /// What they use Bluetooth for, as in the file.
     pub(crate) bluetooth_mode: Option<String>,
+    /// The mixer scripts on the card. `None` if they aren't known.
+    pub(crate) script_files: Option<Arc<[ScriptFile]>>,
     switches: Vec<SwitchType>,
     /// In the order of the radio's knobs.
     knobs: Vec<KnobType>,
@@ -317,10 +322,18 @@ impl Hardware {
                 None | Some("MODE_PER_MODEL")
             ),
             bluetooth_mode: others.bluetooth_mode,
+            script_files: None,
             switches,
             knobs,
             flex_switches,
         }
+    }
+
+    /// The mixer scripts on the card, by name. `None` if they aren't known,
+    /// because the settings didn't come from a [`Card`](crate::Card) or its
+    /// folder can't be read.
+    pub fn script_files(&self) -> Option<&[ScriptFile]> {
+        self.script_files.as_deref()
     }
 
     pub fn switch(&self, switch: SwitchLetter) -> SwitchType {
