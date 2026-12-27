@@ -819,7 +819,7 @@ mod tests {
 
     #[test]
     fn switch_names_survive_a_round_trip() {
-        for switch in Hardware::new(&T15, |_| None, |_| None).switch_choices() {
+        for switch in Hardware::new(&T15, |_| None, |_| None, false).switch_choices() {
             assert_eq!(Switch::parse(&switch.to_string()), switch);
             assert!(switch.is_writable());
         }
