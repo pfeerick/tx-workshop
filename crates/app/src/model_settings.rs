@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Model settings screen: the model's name, and what applies to all of it.
-//! The groups are pages on the radio, with these names.
+//! The parts of Model setup that are a single group of settings each: the name,
+//! the trims, the throttle and the others.
 
 use std::rc::Rc;
 
@@ -16,22 +16,54 @@ use crate::entry_form::{Control, Layout};
 use crate::entry_table::{Page, Row};
 use crate::form::{self, Choice};
 
-pub static PAGE: Page = Page {
-    part: Part::Setup,
-    id: "model-setting",
-    columns: &[("Settings", 120.), ("Now", 0.)],
-    heading: |_| "What applies to the whole model.".into(),
-    rows,
-    form,
-    add: None,
-};
+const fn page(
+    id: &'static str,
+    heading: fn(&Document) -> String,
+    rows: fn(&Document) -> Vec<Row>,
+) -> Page {
+    Page {
+        part: Part::Setup,
+        id,
+        columns: &[("Settings", 120.), ("Now", 0.)],
+        heading,
+        rows,
+        form,
+        add: None,
+    }
+}
+
+pub static NAME: Page = page(
+    "name",
+    |_| "How the radio lists the model.".into(),
+    |document| rows(document, GENERAL),
+);
+pub static TRIM: Page = page(
+    "trim",
+    |_| "How the trim buttons work.".into(),
+    |document| rows(document, TRIMS),
+);
+pub static THROTTLES: Page = page(
+    "throttle",
+    |_| "What the throttle is, and how its trim works.".into(),
+    |document| rows(document, THROTTLE),
+);
+pub static OTHERS: Page = page(
+    "other",
+    |_| "The sticks' filter and beeps.".into(),
+    |document| rows(document, OTHER),
+);
 
 const GENERAL: u8 = 1;
 const TRIMS: u8 = 2;
 const THROTTLE: u8 = 3;
 const OTHER: u8 = 4;
 #[cfg(test)]
-pub const NUMBERS: [u8; 4] = [GENERAL, TRIMS, THROTTLE, OTHER];
+pub const PAGES: [(&Page, u8); 4] = [
+    (&NAME, GENERAL),
+    (&TRIM, TRIMS),
+    (&THROTTLES, THROTTLE),
+    (&OTHERS, OTHER),
+];
 
 fn trim_step(step: TrimStep) -> &'static str {
     match step {
@@ -124,9 +156,10 @@ pub fn summaries(model: &Described) -> Vec<(u8, &'static str, String)> {
     ]
 }
 
-fn rows(document: &Document) -> Vec<Row> {
+fn rows(document: &Document, group: u8) -> Vec<Row> {
     let rows = summaries(document.described()).into_iter();
-    rows.map(|(number, label, text)| Row::setting(number, label.into(), text))
+    rows.filter(|(number, ..)| *number == group)
+        .map(|(number, label, text)| Row::setting(number, label.into(), text))
         .collect()
 }
 

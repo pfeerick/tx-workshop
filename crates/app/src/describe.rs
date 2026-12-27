@@ -3,16 +3,17 @@
 //! The parts of a model in words.
 
 use tx_workshop_model::{
-    Amount, BUTTON_GROUPS, Button, Curve, CurveFunction, CustomCurve, DEFAULT_CENTER, FlightMode,
-    GlobalVariable, Hardware, InputLine, InputTrim, Limit, LogicalSwitch, Mix, Model, ModelSetup,
-    Multiplex, Output, Part, PreflightChecks, RadioType, Sensor, Side, Source, SourceKind,
-    SourceNames, SpecialFunction, Support, Switch, TelemetrySetup, TimeUnit, Timer,
+    Amount, BUTTON_GROUPS, Button, Curve, CurveFunction, CustomCurve, DEFAULT_CENTER,
+    FailsafePosition, FlightMode, GlobalVariable, Hardware, InputLine, InputTrim, Limit,
+    LogicalSwitch, Mix, Model, ModelSetup, Module, ModuleSetup, Multiplex, Output, Part,
+    PreflightChecks, RadioType, Sensor, Side, Source, SourceKind, SourceNames, SpecialFunction,
+    Support, Switch, TelemetrySetup, TimeUnit, Timer, Trainer,
 };
 
 use crate::parts;
 use crate::percent;
 use crate::times::seconds;
-use crate::{buttons, checks, model_settings, telemetry, timers};
+use crate::{buttons, checks, model_settings, modules, telemetry, timers};
 use crate::{curves, flight_modes, global_variables, logical_switches, special_functions};
 
 /// Everything that the app shows of a model.
@@ -34,6 +35,11 @@ pub struct Described {
     pub setup: ModelSetup,
     pub checks: PreflightChecks,
     pub buttons: Vec<Button>,
+    /// The internal one and the external one.
+    pub modules: [ModuleSetup; 2],
+    /// Where each channel goes when the signal is lost.
+    pub failsafe_positions: Vec<FailsafePosition>,
+    pub trainer: Trainer,
     pub sensors: Vec<Sensor>,
     pub telemetry: TelemetrySetup,
     /// For each group of buttons, whether one of them always stays on.
@@ -67,6 +73,9 @@ impl Described {
             setup: model.setup(radio),
             checks: model.checks(hardware),
             buttons: model.buttons(radio),
+            modules: [Module::Internal, Module::External].map(|place| model.module(place)),
+            failsafe_positions: model.failsafe_positions(),
+            trainer: model.trainer(),
             sensors: model.sensors(),
             telemetry: model.telemetry(),
             always_on: model.always_on_groups(),
@@ -574,6 +583,7 @@ fn texts(model: &Described, part: Part) -> Vec<Text> {
         Part::Setup => settings(model_settings::summaries(model)),
         Part::Checks => settings(checks::summaries(model)),
         Part::Buttons => settings(buttons::summaries(model)),
+        Part::Transmitter => settings(modules::summaries(model)),
         Part::Telemetry => settings(telemetry::summaries(model)),
         _ => Vec::new(),
     }

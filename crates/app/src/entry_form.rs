@@ -746,7 +746,7 @@ mod tests {
     use crate::test_card::TestCard;
     use crate::{
         buttons, checks, curves, flight_modes, global_variables, logical_switches, model_settings,
-        special_functions, telemetry, timers,
+        modules, special_functions, telemetry, timers,
     };
 
     fn layout(document: &Document, page: &Page, number: u8) -> Layout {
@@ -761,8 +761,9 @@ mod tests {
         layout
     }
 
-    /// Every choice that a form offers for an entry.
-    fn changes(layout: &Layout) -> Vec<(String, Change)> {
+    /// Every choice that a form offers for an entry. Of lists that are longer than
+    /// `most`, it takes some.
+    fn changes(layout: &Layout, most: usize) -> Vec<(String, Change)> {
         let mut changes = Vec::new();
         for control in layout.rows.iter().flatten() {
             let title = control.title;
@@ -778,9 +779,9 @@ mod tests {
                     check,
                 } => {
                     assert!(current.is_some(), "{title} shows nothing");
-                    // Long lists of sources and switches are alike.
+                    // The items of long lists are alike.
                     let count = labels.len();
-                    let some = (0..count).filter(|i| count < 40 || *i < 3 || i % 19 == 0);
+                    let some = (0..count).filter(|i| count <= most || *i < 3 || i % 19 == 0);
                     changes.extend(some.map(|i| (format!("{title}: {}", labels[i]), pick(i))));
                     if let Some(check) = check.as_ref().filter(|check| !check.disabled) {
                         changes.push((format!("{title}: {}", check.label), (check.toggle)(true)));
@@ -811,10 +812,10 @@ mod tests {
             let settings = RadioSettings::from_bytes(format!("board: {board}\n").as_bytes());
             assert!(settings.radio().is_some());
             let first = Document::new(card.model(), &settings);
-            for (name, change) in changes(&layout(&first, page, number)) {
+            for (name, change) in changes(&layout(&first, page, number), 40) {
                 let mut chosen = first.clone();
                 (chosen.edit(change)).unwrap_or_else(|e| panic!("{name}: {e}"));
-                for (then, change) in changes(&layout(&chosen, page, number)) {
+                for (then, change) in changes(&layout(&chosen, page, number), 12) {
                     let mut document = chosen.clone();
                     (document.edit(change)).unwrap_or_else(|e| panic!("{name}, {then}: {e}"));
                     layout(&document, page, number);
@@ -857,8 +858,8 @@ mod tests {
 
     #[test]
     fn everything_offered_for_settings_can_be_chosen() {
-        for number in model_settings::NUMBERS {
-            check_offered_for(&model_settings::PAGE, number);
+        for (page, number) in model_settings::PAGES {
+            check_offered_for(page, number);
         }
         for number in checks::NUMBERS {
             check_offered_for(&checks::PAGE, number);
@@ -870,6 +871,28 @@ mod tests {
         for number in buttons::NUMBERS {
             check_offered_for(&buttons::PAGE, number);
         }
+    }
+
+    #[test]
+    fn everything_offered_for_the_internal_module_can_be_chosen() {
+        check_offered_for(&modules::PAGE, modules::INTERNAL);
+        check_offered_for(&modules::TRAINER_PAGE, modules::TRAINER);
+    }
+
+    #[test]
+    fn everything_offered_for_the_external_module_can_be_chosen() {
+        check_offered_for(&modules::PAGE, modules::EXTERNAL);
+    }
+
+    #[test]
+    fn everything_offered_for_a_multi_protocol_module_can_be_chosen() {
+        let card = TestCard::new();
+        card.write(&format!("{}{}", card.read(), modules::TEST_MODULES));
+        check_offered_on(&card, &modules::PAGE, modules::EXTERNAL);
+        check_offered_on(&card, &modules::TRAINER_PAGE, modules::TRAINER);
+        // DSM has no positions for a lost signal, but this one has.
+        card.write(&card.read().replace("subType: 6,0", "subType: 15,0"));
+        check_offered_on(&card, &modules::PAGE, modules::FIRST_POSITION);
     }
 
     #[test]

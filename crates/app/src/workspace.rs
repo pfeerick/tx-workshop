@@ -45,7 +45,7 @@ use crate::simulators::{Simulators, SimulatorsView};
 use crate::transmitter_form::{FormEvent, TransmitterForm};
 use crate::transmitters::{self, Found, Transmitter};
 use crate::window_place::{Keeper, Which};
-use crate::{buttons, checks, model_settings, telemetry, timers};
+use crate::{buttons, checks, model_settings, modules, telemetry, timers};
 use crate::{curves, flight_modes, global_variables, logical_switches, special_functions};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,10 +73,15 @@ enum Next {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
-    ModelSettings,
+    Name,
+    Modules,
+    Trainer,
     Timers,
     Checks,
+    Trims,
     Buttons,
+    Throttle,
+    Other,
     FlightModes,
     Inputs,
     Mixes,
@@ -89,15 +94,22 @@ enum Screen {
     Settings,
 }
 
-/// The screens in the order of the list at the side.
-const SCREENS: [(&str, &[(&str, Screen)]); 5] = [
+/// The screens in the order of the list at the side, which is the radio's. Its
+/// Model setup also has Enabled features and USB joystick, before Other, and
+/// Heli, after it.
+const SCREENS: [(&str, &[(&str, Screen)]); 4] = [
     (
-        "Model",
+        "Model setup",
         &[
-            ("Model settings", Screen::ModelSettings),
+            ("Name and labels", Screen::Name),
+            ("RF modules", Screen::Modules),
+            ("Trainer", Screen::Trainer),
             ("Timers", Screen::Timers),
             ("Pre-start checks", Screen::Checks),
+            ("Trims", Screen::Trims),
             ("Customizable switches", Screen::Buttons),
+            ("Throttle", Screen::Throttle),
+            ("Other", Screen::Other),
         ],
     ),
     (
@@ -111,14 +123,14 @@ const SCREENS: [(&str, &[(&str, Screen)]); 5] = [
         ],
     ),
     (
-        "Logic",
+        "Logic and telemetry",
         &[
             ("Global variables", Screen::GlobalVariables),
             ("Logical switches", Screen::LogicalSwitches),
             ("Special functions", Screen::SpecialFunctions),
+            ("Telemetry", Screen::Telemetry),
         ],
     ),
-    ("Link", &[("Telemetry", Screen::Telemetry)]),
     ("Radio", &[("Radio settings", Screen::Settings)]),
 ];
 
@@ -132,11 +144,13 @@ trait ModelScreen {
     fn has_errors(&self, cx: &App) -> bool;
     /// Fills the open form again after the model changed outside it.
     fn refresh(&self, window: &mut Window, cx: &mut App);
+    /// Gets ready to come into view.
+    fn show(&self, window: &mut Window, cx: &mut App);
     fn view(&self) -> AnyElement;
 }
 
 macro_rules! model_screen {
-    ($($table:ty),*) => {$(
+    ($($table:ty => $show:ident),*) => {$(
         impl ModelScreen for Entity<$table> {
             fn has_errors(&self, cx: &App) -> bool {
                 self.read(cx).has_errors(cx)
@@ -146,6 +160,10 @@ macro_rules! model_screen {
                 self.update(cx, |table, cx| table.refresh_editor(window, cx));
             }
 
+            fn show(&self, window: &mut Window, cx: &mut App) {
+                self.update(cx, |table, cx| table.$show(window, cx));
+            }
+
             fn view(&self) -> AnyElement {
                 self.clone().into_any_element()
             }
@@ -153,7 +171,12 @@ macro_rules! model_screen {
     )*};
 }
 
-model_screen!(InputTable, MixTable, OutputTable, EntryTable);
+model_screen!(
+    InputTable => refresh_editor,
+    MixTable => refresh_editor,
+    OutputTable => refresh_editor,
+    EntryTable => show
+);
 
 struct OpenModel {
     document: Entity<Document>,
@@ -681,7 +704,7 @@ impl MainWindow {
             }),
         });
         if self.screen == Screen::Buttons && !self.has_buttons(cx) {
-            self.screen = Screen::ModelSettings;
+            self.screen = Screen::Name;
         }
         let opened = self.open.as_ref().and_then(|open| {
             let model = open.model.as_ref().ok()?;
@@ -1226,7 +1249,7 @@ impl MainWindow {
         let screens = self.model().map(|open| open.screens.clone());
         for (other, table) in screens.iter().flat_map(|screens| screens.iter()) {
             if *other == screen && !table.has_errors(cx) {
-                table.refresh(window, cx);
+                table.show(window, cx);
             }
         }
         cx.notify();
@@ -1783,7 +1806,12 @@ fn screens(
     cx: &mut Context<MainWindow>,
 ) -> Rc<[(Screen, Box<dyn ModelScreen>)]> {
     let entries = [
-        (Screen::ModelSettings, &model_settings::PAGE),
+        (Screen::Name, &model_settings::NAME),
+        (Screen::Modules, &modules::PAGE),
+        (Screen::Trainer, &modules::TRAINER_PAGE),
+        (Screen::Trims, &model_settings::TRIM),
+        (Screen::Throttle, &model_settings::THROTTLES),
+        (Screen::Other, &model_settings::OTHERS),
         (Screen::Timers, &timers::PAGE),
         (Screen::Checks, &checks::PAGE),
         (Screen::Buttons, &buttons::PAGE),
