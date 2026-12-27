@@ -1,10 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Mixes in words.
+//! The parts of a model in words.
 
-use tx_workshop_model::{Amount, Mix, Model, Multiplex, SourceNames, TimeUnit};
+use tx_workshop_model::{
+    Amount, Curve, CurveFunction, DEFAULT_CENTER, InputLine, InputTrim, Limit, Mix, Model,
+    Multiplex, Output, Part, Side, SourceKind, SourceNames, TimeUnit,
+};
 
+use crate::parts;
+use crate::percent;
 use crate::times::seconds;
+
+/// Everything that the app shows of a model.
+pub struct Described {
+    pub names: SourceNames,
+    pub mixes: Vec<Line>,
+    pub inputs: Vec<InputRow>,
+    pub outputs: Vec<OutputRow>,
+    pub extended_limits: bool,
+}
+
+impl Described {
+    /// `radio_names` are the ones in the radio's settings.
+    pub fn new(model: &Model, radio_names: &SourceNames) -> Described {
+        let names = model.source_names(radio_names);
+        let mixes = lines(model, &names);
+        Described {
+            inputs: input_rows(model, &names),
+            outputs: output_rows(model, &names, &mixes),
+            mixes,
+            names,
+            extended_limits: model.extended_limits(),
+        }
+    }
+}
 
 /// A mix with the texts that need the names that the person gave to sources.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,13 +51,15 @@ pub struct Line {
     pub switch: Option<String>,
 }
 
-/// `radio_names` are the ones in the radio's settings.
-pub fn lines(model: &Model, radio_names: &SourceNames) -> Vec<Line> {
-    let names = model.source_names(radio_names);
-    let amount = |amount: &Amount| match amount {
+fn amount_text(amount: &Amount, names: &SourceNames) -> String {
+    match amount {
         Amount::Percent(percent) => format!("{percent}%"),
         Amount::Source(source) => names.label(source),
-    };
+    }
+}
+
+fn lines(model: &Model, names: &SourceNames) -> Vec<Line> {
+    let amount = |amount: &Amount| amount_text(amount, names);
     let mut previous = None;
     model
         .mixes()
@@ -45,6 +76,210 @@ pub fn lines(model: &Model, radio_names: &SourceNames) -> Vec<Line> {
         .collect()
 }
 
+/// An input line with the texts that need names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputRow {
+    pub line: InputLine,
+    pub source: String,
+    pub source_name: Option<String>,
+    pub weight: String,
+    pub offset: String,
+    /// `None` if the line is straight.
+    pub curve: Option<String>,
+    /// The condition. `None` if the line is always on.
+    pub switch: Option<String>,
+    /// The trim it uses, if that isn't the stick's own.
+    pub trim: Option<String>,
+    /// An earlier line of the input always applies when this one would.
+    pub never_reached: bool,
+}
+
+fn input_rows(model: &Model, names: &SourceNames) -> Vec<InputRow> {
+    let mut rows: Vec<InputRow> = Vec::new();
+    for line in model.input_lines() {
+        let never_reached =
+            (rows.iter()).any(|row| row.line.input == line.input && always_first(&row.line, &line));
+        rows.push(InputRow {
+            source: names.own_label(&line.source),
+            source_name: names.get(&line.source.kind).map(str::to_owned),
+            weight: amount_text(&line.weight, names),
+            offset: amount_text(&line.offset, names),
+            curve: (!line.curve.is_none()).then(|| curve(&line.curve, names)),
+            switch: (!line.switch.is_none()).then(|| names.switch_label(&line.switch)),
+            trim: match line.trim {
+                InputTrim::OwnStick => None,
+                InputTrim::None => Some("No trim".into()),
+                InputTrim::Trim(number) => Some(trim(number, names)),
+                InputTrim::Unknown(number) => Some(format!("Trim {number}")),
+            },
+            never_reached,
+            line,
+        });
+    }
+    rows
+}
+
+/// Whether `line` can't be the first that matches, because `earlier` matches
+/// whenever it does.
+fn always_first(earlier: &InputLine, line: &InputLine) -> bool {
+    (earlier.switch.is_none() || earlier.switch == line.switch)
+        && matches!(earlier.side, Side::Both | Side::Positive | Side::Negative)
+        && (earlier.side == Side::Both || earlier.side == line.side)
+        && (earlier.flight_modes.iter().zip(&line.flight_modes))
+            .all(|(earlier, on)| *earlier || !on)
+}
+
+pub fn trim(number: u8, names: &SourceNames) -> String {
+    names.own_label(&SourceKind::Trim(number).into())
+}
+
+/// The name that the radio shows for one of the model's own curves.
+pub fn custom_curve(number: i32) -> String {
+    match number {
+        0 => "None".into(),
+        1.. => format!("CV{number}"),
+        _ => format!("CV{} from right to left", number.unsigned_abs()),
+    }
+}
+
+pub fn function(function: CurveFunction) -> &'static str {
+    match function {
+        CurveFunction::PositiveOnly => "x above 0, otherwise 0",
+        CurveFunction::NegativeOnly => "x below 0, otherwise 0",
+        CurveFunction::Absolute => "x without its sign",
+        CurveFunction::FullAbove => "100% above 0, otherwise 0",
+        CurveFunction::FullBelow => "-100% below 0, otherwise 0",
+        CurveFunction::FullEitherSide => "100% above 0, otherwise -100%",
+    }
+}
+
+fn curve(curve: &Curve, names: &SourceNames) -> String {
+    match curve {
+        Curve::Differential(amount) => format!("Differential {}", amount_text(amount, names)),
+        Curve::Expo(amount) => format!("Expo {}", amount_text(amount, names)),
+        Curve::Function(which) => function(*which).into(),
+        Curve::Custom(number) => format!("Curve {}", custom_curve(*number)),
+        Curve::Unknown { kind, value } => format!("Curve {kind} {value}"),
+    }
+}
+
+pub fn side(side: Side) -> String {
+    match side {
+        Side::Both => "Both sides".into(),
+        Side::Positive => "Zero and above".into(),
+        Side::Negative => "Below zero".into(),
+        Side::Never => "Never".into(),
+        Side::Unknown(number) => number.to_string(),
+    }
+}
+
+/// The settings that most input lines leave alone.
+pub fn input_extras(row: &InputRow) -> Vec<String> {
+    let line = &row.line;
+    let mut extras = Vec::new();
+    extras.extend(row.curve.clone());
+    extras.extend(flight_modes(&line.flight_modes));
+    extras.extend(row.trim.clone());
+    if line.scale != 0 {
+        extras.push(format!("Scale {}", line.scale));
+    }
+    extras
+}
+
+pub fn input_summary(row: &InputRow) -> String {
+    let line = &row.line;
+    let source = with_name(&row.source, row.source_name.as_deref());
+    let mut parts = vec![format!("{source} × {}", row.weight)];
+    if line.offset != Amount::Percent(0) {
+        parts.push(format!("offset {}", row.offset));
+    }
+    if line.side != Side::Both {
+        parts.push(side(line.side));
+    }
+    if let Some(switch) = &row.switch {
+        parts.push(format!("when {switch}"));
+    }
+    parts.extend(input_extras(row));
+    if !line.name.is_empty() {
+        parts.push(format!("“{}”", line.name));
+    }
+    parts.join(", ")
+}
+
+fn with_name(own: &str, given: Option<&str>) -> String {
+    match given {
+        Some(name) => format!("{own} {name}"),
+        None => own.to_owned(),
+    }
+}
+
+/// The name that the radio shows for an input, such as `I01`.
+pub fn input(input: Option<u32>, names: &SourceNames) -> String {
+    match input.map(u8::try_from) {
+        Some(Ok(input)) => names.own_label(&SourceKind::Input(input).into()),
+        _ => "No input".into(),
+    }
+}
+
+/// An output channel with the texts that need names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputRow {
+    pub output: Output,
+    pub min: String,
+    pub max: String,
+    pub subtrim: String,
+    /// Whether a mix sets the channel.
+    pub used: bool,
+}
+
+fn output_rows(model: &Model, names: &SourceNames, mixes: &[Line]) -> Vec<OutputRow> {
+    let limit = |limit: &Limit| match limit {
+        Limit::Tenths(tenths) => format!("{}%", percent::from_tenths(*tenths)),
+        Limit::Source(source) => names.label(source),
+    };
+    (model.outputs().into_iter())
+        .map(|output| OutputRow {
+            min: limit(&output.min),
+            max: limit(&output.max),
+            subtrim: limit(&output.subtrim),
+            used: (mixes.iter()).any(|line| line.mix.channel == Some(output.channel)),
+            output,
+        })
+        .collect()
+}
+
+/// The settings that most outputs leave alone, except for the reverse.
+pub fn output_extras(output: &Output) -> Vec<String> {
+    let mut extras = Vec::new();
+    if output.symmetrical {
+        extras.push("Subtrim keeps the slope".into());
+    }
+    if output.curve != 0 {
+        extras.push(format!("Curve {}", custom_curve(output.curve)));
+    }
+    if output.center != DEFAULT_CENTER {
+        extras.push(format!("Centre {} µs", output.center));
+    }
+    extras
+}
+
+pub fn output_summary(row: &OutputRow) -> String {
+    let output = &row.output;
+    let mut parts = vec![format!("{} to {}", row.min, row.max)];
+    if output.subtrim != Limit::Tenths(0) {
+        parts.push(format!("subtrim {}", row.subtrim));
+    }
+    if output.reversed {
+        parts.push("reversed".into());
+    }
+    parts.extend(output_extras(output));
+    if !output.name.is_empty() {
+        parts.push(format!("“{}”", output.name));
+    }
+    parts.join(", ")
+}
+
+/// The name of a channel without its given one.
 pub fn channel(channel: Option<u32>) -> String {
     channel.map_or("No channel".into(), |channel| format!("CH{}", channel + 1))
 }
@@ -112,10 +347,7 @@ fn flight_modes(modes: &[bool]) -> Option<String> {
 /// The whole mix on one line.
 pub fn summary(line: &Line) -> String {
     let mix = &line.mix;
-    let source = match &line.source_name {
-        Some(name) => format!("{} {name}", line.source),
-        None => line.source.clone(),
-    };
+    let source = with_name(&line.source, line.source_name.as_deref());
     let mut parts = vec![format!("{} {source} × {}", combine(line), line.weight)];
     if mix.offset != Amount::Percent(0) {
         parts.push(format!("offset {}", line.offset));
@@ -130,36 +362,104 @@ pub fn summary(line: &Line) -> String {
     parts.join(", ")
 }
 
-/// A channel whose mixes differ between two copies of a model.
+/// A channel or input that differs between two copies of a model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Difference {
-    pub channel: String,
+    pub part: Part,
+    /// Such as `CH1`.
+    pub label: String,
     pub mine: Vec<String>,
     pub theirs: Vec<String>,
 }
 
-/// The channels that differ. Empty if the only difference is in something the
-/// app doesn't show, such as the settings of a curve.
-pub fn differences(mine: &[Line], theirs: &[Line]) -> Vec<Difference> {
-    let summaries = |lines: &[Line], channel| -> Vec<String> {
-        lines
-            .iter()
-            .filter(|line| line.mix.channel == channel)
-            .map(summary)
-            .collect()
-    };
-    let mut channels: Vec<_> = mine.iter().chain(theirs).map(|l| l.mix.channel).collect();
-    channels.sort_by_key(|channel| channel.unwrap_or(u32::MAX));
-    channels.dedup();
-    channels
-        .into_iter()
-        .map(|number| Difference {
-            channel: channel(number),
-            mine: summaries(mine, number),
-            theirs: summaries(theirs, number),
+/// What differs in these parts. A part has none if the only difference is in
+/// something the app doesn't show, such as the curve of a mix.
+pub fn differences(mine: &Described, theirs: &Described, parts: &[Part]) -> Vec<Difference> {
+    let mut differences = Vec::new();
+    for part in parts {
+        let (mine, theirs) = (texts(mine, *part), texts(theirs, *part));
+        let mut places: Vec<_> = mine.iter().chain(&theirs).map(|t| (t.0, &t.1)).collect();
+        places.sort_unstable();
+        places.dedup();
+        for (place, label) in places {
+            let of = |texts: &[Text]| -> Vec<String> {
+                let own = texts
+                    .iter()
+                    .filter(|text| (text.0, &text.1) == (place, label));
+                own.map(|text| text.2.clone()).collect()
+            };
+            let (mine, theirs) = (of(&mine), of(&theirs));
+            if mine != theirs {
+                differences.push(Difference {
+                    part: *part,
+                    label: label.clone(),
+                    mine,
+                    theirs,
+                });
+            }
+        }
+    }
+    differences
+}
+
+/// The place in the list, the name of that place, and one of its lines.
+type Text = (u32, String, String);
+
+/// A part of the model as lines of text.
+fn texts(model: &Described, part: Part) -> Vec<Text> {
+    match part {
+        Part::Mixes => (model.mixes.iter())
+            .map(|line| {
+                let number = line.mix.channel;
+                (number.unwrap_or(u32::MAX), channel(number), summary(line))
+            })
+            .collect(),
+        Part::Inputs => {
+            let names = (0..tx_workshop_model::INPUTS).filter_map(|number| {
+                let kind = SourceKind::Input(u8::try_from(number).ok()?);
+                let name = model.names.get(&kind)?;
+                Some((
+                    number,
+                    input(Some(number), &model.names),
+                    format!("Named “{name}”"),
+                ))
+            });
+            let lines = model.inputs.iter().map(|row| {
+                let number = row.line.input;
+                let label = input(number, &model.names);
+                (number.unwrap_or(u32::MAX), label, input_summary(row))
+            });
+            names.chain(lines).collect()
+        }
+        Part::Outputs => {
+            let furthest = if model.extended_limits { 150 } else { 100 };
+            let limits = (0, "Limits".into(), format!("Up to {furthest}%"));
+            let outputs = model.outputs.iter().map(|row| {
+                let number = row.output.channel;
+                (number + 1, channel(Some(number)), output_summary(row))
+            });
+            std::iter::once(limits).chain(outputs).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Names what was changed, such as `mixes for CH1 and outputs CH2, CH3`.
+pub fn changed(parts: &[Part], differences: &[Difference]) -> String {
+    let texts: Vec<_> = (parts.iter())
+        .map(|part| {
+            let places: Vec<_> = (differences.iter())
+                .filter(|difference| difference.part == *part)
+                .map(|difference| difference.label.as_str())
+                .collect();
+            match (part, places.is_empty()) {
+                (_, true) => part.to_string(),
+                (Part::Mixes, false) => format!("mixes for {}", places.join(", ")),
+                (_, false) => format!("{part} ({})", places.join(", ")),
+            }
         })
-        .filter(|difference| difference.mine != difference.theirs)
-        .collect()
+        .collect();
+    parts::joined(&texts)
 }
 
 #[cfg(test)]
@@ -198,15 +498,15 @@ mixData:
     name: Extra
 ";
 
-    fn model(text: &str) -> Vec<Line> {
+    fn model(text: &str) -> Described {
         let radio = "switchConfig:\n  SA:\n    name: Flaps\n  SB:\n    name: \"\"\n";
         let radio = RadioSettings::from_bytes(radio.as_bytes());
-        lines(&Model::from_bytes("model1.yml", text.into()), radio.names())
+        Described::new(&Model::from_bytes("model1.yml", text.into()), radio.names())
     }
 
     #[test]
     fn describes_every_setting() {
-        let lines = model(MODEL);
+        let lines = model(MODEL).mixes;
         assert_eq!(summary(&lines[0]), "Sets I01 Roll × 100%");
         assert_eq!(
             summary(&lines[1]),
@@ -218,11 +518,97 @@ mixData:
     #[test]
     fn lists_only_channels_that_differ() {
         let mine = model(MODEL);
-        let theirs = model(&MODEL.replace("weight: 100", "weight: 80"));
-        assert_eq!(differences(&mine, &mine), []);
-        let differences = differences(&mine, &theirs);
-        assert_eq!(differences.len(), 1);
-        assert_eq!(differences[0].channel, "CH1");
-        assert_eq!(differences[0].theirs[0], "Sets I01 Roll × 80%");
+        let theirs = model(&MODEL.replacen("weight: 100", "weight: 80", 1));
+        assert_eq!(differences(&mine, &mine, &Part::ALL), []);
+        let found = differences(&mine, &theirs, &Part::ALL);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].label, "CH1");
+        assert_eq!(found[0].theirs[0], "Sets I01 Roll × 80%");
+        assert_eq!(changed(&[Part::Mixes], &found), "mixes for CH1");
+        assert_eq!(changed(&[Part::Mixes], &[]), "mixes");
+    }
+
+    const INPUTS_AND_OUTPUTS: &str = "\
+extendedLimits: 1
+expoData:
+  - chn: 0
+    srcRaw: Ail
+    mode: 1
+    weight: 60
+    offset: 5
+    swtch: SB2
+    curve:
+      type: 1
+      value: 30
+    trimSource: -2
+    name: Low
+  - chn: 0
+    srcRaw: Ail
+    mode: 3
+    weight: 100
+  - chn: 0
+    srcRaw: Ele
+    mode: 2
+    weight: 100
+    swtch: SA0
+    trimSource: 1
+  - chn: 3
+    srcRaw: tele(0)
+    mode: 0
+    weight: gv(0)
+    scale: 200
+inputNames:
+  0:
+    val: Roll
+limitData:
+  1:
+    min: -300
+    max: gv(1)
+    offset: 125
+    symetrical: 1
+    revert: 1
+    curve: -3
+    ppmCenter: 20
+    name: Flap
+";
+
+    #[test]
+    fn describes_inputs_and_outputs() {
+        let model = model(INPUTS_AND_OUTPUTS);
+        let inputs: Vec<_> = model.inputs.iter().map(input_summary).collect();
+        assert_eq!(
+            inputs,
+            [
+                "Ail × 60%, offset 5%, Below zero, when SB↓, Expo 30%, Trim Ele, “Low”",
+                "Ail × 100%",
+                "Ele × 100%, Zero and above, when SA↑ Flaps, No trim",
+                "Sensor 1 × GV1, Never, Scale 200",
+            ]
+        );
+        let reached: Vec<_> = model.inputs.iter().map(|row| !row.never_reached).collect();
+        assert_eq!(reached, [true, true, false, true]);
+        assert_eq!(output_summary(&model.outputs[0]), "-100% to 100%");
+        assert_eq!(
+            output_summary(&model.outputs[1]),
+            "-130% to GV2, subtrim 12.5%, reversed, Subtrim keeps the slope, Curve CV3 from \
+             right to left, Centre 1520 µs, “Flap”"
+        );
+    }
+
+    #[test]
+    fn compares_names_and_limits_too() {
+        let mine = model(INPUTS_AND_OUTPUTS);
+        let theirs = INPUTS_AND_OUTPUTS
+            .replace("Roll", "Bank")
+            .replace("offset: 125", "offset: 120")
+            .replace("extendedLimits: 1", "extendedLimits: 0");
+        let theirs = model(&theirs);
+        let found = differences(&mine, &theirs, &Part::ALL);
+        assert_eq!(
+            changed(&[Part::Inputs, Part::Outputs], &found),
+            "inputs (I01) and outputs (Limits, CH2)"
+        );
+        assert_eq!(found[0].mine[0], "Named “Roll”");
+        assert_eq!(found[1].theirs, ["Up to 100%"]);
     }
 }

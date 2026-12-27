@@ -9,9 +9,16 @@
 mod app;
 mod describe;
 mod document;
+mod form;
+mod input_editor;
+mod input_table;
 mod mix_editor;
 mod mix_table;
 mod model_picker;
+mod output_editor;
+mod output_table;
+mod parts;
+mod percent;
 mod recent;
 mod session;
 mod settings_view;

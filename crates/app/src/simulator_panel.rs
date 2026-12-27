@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The simulated radio next to the table: switching it on and off, and comparing its mixes with the table's. `simulator_view` draws
+//! The simulated radio next to the table: switching it on and off, and comparing its model with the table's. `simulator_view` draws
 //! it, and the main window does what changes the table.
 
 use std::collections::{HashMap, HashSet};
@@ -12,12 +12,15 @@ use gpui::{
     App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, RenderImage, SharedString,
     Subscription, Task, WeakEntity, Window, prelude::*,
 };
-use tx_workshop_model::{Hardware, Model, RadioSettings, SwitchLetter};
+use tx_workshop_model::{Hardware, Model, Part, RadioSettings, SwitchLetter};
 use tx_workshop_simulator::{Analog, Controls, Event, Firmware, Key, Position, Screen, Switch};
 
 use crate::describe;
 use crate::document::Document;
-use crate::session::{Places, Radio, Readback, Result, SHORTEST_PRESS, Sent, Session, Snapshot};
+use crate::parts;
+use crate::session::{
+    Places, Radio, RadioChanges, Readback, Result, SHORTEST_PRESS, Sent, Session, Snapshot,
+};
 use crate::simulators::Simulators;
 
 const REFRESH: Duration = Duration::from_millis(33);
@@ -27,17 +30,17 @@ const LOOK_FOR_CHANGES: Duration = Duration::from_secs(1);
 /// What the main window has to do, because it involves the table.
 #[derive(Clone, Debug)]
 pub enum PanelEvent {
-    /// Send the table's mixes to the radio.
+    /// Send the table's model to the radio.
     Send,
-    /// Put the radio's mixes in the table.
-    Use(Box<Model>),
-    /// Ask which mixes to keep: the table's, or these from the radio.
-    Compare(Box<Model>),
+    /// Put the radio's changes in the table.
+    Use(RadioChanges),
+    /// Ask what to keep: the table's version, or these changes.
+    Compare(RadioChanges),
     /// Show the list of simulator modules.
     ShowSimulators,
 }
 
-/// How the table's mixes compare with the radio's.
+/// How the table's model compares with the radio's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Sync {
     #[default]
@@ -45,7 +48,7 @@ pub enum Sync {
     TableChanged,
     RadioChanged,
     BothChanged,
-    /// The app can't edit this model's mixes, so it leaves them alone.
+    /// The app can't edit this model, so it leaves it alone.
     NotEditable,
 }
 
@@ -90,12 +93,12 @@ pub struct SimulatorPanel {
     /// What is being done in the background, in words.
     pub(crate) busy: Option<SharedString>,
     pub(crate) error: Option<SharedString>,
-    /// The mixes on the radio, if someone changed them there.
-    radio_mixes: Option<Box<Model>>,
+    /// What someone changed on the radio.
+    radio_changes: Option<RadioChanges>,
     pub(crate) other_model: Option<String>,
     pub(crate) sync: Sync,
     /// The channels that were changed on the radio, in words.
-    pub(crate) changed_channels: String,
+    pub(crate) changed: String,
     /// Counts what makes work in the background out of date.
     generation: u64,
     pub(crate) controls: Controls,
@@ -155,10 +158,10 @@ impl SimulatorPanel {
             radio: None,
             busy: None,
             error: None,
-            radio_mixes: None,
+            radio_changes: None,
             other_model: None,
             sync: Sync::Same,
-            changed_channels: String::new(),
+            changed: String::new(),
             generation: 0,
             hold_sticks: false,
             held: HashSet::new(),
@@ -189,7 +192,7 @@ impl SimulatorPanel {
 
     /// Whether switching the radio off for good would lose someone's changes.
     pub fn has_radio_changes(&self) -> bool {
-        self.radio_mixes.is_some() && matches!(self.sync, Sync::RadioChanged | Sync::BothChanged)
+        self.radio_changes.is_some() && matches!(self.sync, Sync::RadioChanged | Sync::BothChanged)
     }
 
     fn table<'a>(&self, cx: &'a App) -> Option<&'a Model> {
@@ -279,7 +282,7 @@ impl SimulatorPanel {
         self.radio_gone(cx);
         self.generation += 1;
         self.busy = None;
-        self.radio_mixes = None;
+        self.radio_changes = None;
         self.other_model = None;
         drop_later(self.session.take(), cx);
     }
@@ -364,7 +367,7 @@ impl SimulatorPanel {
         let places = self.places.clone();
         let controls = self.controls.clone();
         let radio = self.hardware.radio;
-        self.radio_mixes = None;
+        self.radio_changes = None;
         self.other_model = None;
         drop_later(self.session.take(), cx);
         self.run(
@@ -455,15 +458,15 @@ impl SimulatorPanel {
         );
     }
 
-    /// Restarts the radio with the table's mixes. `approved` are mixes from the
-    /// radio that the person agreed to lose. When the radio is off, there is
+    /// Restarts the radio with the table's model. `approved` is what the radio
+    /// has that the person agreed to lose. When the radio is off, there is
     /// nothing to send them to, so this only drops the radio's changes.
     pub fn send(&mut self, approved: Option<Box<Model>>, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
         let Some(radio) = self.radio.take() else {
-            self.radio_mixes = None;
+            self.radio_changes = None;
             self.compare(cx);
             return;
         };
@@ -480,22 +483,22 @@ impl SimulatorPanel {
         // Shown until the radio is back.
         self.picture = picture;
         self.run(
-            "Restarting the radio with your mixes",
+            "Restarting the radio with your changes",
             move || {
                 let result = session.send(radio, &firmware, &table, approved.as_deref());
                 (session, result)
             },
             |this, (session, result), cx| {
                 this.session = Some(session);
-                this.radio_mixes = None;
+                this.radio_changes = None;
                 match result {
                     Ok((radio, sent)) => {
                         this.switched_on(radio, cx);
                         match sent {
                             Sent::Done => {}
-                            Sent::Conflict(model) => {
-                                this.radio_mixes = Some(model.clone());
-                                cx.emit(PanelEvent::Compare(model));
+                            Sent::Conflict(changes) => {
+                                this.radio_changes = Some(changes.clone());
+                                cx.emit(PanelEvent::Compare(changes));
                             }
                             Sent::OtherModel(name) => this.other_model = Some(name),
                         }
@@ -510,15 +513,15 @@ impl SimulatorPanel {
         );
     }
 
-    /// The table has taken over these mixes from the radio.
-    pub fn mixes_used(&mut self, model: Model, cx: &mut Context<Self>) {
+    /// The table has taken over what was changed in this model on the radio.
+    pub fn changes_used(&mut self, model: Model, cx: &mut Context<Self>) {
         if let Some(session) = &mut self.session {
             session.sent = Some(model);
         }
         // A look at the radio's files that has started compares with the old
-        // mixes.
+        // model.
         self.generation += 1;
-        self.radio_mixes = None;
+        self.radio_changes = None;
         self.compare(cx);
     }
 
@@ -566,7 +569,7 @@ impl SimulatorPanel {
         };
         // What it had saved before may still hold changes.
         self.run(
-            "Reading the radio's mixes",
+            "Reading the radio's changes",
             move || session.read_back(),
             move |this, read, cx| {
                 if let Ok(read) = read {
@@ -580,72 +583,78 @@ impl SimulatorPanel {
 
     fn take_readback(&mut self, read: Readback) {
         self.other_model = None;
-        self.radio_mixes = None;
+        self.radio_changes = None;
         match read {
             Readback::Same => {}
-            Readback::Changed(model) => self.radio_mixes = Some(model),
+            Readback::Changed(changes) => self.radio_changes = Some(changes),
             Readback::OtherModel(name) => self.other_model = Some(name),
         }
     }
 
-    /// Works out how the table's mixes and the radio's compare.
+    /// Works out how the table's model and the radio's compare.
     fn compare(&mut self, cx: &mut Context<Self>) {
-        // The same change made on both sides leaves nothing to decide.
-        if let (Some(radio), Some(table)) = (&self.radio_mixes, self.table(cx))
-            && table.has_same_mixes(radio)
+        // The parts that were changed on the radio and not in the same way in
+        // the table, since otherwise there is nothing to decide.
+        let undecided: Vec<_> = match (&self.radio_changes, self.table(cx)) {
+            (Some(changes), Some(table)) => (changes.parts.iter().copied())
+                .filter(|part| !table.has_same_part(*part, &changes.model))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if undecided.is_empty()
+            && self.table(cx).is_some()
+            && let Some(changes) = self.radio_changes.take()
+            && let Some(session) = &mut self.session
         {
-            let model = self.radio_mixes.take();
-            if let Some(session) = &mut self.session {
-                session.sent = model.map(|model| *model);
-            }
+            session.sent = Some(*changes.model);
         }
         let table = self.table(cx);
         let sent = self.session.as_ref().map(|session| &session.sent);
         self.sync = match (table, sent) {
             (Some(table), Some(Some(sent))) => {
-                match (table.has_same_mixes(sent), self.radio_mixes.is_some()) {
-                    (true, false) => Sync::Same,
-                    (false, false) => Sync::TableChanged,
-                    (true, true) => Sync::RadioChanged,
-                    (false, true) => Sync::BothChanged,
+                let on_radio = |part: &Part| {
+                    let changes = self.radio_changes.as_ref();
+                    changes.is_some_and(|c| c.parts.contains(part) && !undecided.contains(part))
+                };
+                let edited = parts::differing(table, sent);
+                match (edited.iter().all(on_radio), undecided.is_empty()) {
+                    (true, true) => Sync::Same,
+                    (false, true) => Sync::TableChanged,
+                    (true, false) => Sync::RadioChanged,
+                    (false, false) => Sync::BothChanged,
                 }
             }
             (Some(_), Some(None)) => Sync::NotEditable,
             _ => Sync::Same,
         };
-        self.changed_channels = match (sent, &self.radio_mixes) {
-            (Some(Some(sent)), Some(radio)) => {
-                let in_words = |model| match &self.model {
-                    Some(open) => open.document.read(cx).lines_of(model),
-                    None => Vec::new(),
-                };
-                let channels: Vec<_> = describe::differences(&in_words(sent), &in_words(radio))
-                    .into_iter()
-                    .map(|difference| difference.channel)
-                    .collect();
-                channels.join(", ")
+        self.changed = match (sent, &self.radio_changes, &self.model) {
+            (Some(Some(sent)), Some(changes), Some(open)) => {
+                let document = open.document.read(cx);
+                let (sent, radio) = (document.describe(sent), document.describe(&changes.model));
+                let differences = describe::differences(&sent, &radio, &undecided);
+                describe::changed(&undecided, &differences)
             }
             _ => String::new(),
         };
         cx.notify();
     }
 
-    /// Asks for the radio's mixes to be put in the table.
+    /// Asks for the radio's changes to be put in the table.
     pub(crate) fn ask_to_use(&mut self, cx: &mut Context<Self>) {
-        if let Some(model) = self.radio_mixes.clone() {
-            cx.emit(PanelEvent::Use(model));
+        if let Some(changes) = self.radio_changes.clone() {
+            cx.emit(PanelEvent::Use(changes));
         }
     }
 
     pub(crate) fn ask_to_compare(&mut self, cx: &mut Context<Self>) {
-        if let Some(model) = self.radio_mixes.clone() {
-            cx.emit(PanelEvent::Compare(model));
+        if let Some(changes) = self.radio_changes.clone() {
+            cx.emit(PanelEvent::Compare(changes));
         }
     }
 
     /// Drops the changes made on the radio, which the person has seen named.
     pub(crate) fn discard_radio_changes(&mut self, cx: &mut Context<Self>) {
-        let approved = self.radio_mixes.clone();
+        let approved = self.radio_changes.clone().map(|changes| changes.model);
         self.send(approved, cx);
     }
 
@@ -1193,7 +1202,7 @@ mod tests {
             panel.sync == Sync::RadioChanged
         });
         panel.read_with(cx, |panel, _| {
-            assert_eq!(panel.changed_channels, "CH1");
+            assert_eq!(panel.changed, "mixes for CH1");
             assert!(panel.has_radio_changes());
         });
         assert_eq!(main_window::weights(&main, cx), ["100%", "50%", "100%"]);
@@ -1202,6 +1211,41 @@ mod tests {
         assert_eq!(main_window::weights(&main, cx), ["100%", "25%", "100%"]);
         cx.executor().advance_clock(LOOK_FOR_CHANGES * 2);
         cx.run_until_parked();
+        assert_eq!(panel.read_with(cx, |panel, _| panel.sync), Sync::Same);
+    }
+
+    #[gpui::test]
+    async fn an_output_from_the_radio_joins_edited_mixes(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.write(&format!(
+            "{}limitData:\n   0:\n      max: -300\n",
+            card.read()
+        ));
+        let (main, panel, cx) = open(&card, true, cx);
+        switch_on(&panel, cx);
+        main_window::set_first_weight(&main, 80, cx);
+        change_on_radio(&panel, "max: -300", "max: -200", cx);
+        wait_until("the change", &panel, cx, |panel| {
+            panel.sync == Sync::BothChanged
+        });
+        assert_eq!(
+            panel.read_with(cx, |panel, _| panel.changed.clone()),
+            "outputs (CH1)"
+        );
+        panel.update(cx, |panel, cx| panel.ask_to_use(cx));
+        cx.run_until_parked();
+        assert_eq!(main_window::weights(&main, cx)[0], "80%", "the edit stays");
+        let max = main_window::document(&main, cx)
+            .read_with(cx, |document, _| document.outputs()[0].max.clone());
+        assert_eq!(max, "80%");
+        // The mixes still have to go to the radio.
+        assert_eq!(
+            panel.read_with(cx, |panel, _| panel.sync),
+            Sync::TableChanged
+        );
+        panel.update(cx, |_, cx| cx.emit(PanelEvent::Send));
+        cx.run_until_parked();
+        assert!(!main_window::has_dialog(cx));
         assert_eq!(panel.read_with(cx, |panel, _| panel.sync), Sync::Same);
     }
 
@@ -1220,14 +1264,14 @@ mod tests {
             assert!(panel.is_on());
             assert_eq!(panel.sync, Sync::BothChanged);
             (
-                panel.radio_mixes.clone().unwrap(),
+                panel.radio_changes.clone().unwrap(),
                 panel.session.as_ref().unwrap().model_path(),
             )
         });
         let on_radio = fs::read_to_string(&path).unwrap();
         assert!(on_radio.contains("weight: 100") && on_radio.contains("weight: 25"));
 
-        main_window::use_radio_mixes(&main, radio, cx);
+        main_window::use_radio_changes(&main, radio, cx);
         assert_eq!(main_window::weights(&main, cx), ["100%", "25%", "100%"]);
         assert_eq!(panel.read_with(cx, |panel, _| panel.sync), Sync::Same);
     }
