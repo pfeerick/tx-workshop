@@ -57,7 +57,7 @@ pub struct Document {
 impl Document {
     pub fn new(model: Model, settings: &RadioSettings) -> Document {
         Document {
-            described: Described::new(&model, settings.names(), settings.hardware().radio),
+            described: Described::new(&model, settings.names(), settings.hardware()),
             model,
             radio_names: settings.names().clone(),
             hardware: settings.hardware().clone(),
@@ -107,7 +107,7 @@ impl Document {
 
     /// Another copy of the model in words, with the same radio's names.
     pub fn describe(&self, other: &Model) -> Described {
-        Described::new(other, &self.radio_names, self.hardware.radio)
+        Described::new(other, &self.radio_names, &self.hardware)
     }
 
     /// The names of this model's sources.
@@ -121,8 +121,8 @@ impl Document {
     }
 
     pub fn set_radio(&mut self, settings: &RadioSettings) {
-        let changed = self.hardware.radio != settings.hardware().radio
-            || self.radio_names != *settings.names();
+        let changed =
+            self.hardware != *settings.hardware() || self.radio_names != *settings.names();
         self.hardware = settings.hardware().clone();
         if changed {
             self.radio_names = settings.names().clone();

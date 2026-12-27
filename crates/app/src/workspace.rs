@@ -100,6 +100,8 @@ const SCREENS: [(&str, &[(&str, Screen)]); 3] = [
     ("Radio", &[("Radio settings", Screen::Settings)]),
 ];
 
+/// Next to the simulator in a small window, a table scrolls sideways.
+const SMALLEST_TABLE: Pixels = px(720.);
 const SIDE_LIST_WIDTH: Pixels = px(148.);
 
 /// A table of a part of the model, with a form to edit it.
@@ -1527,7 +1529,14 @@ impl Render for MainWindow {
                     .min_h_0()
                     .items_stretch()
                     .when(is_open, |row| row.child(self.side_list(cx)))
-                    .child(div().flex_1().min_w_0().child(content))
+                    .child(
+                        div()
+                            .id("content")
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_x_scroll()
+                            .child(div().size_full().min_w(SMALLEST_TABLE).child(content)),
+                    )
                     .when(is_open && self.simulator_shown && !has_own_window, |row| {
                         row.child(self.simulator.clone())
                     }),

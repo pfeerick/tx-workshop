@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use tx_workshop_model::{
     Action, Adjustment, CHANNELS, MAX_FILE_NAME_BYTES, MAX_HAPTIC_PATTERN, Model, Module, Part,
-    PlainAction, RadioType, Reading, Repeat, ResetTarget, Sound, Source, SourceKind,
-    SpecialFunction, SpecialFunctionEdit, Stick, T15, TrainerControl,
+    PlainAction, Reading, Repeat, ResetTarget, Sound, Source, SourceKind, SpecialFunction,
+    SpecialFunctionEdit, Stick, TrainerControl,
 };
 
 use crate::describe::{self, Described};
@@ -46,15 +46,6 @@ fn plain(action: PlainAction) -> &'static str {
         PlainAction::RangeCheck => "Range Check",
         PlainAction::Bind => "Module Bind",
         PlainAction::Test => "Test",
-    }
-}
-
-/// Whether the radio has this function. It shows `---` for the others.
-fn is_offered(action: PlainAction, radio: &RadioType) -> bool {
-    match action {
-        PlainAction::Test => false,
-        PlainAction::DisableAmplifier => radio.board == T15.board,
-        _ => true,
     }
 }
 
@@ -453,10 +444,10 @@ fn choices(now: &Action, model: &Described) -> Vec<Choice<Action>> {
             tenths: 5,
         },
     ];
-    let others = PlainAction::ALL.iter();
-    let others = others
-        .filter(|action| **action != PlainAction::InstantTrim && is_offered(**action, model.radio));
-    all.extend(others.map(|action| Action::Plain(*action)));
+    let others = PlainAction::ALL.iter().copied();
+    let others = others.filter(|action| *action != PlainAction::InstantTrim);
+    all.extend(others.map(Action::Plain));
+    all.retain(|action| model.hardware.offers(action));
     let choices = all.into_iter().map(|action| {
         let name = function_label(&action);
         match name == function_label(now) {
@@ -909,4 +900,32 @@ fn adjust(document: &Document, which: u8, now: &Adjustment, set: &Set) -> Vec<Co
         }
     });
     controls
+}
+
+#[cfg(test)]
+mod tests {
+    use tx_workshop_model::RadioSettings;
+
+    use super::*;
+    use crate::test_card::TestCard;
+
+    #[test]
+    fn offers_what_the_radio_lists() {
+        let card = TestCard::new();
+        let names = |settings: &str| -> Vec<String> {
+            let settings = RadioSettings::from_bytes(settings.as_bytes());
+            let document = Document::new(card.model(), &settings);
+            let choices = choices(&Action::None, document.described());
+            choices.into_iter().map(|c| c.label.to_string()).collect()
+        };
+        let has = |names: &[String], name: &str| names.iter().any(|n| n.starts_with(name));
+        let t15 = names("");
+        assert!(has(&t15, "Audio Amp Off") && has(&t15, "Push CS"));
+        for name in ["RGB leds", "Test", "Range Check", "Module Bind", "No Keys"] {
+            assert!(!has(&t15, name), "{name}");
+        }
+        assert!(has(&names("keyLockEnabled: 1\n"), "No Keys"));
+        let mk3 = names("board: tx16smk3\n");
+        assert!(has(&mk3, "RGB leds") && !has(&mk3, "Audio Amp Off"));
+    }
 }

@@ -593,9 +593,9 @@ mod tests {
     #[test]
     fn everything_offered_can_be_chosen() {
         let card = TestCard::new();
-        for board in ["", "board: tx16smk3\n"] {
+        for board in ["", "keyLockEnabled: 1\n", "board: tx16smk3\n"] {
             let settings = RadioSettings::from_bytes(board.as_bytes());
-            if !board.is_empty() {
+            if board.starts_with("board") {
                 assert_eq!(settings.radio(), Some(&TX16S_MK3));
             }
             for page in [
