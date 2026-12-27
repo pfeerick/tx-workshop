@@ -12,6 +12,8 @@ pub enum Part {
     Inputs,
     /// The settings of the output channels, with their names.
     Outputs,
+    /// The curves that the model has of its own, with their points.
+    Curves,
     /// The flight modes, with their trims and their values of the global
     /// variables.
     FlightModes,
@@ -22,10 +24,11 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 7] = [
+    pub const ALL: [Part; 8] = [
         Part::Mixes,
         Part::Inputs,
         Part::Outputs,
+        Part::Curves,
         Part::FlightModes,
         Part::GlobalVariables,
         Part::LogicalSwitches,
@@ -40,6 +43,7 @@ impl fmt::Display for Part {
             Part::Mixes => "mixes",
             Part::Inputs => "inputs",
             Part::Outputs => "outputs",
+            Part::Curves => "curves",
             Part::FlightModes => "flight modes",
             Part::GlobalVariables => "global variables",
             Part::LogicalSwitches => "logical switches",
@@ -61,6 +65,9 @@ pub enum ProblemKind {
     Repeated,
     /// The part isn't written as an evenly indented list.
     BadLayout,
+    /// A curve has a type or a number of points that makes no sense, so it isn't
+    /// clear which points belong to which curve.
+    UnknownCurve,
     /// The file is indented with tabs, so its structure is unclear.
     Tabs,
 }
@@ -74,6 +81,9 @@ impl fmt::Display for PartProblem {
                 f,
                 "the model file's {part} aren't written as an evenly indented list"
             ),
+            ProblemKind::UnknownCurve => {
+                f.write_str("the model file has a curve that this program doesn't know")
+            }
             ProblemKind::Tabs => f.write_str("the model file is indented with tabs"),
         }
     }
