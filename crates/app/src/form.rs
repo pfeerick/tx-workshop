@@ -129,7 +129,10 @@ pub fn switch_select(
     switch: &Switch,
 ) -> (Vec<Choice<SwitchKind>>, Option<SwitchKind>) {
     let names = document.source_names();
-    let switches = document.hardware().switch_choices().into_iter();
+    let switches = document
+        .model()
+        .switch_choices(document.hardware())
+        .into_iter();
     let choices = switches.map(|switch| {
         let label = match switch.is_none() {
             true => "Always on".into(),

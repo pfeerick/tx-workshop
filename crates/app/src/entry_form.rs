@@ -164,6 +164,12 @@ impl Control {
         self
     }
 
+    /// For names, and for one of several short lists next to each other.
+    pub fn medium(mut self) -> Control {
+        self.width = px(136.);
+        self
+    }
+
     /// For one of many small numbers next to each other.
     pub fn narrow(mut self) -> Control {
         self.width = NARROW;
@@ -679,7 +685,10 @@ mod tests {
 
     use super::*;
     use crate::test_card::TestCard;
-    use crate::{curves, flight_modes, global_variables, logical_switches, special_functions};
+    use crate::{
+        buttons, checks, curves, flight_modes, global_variables, logical_switches, model_settings,
+        special_functions, timers,
+    };
 
     fn layout(document: &Document, page: &Page, number: u8) -> Layout {
         let layout = (page.form)(document, number);
@@ -730,6 +739,10 @@ mod tests {
     /// Forms must only offer what the library takes, also after a choice that
     /// brings other controls.
     fn check_everything_offered(page: &Page) {
+        check_offered_for(page, 1);
+    }
+
+    fn check_offered_for(page: &Page, number: u8) {
         let card = TestCard::new();
         // Between them, these offer everything.
         for board in ["", "board: tx16smk3\nkeyLockEnabled: 1\n"] {
@@ -737,7 +750,6 @@ mod tests {
             if !board.is_empty() {
                 assert_eq!(settings.radio(), Some(&TX16S_MK3));
             }
-            let number = 1;
             let first = Document::new(card.model(), &settings);
             for (name, change) in changes(&layout(&first, page, number)) {
                 let mut chosen = first.clone();
@@ -776,6 +788,28 @@ mod tests {
     #[test]
     fn everything_offered_for_logical_switches_can_be_chosen() {
         check_everything_offered(&logical_switches::PAGE);
+    }
+
+    #[test]
+    fn everything_offered_for_timers_can_be_chosen() {
+        check_everything_offered(&timers::PAGE);
+    }
+
+    #[test]
+    fn everything_offered_for_settings_can_be_chosen() {
+        for number in model_settings::NUMBERS {
+            check_offered_for(&model_settings::PAGE, number);
+        }
+        for number in checks::NUMBERS {
+            check_offered_for(&checks::PAGE, number);
+        }
+    }
+
+    #[test]
+    fn everything_offered_for_buttons_can_be_chosen() {
+        for number in buttons::NUMBERS {
+            check_offered_for(&buttons::PAGE, number);
+        }
     }
 
     #[test]

@@ -3,14 +3,16 @@
 //! The parts of a model in words.
 
 use tx_workshop_model::{
-    Amount, Curve, CurveFunction, CustomCurve, DEFAULT_CENTER, FlightMode, GlobalVariable,
-    Hardware, InputLine, InputTrim, Limit, LogicalSwitch, Mix, Model, Multiplex, Output, Part,
-    RadioType, Side, Source, SourceKind, SourceNames, SpecialFunction, Support, Switch, TimeUnit,
+    Amount, BUTTON_GROUPS, Button, Curve, CurveFunction, CustomCurve, DEFAULT_CENTER, FlightMode,
+    GlobalVariable, Hardware, InputLine, InputTrim, Limit, LogicalSwitch, Mix, Model, ModelSetup,
+    Multiplex, Output, Part, PreflightChecks, RadioType, Side, Source, SourceKind, SourceNames,
+    SpecialFunction, Support, Switch, TimeUnit, Timer,
 };
 
 use crate::parts;
 use crate::percent;
 use crate::times::seconds;
+use crate::{buttons, checks, model_settings, timers};
 use crate::{curves, flight_modes, global_variables, logical_switches, special_functions};
 
 /// Everything that the app shows of a model.
@@ -28,6 +30,12 @@ pub struct Described {
     pub variables: Vec<GlobalVariable>,
     pub logical_switches: Vec<LogicalSwitch>,
     pub special_functions: Vec<SpecialFunction>,
+    pub timers: Vec<Timer>,
+    pub setup: ModelSetup,
+    pub checks: PreflightChecks,
+    pub buttons: Vec<Button>,
+    /// For each group of buttons, whether one of them always stays on.
+    pub always_on: [bool; BUTTON_GROUPS as usize],
     /// The radio that the model is for.
     pub radio: &'static RadioType,
     /// The same with how it is set up.
@@ -53,6 +61,11 @@ impl Described {
             variables: model.global_variables(radio),
             logical_switches: model.logical_switches(),
             special_functions: model.special_functions(),
+            timers: model.timers(),
+            setup: model.setup(radio),
+            checks: model.checks(hardware),
+            buttons: model.buttons(radio),
+            always_on: model.always_on_groups(),
             radio,
             hardware: hardware.clone(),
         }
@@ -548,8 +561,23 @@ fn texts(model: &Described, part: Part) -> Vec<Text> {
                 (function.number.into(), label, text)
             })
             .collect(),
+        Part::Timers => (model.timers.iter())
+            .map(|timer| {
+                let label = format!("Timer {}", timer.number);
+                (timer.number.into(), label, timers::summary(timer, model))
+            })
+            .collect(),
+        Part::Setup => settings(model_settings::summaries(model)),
+        Part::Checks => settings(checks::summaries(model)),
+        Part::Buttons => settings(buttons::summaries(model)),
         _ => Vec::new(),
     }
+}
+
+fn settings<T: Into<String>>(all: Vec<(u8, T, String)>) -> Vec<(u32, String, String)> {
+    let all = all.into_iter();
+    all.map(|(number, label, text)| (number.into(), label.into(), text))
+        .collect()
 }
 
 /// Names what was changed, such as `mixes for CH1 and outputs CH2, CH3`.
