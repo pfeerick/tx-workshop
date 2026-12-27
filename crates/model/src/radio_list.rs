@@ -12,6 +12,7 @@ use crate::radios::SwitchType::{
     None as Off, ThreePositions as Three, Toggle as Spring, TwoPositions as Two,
 };
 use crate::radios::{KnobPlace, KnobType, RadioType};
+use crate::source_number::OtherSources;
 
 macro_rules! simulator {
     ($board:literal) => {
@@ -28,6 +29,7 @@ pub(crate) const RADIO: RadioType = RadioType {
     sticks: &Stick::ALL,
     switches: &[],
     missing_switches: &[],
+    other_sources: OtherSources::TILT_AND_SPACE_MOUSE,
     buttons: 6,
     button_switches: &[],
     flex_switches: 0,
@@ -185,6 +187,7 @@ pub static EL18: RadioType = RadioType {
     name: "Flysky EL18",
     short_name: "EL18",
     switches: &[Two, Three, Three, Two, Two, Three, Three, Spring],
+    other_sources: OtherSources::EIGHT_TRIMS,
     buttons: 0,
     knobs: &[centred(Knob::P1, "S1"), centred(Knob::P2, "S2")],
     can_lock_keys: false,
@@ -204,6 +207,7 @@ pub static NB4_PLUS: RadioType = RadioType {
     short_name: "NB4+",
     sticks: &Stick::CAR,
     switches: &[Spring, Spring],
+    other_sources: OtherSources::EIGHT_TRIMS,
     buttons: 0,
     knobs: &[plain(Knob::P1, "VR1L"), plain(Knob::P2, "VR1R")],
     trims: 2,
@@ -230,6 +234,7 @@ pub static NV14: RadioType = RadioType {
     name: "Flysky NV14",
     short_name: "NV14",
     switches: &[Two, Three, Spring, Two, Spring, Three, Three, Spring],
+    other_sources: OtherSources::EIGHT_TRIMS,
     buttons: 0,
     knobs: &[centred(Knob::P1, "S1"), centred(Knob::P2, "S2")],
     can_lock_keys: false,
@@ -280,6 +285,7 @@ pub static PL18: RadioType = RadioType {
     name: "Flysky PL18",
     short_name: "PL18",
     switches: &[Two, Three, Two, Three, Three, Two, Three, Spring],
+    other_sources: OtherSources::EIGHT_TRIMS,
     buttons: 0,
     knobs: &[
         plain(Knob::P1, "S1"),
@@ -308,6 +314,7 @@ pub static PL18EV: RadioType = RadioType {
     name: "Flysky PL18EV",
     short_name: "PL18EV",
     switches: &[Two, Three, Two, Three, Three, Two, Three, Three],
+    other_sources: OtherSources::EIGHT_TRIMS,
     buttons: 0,
     knobs: &[
         centred(Knob::P1, "S1"),
@@ -340,6 +347,7 @@ pub static PL18U: RadioType = RadioType {
     name: "Flysky PL18U",
     short_name: "PL18U",
     switches: &[Three, Three, Three, Three, Three, Three, Three, Spring],
+    other_sources: OtherSources::EIGHT_TRIMS,
     buttons: 0,
     knobs: &[
         plain(Knob::P1, "S1"),
@@ -369,6 +377,7 @@ pub static ST16: RadioType = RadioType {
     switches: &[
         Two, Three, Three, Two, Two, Two, Spring, Spring, Spring, Spring,
     ],
+    other_sources: OtherSources::NEWER,
     knobs: &[
         plain(Knob::P1, "S1"),
         plain(Knob::P2, "S2"),
@@ -495,6 +504,7 @@ pub static V12: RadioType = RadioType {
     name: "HelloRadioSky V12",
     short_name: "V12",
     switches: &[Two, Three, Three, Spring],
+    other_sources: OtherSources::SPACE_MOUSE,
     knobs: &[centred(Knob::P1, "S1"), centred(Knob::P2, "S2")],
     global_variables: 15,
     sensors: 99,
@@ -515,6 +525,10 @@ pub static V15: RadioType = RadioType {
     name: "HelloRadioSky V15",
     short_name: "V15",
     switches: &[Three, Three, Three, Three, Two, Spring],
+    other_sources: OtherSources {
+        after_battery: &["TX_BAT_CURRENT", "TX_BAT_POWER"],
+        ..OtherSources::NEWER
+    },
     knobs: &[centred(Knob::P1, "S1"), centred(Knob::P2, "S2")],
     global_variables: 15,
     sensors: 99,
@@ -535,6 +549,11 @@ pub static V16: RadioType = RadioType {
     switches: &[
         Three, Three, Three, Three, Three, Two, Three, Spring, Off, Off,
     ],
+    other_sources: OtherSources {
+        after_max: &["VGR", "VFL"],
+        after_switches: &["VGR", "VFL"],
+        ..OtherSources::TILT_AND_SPACE_MOUSE
+    },
     buttons: 0,
     flex_switches: 2,
     knobs: WITH_SIX_POSITIONS,
@@ -556,6 +575,7 @@ pub static C14: RadioType = RadioType {
     name: "iFlight Commando 14",
     short_name: "Commando 14",
     switches: &[Three, Three, Three, Three, Two, Two],
+    other_sources: OtherSources::NEWER,
     buttons: 0,
     knobs: &[
         plain(Knob::P1, "S1"),
@@ -605,6 +625,7 @@ pub static T15_H7: RadioType = RadioType {
     name: "Jumper T15 H7",
     short_name: "T15 H7",
     switches: &[Three, Three, Three, Three, Two, Spring],
+    other_sources: OtherSources::NEWER,
     knobs: &[centred(Knob::P1, "S1"), centred(Knob::P2, "S2")],
     global_variables: 15,
     sensors: 99,
@@ -620,6 +641,7 @@ pub static T15_PRO: RadioType = RadioType {
     name: "Jumper T15 Pro",
     short_name: "T15 Pro",
     switches: &[Three, Three, Three, Three, Two, Spring],
+    other_sources: OtherSources::NEWER,
     knobs: &[centred(Knob::P1, "S1"), centred(Knob::P2, "S2")],
     global_variables: 15,
     sensors: 99,
@@ -667,6 +689,7 @@ pub static T18_H7: RadioType = RadioType {
     name: "Jumper T18 H7",
     short_name: "T18 H7",
     switches: &[Three, Three, Three, Three, Three, Two, Three, Spring],
+    other_sources: OtherSources::SPACE_MOUSE,
     knobs: &[
         plain(Knob::P1, "S1"),
         plain(Knob::P2, "S2"),
@@ -693,6 +716,7 @@ pub static T22: RadioType = RadioType {
     switches: &[
         Two, Two, Three, Three, Two, Two, Spring, Spring, Spring, Spring, Spring, Spring,
     ],
+    other_sources: OtherSources::NEWER,
     knobs: &[
         centred(Knob::P1, "S1"),
         centred(Knob::P2, "S2"),
@@ -715,6 +739,7 @@ pub static GX10: RadioType = RadioType {
     name: "RadioMaster GX10",
     short_name: "GX10",
     switches: &[Spring, Three, Three, Spring, Three, Three, Spring, Spring],
+    other_sources: OtherSources::NEWER,
     knobs: &[slider(Knob::SL1, "S1"), slider(Knob::SL2, "S2")],
     global_variables: 15,
     sensors: 99,
@@ -738,6 +763,7 @@ pub static GX15: RadioType = RadioType {
     switches: &[
         Three, Three, Three, Three, Three, Two, Three, Spring, Off, Off,
     ],
+    other_sources: OtherSources::NEWER,
     knobs: &[
         centred(Knob::P1, "S1"),
         centred(Knob::P2, "S2"),
@@ -762,6 +788,7 @@ pub static TX15: RadioType = RadioType {
     name: "RadioMaster TX15",
     short_name: "TX15",
     switches: &[Three, Three, Three, Three, Two, Spring],
+    other_sources: OtherSources::NEWER,
     knobs: &[plain(Knob::P1, "S1"), plain(Knob::P2, "S2")],
     global_variables: 15,
     sensors: 99,
@@ -799,6 +826,10 @@ pub static TX16S_MK3: RadioType = RadioType {
     name: "RadioMaster TX16S MK3",
     short_name: "TX16S MK3",
     switches: &[Three, Three, Three, Three, Three, Two, Three, Two, Off, Off],
+    other_sources: OtherSources {
+        after_max: &["LIGHT"],
+        ..OtherSources::NEWER
+    },
     flex_switches: 2,
     knobs: &[
         centred(Knob::P1, "S1"),
@@ -828,6 +859,7 @@ pub static H17: RadioType = RadioType {
     name: "Senduwing H17",
     short_name: "H17",
     switches: &[Two, Three, Three, Two, Three, Two, Spring, Spring, Two, Two],
+    other_sources: OtherSources::SPACE_MOUSE,
     buttons: 0,
     knobs: &[
         plain(Knob::P1, "S1"),

@@ -410,8 +410,11 @@ pub(crate) fn number_range(
         SourceKind::Battery => (0, 255),
         // Minutes since midnight.
         SourceKind::Clock => (0, 24 * 60 - 1),
-        // For an unknown source, the radio may offer less.
-        SourceKind::Telemetry { .. } | SourceKind::Unknown(_) => (-MOST, MOST),
+        // In percent, but a script can give more than 100. For an unknown
+        // source, the radio may offer less.
+        SourceKind::Telemetry { .. } | SourceKind::ScriptOutput { .. } | SourceKind::Unknown(_) => {
+            (-MOST, MOST)
+        }
         _ => (-100, 100),
     };
     let furthest = (high - low).min(MOST);
