@@ -10,7 +10,7 @@ use crate::item::normal_number;
 use crate::mix::{MAX_TIME, switch_after_saving};
 use crate::names::{Source, SourceKind, Switch};
 use crate::radios::RadioType;
-use crate::section::{Reader, Section, SectionKind};
+use crate::section::{Layout, Reader, Section, SectionKind};
 
 pub const LOGICAL_SWITCHES: usize = 64;
 /// The longest time for [`Condition::Timer`] and for the first time of
@@ -21,6 +21,7 @@ pub const MAX_EDGE_END: u32 = 2750;
 
 pub(crate) const LOGICAL_SWITCH_DATA: SectionKind = SectionKind {
     key: "logicalSw",
+    layout: Layout::Numbered,
     values: &[
         "func",
         "def",

@@ -10,7 +10,7 @@ use crate::mix::{
 };
 use crate::names::{Source, Switch};
 use crate::radios::RadioType;
-use crate::section::{SectionKind, plain_number};
+use crate::section::{Layout, SectionKind, plain_number};
 use crate::text::Style;
 
 pub const INPUTS: u32 = 32;
@@ -40,6 +40,7 @@ pub(crate) const INPUT_LINES: ListKind = ListKind {
 
 pub(crate) const INPUT_NAMES: SectionKind = SectionKind {
     key: "inputNames",
+    layout: Layout::Numbered,
     values: &["val"],
     nested: &[],
     texts: &["val"],

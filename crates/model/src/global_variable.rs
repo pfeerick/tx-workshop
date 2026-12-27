@@ -5,7 +5,7 @@ use std::ops::RangeInclusive;
 use crate::error::Error;
 use crate::item::check_name;
 use crate::mix::{FLIGHT_MODES, shorten};
-use crate::section::{Reader, Section, SectionKind, plain_number};
+use crate::section::{Layout, Reader, Section, SectionKind, plain_number};
 
 pub const MAX_GLOBAL_VARIABLE_NAME_BYTES: usize = 3;
 /// A global variable goes from minus this to this.
@@ -13,6 +13,7 @@ pub const MAX_GLOBAL_VALUE: i32 = 1024;
 
 pub(crate) const GLOBAL_VARIABLE_DATA: SectionKind = SectionKind {
     key: "gvars",
+    layout: Layout::Numbered,
     values: &["name", "min", "max", "popup", "prec", "unit"],
     nested: &[],
     texts: &["name"],

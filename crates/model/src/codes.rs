@@ -19,7 +19,7 @@ macro_rules! codes {
                 }
             }
 
-            fn parse(code: &str) -> Option<$name> {
+            pub(crate) fn parse(code: &str) -> Option<$name> {
                 Self::ALL.iter().copied().find(|value| value.code() == code)
             }
         }
