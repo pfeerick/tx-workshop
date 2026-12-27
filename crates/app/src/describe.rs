@@ -582,7 +582,7 @@ limitData:
                 "Ail × 60%, offset 5%, Below zero, when SB↓, Expo 30%, Trim Ele, “Low”",
                 "Ail × 100%",
                 "Ele × 100%, Zero and above, when SA↑ Flaps, No trim",
-                "tele(0) × GV1, Never, Scale 200",
+                "Sensor 1 × GV1, Never, Scale 200",
             ]
         );
         let reached: Vec<_> = model.inputs.iter().map(|row| !row.never_reached).collect();

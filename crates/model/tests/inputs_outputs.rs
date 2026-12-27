@@ -493,7 +493,8 @@ fn one_part_that_is_unclear_leaves_the_others_editable() {
 fn passes_parts_between_copies() {
     let mut other = model(OTHER);
     let original = model(RADIO);
-    assert_eq!(other.differences(&original), Part::ALL);
+    let parts = [Part::Mixes, Part::Inputs, Part::Outputs];
+    assert_eq!(other.differences(&original), parts);
     for part in Part::ALL {
         other.replace_part(part, &original).unwrap();
         assert!(other.has_same_part(part, &original), "{part}");
