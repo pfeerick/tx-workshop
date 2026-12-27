@@ -27,6 +27,9 @@ pub(crate) struct SectionKind {
     pub texts: &'static [&'static str],
     /// Those that hold a number or a source.
     pub amounts: &'static [&'static str],
+    /// Those that the radio writes itself. They don't count as a change, and
+    /// taking over an entry from another copy leaves them as they are.
+    pub written_by_radio: &'static [&'static str],
     /// Gives the usual form of any other value from its path and text, or `None`
     /// if leaving it out means the same.
     pub normal: fn(&str, &str) -> Option<Vec<u8>>,
@@ -196,8 +199,10 @@ impl Section {
 
     /// Takes over one entry, or removes it if `other` hasn't got it.
     pub fn replace_entry(&mut self, entry: &str, other: &Section) {
-        self.remove_lines(entry);
         let theirs = other.reader();
+        let written = self.kind.written_by_radio.iter();
+        let written: Vec<_> = written.map(|key| (*key, self.get(&[entry, key]))).collect();
+        self.remove_lines(entry);
         let Some(node) = theirs.node(&[entry]) else {
             return;
         };
@@ -212,6 +217,11 @@ impl Section {
         let added = &other.lines[node.line..=node.last_line()];
         let added = indent_again(added, col, self.nested, &self.style);
         insert_lines(&mut self.lines, place_for(&root, entry), added, &self.style);
+        for (key, value) in written {
+            if !value.is_empty() && self.get(&[entry, key]) != value {
+                self.set(&[entry, key], &value);
+            }
+        }
     }
 }
 
@@ -278,6 +288,9 @@ fn meaning_of(kind: &SectionKind, lines: &[Line]) -> Meaning {
             return None;
         }
         let key = path.rsplit('.').next().unwrap_or_default();
+        if kind.written_by_radio.contains(&key) {
+            return None;
+        }
         if kind.texts.contains(&key) {
             return Some(value);
         }

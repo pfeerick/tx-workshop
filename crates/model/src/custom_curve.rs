@@ -34,6 +34,7 @@ pub(crate) const CURVE_DATA: SectionKind = SectionKind {
     nested: &[],
     texts: &["name"],
     amounts: &[],
+    written_by_radio: &[],
     normal: plain_number,
 };
 
@@ -43,6 +44,7 @@ pub(crate) const CURVE_NUMBERS: SectionKind = SectionKind {
     nested: &[],
     texts: &[],
     amounts: &[],
+    written_by_radio: &[],
     normal: plain_number,
 };
 

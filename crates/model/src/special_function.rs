@@ -29,6 +29,7 @@ pub(crate) const SPECIAL_FUNCTION_DATA: SectionKind = SectionKind {
     nested: &[],
     texts: &["def"],
     amounts: &[],
+    written_by_radio: &[],
     normal: |path, text| match (path.rsplit('.').next(), text) {
         (Some("swtch"), "NONE") => None,
         _ => normal_number(text),

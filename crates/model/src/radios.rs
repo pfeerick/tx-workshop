@@ -71,6 +71,8 @@ pub struct RadioType {
     pub knobs: &'static [KnobPlace],
     pub trims: u8,
     pub global_variables: u8,
+    /// Longest name of a timer.
+    pub timer_name_bytes: usize,
     /// The keys next to the screen, with their numbers in the simulator module.
     pub keys: &'static [(&'static str, u8)],
     /// The width and height of the screen.
@@ -94,6 +96,7 @@ pub static T15: RadioType = RadioType {
     knobs: &[knob(Knob::P1, "S1"), knob(Knob::P2, "S2")],
     trims: 4,
     global_variables: 9,
+    timer_name_bytes: 8,
     keys: &[
         ("EXIT", 1),
         ("PAGE", 4),
@@ -141,6 +144,7 @@ pub static TX16S_MK3: RadioType = RadioType {
     ],
     trims: 6,
     global_variables: 15,
+    timer_name_bytes: 8,
     keys: &[
         ("RTN", 1),
         ("PAGE<", 3),

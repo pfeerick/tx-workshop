@@ -35,6 +35,7 @@ pub(crate) const OUTPUTS: SectionKind = SectionKind {
     nested: &[],
     texts: &["name"],
     amounts: &["min", "max", "offset"],
+    written_by_radio: &[],
     normal: plain_number,
 };
 
@@ -44,6 +45,7 @@ pub(crate) const EXTENDED_LIMITS: SectionKind = SectionKind {
     nested: &[],
     texts: &[],
     amounts: &[],
+    written_by_radio: &[],
     normal: plain_number,
 };
 

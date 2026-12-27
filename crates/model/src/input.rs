@@ -44,6 +44,7 @@ pub(crate) const INPUT_NAMES: SectionKind = SectionKind {
     nested: &[],
     texts: &["val"],
     amounts: &[],
+    written_by_radio: &[],
     normal: plain_number,
 };
 

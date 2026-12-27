@@ -21,10 +21,11 @@ pub enum Part {
     GlobalVariables,
     LogicalSwitches,
     SpecialFunctions,
+    Timers,
 }
 
 impl Part {
-    pub const ALL: [Part; 8] = [
+    pub const ALL: [Part; 9] = [
         Part::Mixes,
         Part::Inputs,
         Part::Outputs,
@@ -33,6 +34,7 @@ impl Part {
         Part::GlobalVariables,
         Part::LogicalSwitches,
         Part::SpecialFunctions,
+        Part::Timers,
     ];
 }
 
@@ -48,6 +50,7 @@ impl fmt::Display for Part {
             Part::GlobalVariables => "global variables",
             Part::LogicalSwitches => "logical switches",
             Part::SpecialFunctions => "special functions",
+            Part::Timers => "timers",
         })
     }
 }
