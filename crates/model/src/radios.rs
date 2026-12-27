@@ -7,6 +7,8 @@ use crate::module_type::{ModuleSupport, ModuleType};
 use crate::names::{
     KNOB_POSITIONS, Knob, Position, Stick, Switch, SwitchKind, SwitchLetter, TrimButton,
 };
+use crate::plain_radio_list;
+pub use crate::plain_radio_list::GX12;
 use crate::radio_list;
 pub use crate::radio_list::{T15, TX16S_MK3};
 use crate::special_function::{Action, PlainAction};
@@ -102,11 +104,16 @@ pub struct RadioType {
     /// [`Stick::ALL`], or [`Stick::CAR`] for a radio with a wheel and a trigger.
     /// Their places here are the numbers of the trims that belong to them.
     pub sticks: &'static [Stick],
-    /// From SA on, as they are on a new radio. Their places here are their
-    /// numbers in the simulator module.
+    /// From SA on, as they are on a new radio.
     pub(crate) switches: &'static [SwitchType],
+    /// Letters that it leaves out. The simulator module doesn't number them.
+    pub(crate) missing_switches: &'static [SwitchLetter],
     /// How many buttons the model can set up, from SW1 on. Some radios have none.
     pub buttons: u8,
+    /// Switches that the model can set up as buttons too. They come after the
+    /// others: here and in the simulator module, the first is the button after
+    /// the last SW.
+    pub button_switches: &'static [SwitchLetter],
     /// How many switches can be made from a knob or slider, from FL1 on.
     pub flex_switches: u8,
     /// Their places here are their numbers in the simulator module, after the
@@ -127,6 +134,16 @@ pub struct RadioType {
     pub model_name_bytes: usize,
     /// Longest name of a timer.
     pub timer_name_bytes: usize,
+    /// Longest name of an output channel.
+    pub channel_name_bytes: usize,
+    /// Longest name of an input. Its lines can have longer ones.
+    pub input_name_bytes: usize,
+    /// Longest name of a flight mode.
+    pub flight_mode_name_bytes: usize,
+    /// Whether it can mix for a helicopter's swash plate.
+    pub has_helicopter: bool,
+    /// Without one, it has no touch screen, themes or labels either.
+    pub has_colour_screen: bool,
     /// The keys next to the screen, with their numbers in the simulator module.
     pub keys: &'static [(&'static str, u8)],
     /// The width and height of the screen.
@@ -138,8 +155,25 @@ pub struct RadioType {
 }
 
 impl RadioType {
-    /// Every radio that the app knows, by name.
+    /// Every radio that the app offers, by name.
     pub const ALL: &'static [&'static RadioType] = radio_list::ALL;
+
+    /// Every radio that this library describes. The ones that aren't in
+    /// [`ALL`](Self::ALL) wait for the app's screens to show their controls.
+    pub const DESCRIBED: &'static [&'static RadioType] = &{
+        const COLOUR: &[&RadioType] = radio_list::ALL;
+        const PLAIN: &[&RadioType] = plain_radio_list::ALL;
+        let mut all = [COLOUR[0]; COLOUR.len() + PLAIN.len()];
+        let mut index = 0;
+        while index < all.len() {
+            all[index] = match index < COLOUR.len() {
+                true => COLOUR[index],
+                false => PLAIN[index - COLOUR.len()],
+            };
+            index += 1;
+        }
+        all
+    };
 
     pub fn for_board(board: &str) -> Option<&'static RadioType> {
         (Self::ALL.iter().copied()).find(|radio| radio.board == board)
@@ -147,11 +181,29 @@ impl RadioType {
 
     /// How many switches the simulator module numbers.
     pub fn switch_count(&self) -> usize {
-        self.switches.len()
+        self.switches.len() - self.missing_switches.len()
+    }
+
+    /// The switch's number in the simulator module.
+    pub fn switch_number(&self, switch: SwitchLetter) -> Option<u8> {
+        let missing = self.missing_switches.iter();
+        let before = missing.filter(|other| **other < switch).count() as u8;
+        self.has_switch(switch).then(|| switch as u8 - before)
     }
 
     pub fn has_switch(&self, switch: SwitchLetter) -> bool {
-        (switch as usize) < self.switches.len()
+        (switch as usize) < self.switches.len() && !self.missing_switches.contains(&switch)
+    }
+
+    /// How many buttons the model can set up, with the switches among them.
+    pub fn button_count(&self) -> u8 {
+        self.buttons + self.button_switches.len() as u8
+    }
+
+    /// The switch that is this button, counted from 1. `None` for SW1 and so on.
+    pub fn button_switch(&self, button: u8) -> Option<SwitchLetter> {
+        let index = button.checked_sub(self.buttons + 1)?;
+        self.button_switches.get(usize::from(index)).copied()
     }
 
     /// Whether it has a wheel and a trigger instead of sticks.
@@ -215,7 +267,10 @@ impl Hardware {
     ) -> Hardware {
         let switch_type = |name: &str| SwitchType::parse(&setting("switchConfig", name, "type")?);
         let switches = (SwitchLetter::ALL.iter().zip(radio.switches))
-            .map(|(letter, usual)| switch_type(&letter.to_string()).unwrap_or(*usual))
+            .map(|(letter, usual)| match radio.has_switch(*letter) {
+                true => switch_type(&letter.to_string()).unwrap_or(*usual),
+                false => SwitchType::None,
+            })
             .collect();
         let knobs = (radio.knobs.iter())
             .map(|place| {
@@ -270,8 +325,9 @@ impl Hardware {
             Action::Plain(PlainAction::DisableKeys) => {
                 self.has_key_lock && self.radio.can_lock_keys
             }
+            Action::Plain(PlainAction::DisableTouch) => self.radio.has_colour_screen,
             Action::RunLights { .. } => self.radio.has_lights,
-            Action::PressButton { .. } => self.radio.buttons > 0,
+            Action::PressButton { .. } => self.radio.button_count() > 0,
             _ => true,
         }
     }
@@ -342,15 +398,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn describes_every_colour_radio_once() {
-        assert_eq!(RadioType::ALL.len(), 29);
-        let boards: HashSet<_> = RadioType::ALL.iter().map(|r| r.board).collect();
-        assert_eq!(boards.len(), 29);
-        for radio in RadioType::ALL {
-            assert!(radio.simulator_address.contains(radio.board));
+    fn describes_every_radio_once() {
+        assert_eq!(RadioType::DESCRIBED.len(), 49);
+        let boards: HashSet<_> = RadioType::DESCRIBED.iter().map(|r| r.board).collect();
+        assert_eq!(boards.len(), 49);
+        for radio in RadioType::DESCRIBED {
+            let board = radio.board.replace('+', "%2B");
+            assert!(radio.simulator_address.contains(&board));
             assert!(radio.name.ends_with(radio.short_name), "{}", radio.name);
-            assert_eq!(radio.sensors == 99, radio.global_variables == 15);
+            let has_most = radio.board == "n14" || radio.sensors == 99;
+            assert_eq!(has_most, radio.global_variables == 15);
+            assert_eq!(radio.has_colour_screen, radio.screen.1 > 64);
         }
+    }
+
+    #[test]
+    fn some_letters_and_buttons_are_special() {
+        let find = |board| {
+            let mut all = RadioType::DESCRIBED.iter();
+            *all.find(|radio| radio.board == board).unwrap()
+        };
+        let access = find("x7access");
+        let number = |letter| access.switch_number(letter);
+        assert_eq!(number(SwitchLetter::D), Some(3));
+        assert_eq!(number(SwitchLetter::E), None);
+        assert_eq!(number(SwitchLetter::F), Some(4));
+        assert_eq!(number(SwitchLetter::I), Some(6));
+        assert_eq!(access.switch_count(), 7);
+        let set = |_: &str, _: &str, _: &str| Some("3POS".to_owned());
+        let hardware = Hardware::new(access, set, OtherSettings::default());
+        assert_eq!(hardware.switch(SwitchLetter::E), SwitchType::None);
+        assert_eq!(hardware.switches().count(), 7);
+
+        assert_eq!(GX12.button_count(), 8);
+        assert_eq!(GX12.button_switch(6), None);
+        assert_eq!(GX12.button_switch(7), Some(SwitchLetter::D));
+        assert_eq!(GX12.button_switch(8), Some(SwitchLetter::A));
+        assert_eq!(GX12.button_switch(9), None);
+        assert_eq!(T15.button_count(), T15.buttons);
+        assert_eq!(GX12.switch_number(SwitchLetter::D), Some(3));
+    }
+
+    #[test]
+    fn functions_follow_the_radio() {
+        let offers = |radio, action| {
+            let set = |_: &str, _: &str, _: &str| None;
+            let settings = OtherSettings {
+                has_key_lock: true,
+                ..OtherSettings::default()
+            };
+            Hardware::new(radio, set, settings).offers(&Action::Plain(action))
+        };
+        assert!(offers(&T15, PlainAction::DisableTouch));
+        assert!(!offers(&GX12, PlainAction::DisableTouch));
+        assert!(offers(&GX12, PlainAction::DisableKeys));
+        assert!(offers(&GX12, PlainAction::DisableAmplifier));
+        let x9e = RadioType::DESCRIBED.iter().find(|r| r.board == "x9e");
+        assert!(!offers(x9e.unwrap(), PlainAction::DisableAmplifier));
     }
 
     #[test]

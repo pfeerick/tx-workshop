@@ -84,7 +84,7 @@ fn channel_orders_follow_the_sticks() {
     let orders = NewCard::channel_orders(&T15);
     assert_eq!(orders.len(), 24);
     assert_eq!((&*orders[0], &*orders[17]), ("RETA", "TAER"));
-    let mut radios = RadioType::ALL.iter();
+    let mut radios = RadioType::DESCRIBED.iter();
     let car = radios.find(|radio| radio.is_for_cars()).unwrap();
     assert_eq!(NewCard::channel_orders(car), ["ST, TH", "TH, ST"]);
 }

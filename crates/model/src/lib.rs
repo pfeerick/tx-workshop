@@ -36,6 +36,7 @@ mod names;
 mod new_card;
 mod output;
 mod part;
+mod plain_radio_list;
 mod preflight;
 mod radio;
 mod radio_list;
@@ -101,7 +102,7 @@ pub use preflight::{
     CheckEdit, CheckedSwitch, KNOB_CHECK_STEPS, KnobCheck, KnobChecks, PreflightChecks,
 };
 pub use radio::{RadioSettings, STICK_MODES, Setting, SettingGroup};
-pub use radios::{Hardware, KnobPlace, KnobType, RadioType, SwitchType, T15, TX16S_MK3};
+pub use radios::{GX12, Hardware, KnobPlace, KnobType, RadioType, SwitchType, T15, TX16S_MK3};
 pub use setup::{
     ModelSetup, SetupEdit, StickFilter, TrimDisplay, TrimStep, throttle_source_choices,
 };

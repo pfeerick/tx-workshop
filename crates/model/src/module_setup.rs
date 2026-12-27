@@ -722,7 +722,7 @@ fn dsm_bit(setting: ModuleSetting) -> Option<i32> {
 /// speed it is.
 fn speeds(radio: &RadioType) -> SettingValues {
     let names = ["115k", "400k", "921k", "1.87M", "3.75M", "5.25M"];
-    let keeps_all = radio.sensors > 60;
+    let keeps_all = radio.global_variables > 9;
     let number = |index: i32| match radio.modules.speeds {
         SpeedOrder::From115k => index,
         SpeedOrder::From400k => (index + 5) % 6,
@@ -1070,7 +1070,7 @@ pub(crate) fn is_after_saving(
             }
             // See `speeds`.
             "mod.crsf.telemetryBaudrate" => {
-                radio.sensors <= 60
+                radio.global_variables <= 9
                     && text == "4"
                     && saved.get(&[entry, "mod", "crsf", "telemetryBaudrate"]) == "3"
             }
@@ -1084,7 +1084,7 @@ mod tests {
     use super::*;
 
     fn names(board: &str) -> Vec<(i32, String)> {
-        let mut radios = RadioType::ALL.iter();
+        let mut radios = RadioType::DESCRIBED.iter();
         let radio = radios.find(|radio| radio.board == board).unwrap();
         match speeds(radio) {
             SettingValues::Choices(choices) => choices,
@@ -1127,20 +1127,12 @@ mod tests {
     /// What the simulated radios offered for the trainer (2026-12-27).
     #[test]
     fn some_radios_take_ppm_in_the_bay() {
-        let radios = RadioType::ALL.iter();
+        let radios = RadioType::DESCRIBED.iter();
         let radios = radios.filter(|radio| radio.modules.has_ppm_trainer_in_bay);
         let mut boards: Vec<_> = radios.map(|radio| radio.board).collect();
         boards.sort_unstable();
-        let expected = [
-            "f16",
-            "t15",
-            "t16",
-            "t18",
-            "tx16s",
-            "x10",
-            "x10express",
-            "x12s",
-        ];
-        assert_eq!(boards, expected);
+        let expected = "boxer f16 gx12 mt12 pocket t12max t14 t15 t16 t18 tx12mk2 tx16s v14 \
+                        v14lcd x10 x10express x12s x7access x9d+2019 x9e zorro";
+        assert_eq!(boards.join(" "), expected);
     }
 }
