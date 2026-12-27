@@ -1064,6 +1064,7 @@ mod tests {
             windows: folder.join("windows.txt"),
             zoom: folder.join("zoom.txt"),
             sections: folder.join("sections.txt"),
+            preferences: folder.join("preferences.txt"),
         };
         if has_module {
             fs::create_dir_all(&places.modules).unwrap();

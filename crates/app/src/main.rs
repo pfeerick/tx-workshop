@@ -36,6 +36,7 @@ mod output_editor;
 mod output_table;
 mod parts;
 mod percent;
+mod preferences;
 mod sections;
 mod session;
 mod simulator_panel;
