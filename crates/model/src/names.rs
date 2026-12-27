@@ -4,6 +4,7 @@
 //!
 //! A name this library doesn't know is kept exactly as it is written.
 
+use std::collections::HashMap;
 use std::fmt;
 
 /// What is known about a name on the Jumper T15.
@@ -173,8 +174,7 @@ impl Source {
 
     /// A short readable name, such as `CH3` or `!GV1`.
     ///
-    /// Inputs show as `I1`. Use [`Model::source_label`](crate::Model::source_label)
-    /// to show their names instead.
+    /// [`SourceNames::label`] adds the name that the person gave it.
     pub fn label(&self) -> String {
         let name = match &self.kind {
             SourceKind::None => "None".to_owned(),
@@ -204,6 +204,40 @@ impl Source {
     pub(crate) fn is_writable(&self) -> bool {
         let name = self.to_string();
         Source::parse(&name) == *self && is_writable_name(&name)
+    }
+}
+
+/// The names that a person gave to sources, such as `Roll` for the first input.
+/// The radio's settings have those of switches and knobs, and a model has those
+/// of its inputs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceNames(HashMap<SourceKind, String>);
+
+impl SourceNames {
+    pub(crate) fn new(names: impl IntoIterator<Item = (SourceKind, String)>) -> SourceNames {
+        let mut all = SourceNames::default();
+        all.extend(names);
+        all
+    }
+
+    pub(crate) fn extend(&mut self, names: impl IntoIterator<Item = (SourceKind, String)>) {
+        let named = names
+            .into_iter()
+            .filter(|(_, name)| !name.trim().is_empty());
+        self.0.extend(named);
+    }
+
+    pub fn get(&self, source: &SourceKind) -> Option<&str> {
+        self.0.get(source).map(String::as_str)
+    }
+
+    /// Both names, such as `!SA Flaps`, or only the source's own if the person
+    /// gave it none.
+    pub fn label(&self, source: &Source) -> String {
+        match self.get(&source.kind) {
+            Some(name) => format!("{} {name}", source.label()),
+            None => source.label(),
+        }
     }
 }
 

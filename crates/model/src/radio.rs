@@ -2,9 +2,10 @@
 
 //! The radio's own settings as readable text. They can't be changed.
 
+use std::collections::HashMap;
 use std::fmt;
 
-use crate::names::{Source, Stick};
+use crate::names::{Source, SourceKind, SourceNames, Stick, SwitchLetter};
 use crate::text::{Line, Node, find, parse, split_lines};
 
 /// Settings that can identify a person.
@@ -59,6 +60,9 @@ pub struct RadioSettings {
     selected_model: Option<String>,
     board: Option<String>,
     stick_mode: Option<u8>,
+    names: SourceNames,
+    /// The types of the switches that have one, by their names in the file.
+    switch_types: HashMap<String, String>,
 }
 
 impl RadioSettings {
@@ -124,6 +128,12 @@ impl RadioSettings {
             stick_mode: text("stickMode")
                 .and_then(|mode| mode.parse().ok())
                 .filter(|mode| *mode < 4),
+            names: SourceNames::new(
+                (file.in_each("switchConfig", "name"))
+                    .chain(file.in_each("potsConfig", "name"))
+                    .map(|(source, name)| (Source::parse(&source).kind, name)),
+            ),
+            switch_types: file.in_each("switchConfig", "type").collect(),
         }
     }
 
@@ -146,6 +156,23 @@ impl RadioSettings {
     pub fn stick_mode(&self) -> Option<u8> {
         self.stick_mode
     }
+
+    /// The names that the person gave the switches, buttons and knobs.
+    pub fn names(&self) -> &SourceNames {
+        &self.names
+    }
+
+    /// Whether a switch goes back up when it is let go. If the file doesn't
+    /// say, this is how the T15 is built: only SF does.
+    pub fn springs_back(&self, switch: SwitchLetter) -> bool {
+        match self
+            .switch_types
+            .get(&SourceKind::Switch(switch).to_string())
+        {
+            Some(kind) => kind == "TOGGLE",
+            None => switch == SwitchLetter::F,
+        }
+    }
 }
 
 struct File<'a> {
@@ -156,6 +183,16 @@ struct File<'a> {
 impl File<'_> {
     fn get(&self, key: &str) -> Option<String> {
         find(self.nodes, key).map(|node| node.text(self.lines))
+    }
+
+    /// One setting of every entry in a list such as `switchConfig`, with the
+    /// entry's key. Leaves out empty ones.
+    fn in_each(&self, list: &str, setting: &'static str) -> impl Iterator<Item = (String, String)> {
+        let entries = find(self.nodes, list).map_or(&[][..], |list| &list.children);
+        entries.iter().filter_map(move |entry| {
+            let text = entry.child_text(self.lines, setting)?;
+            (!text.is_empty()).then_some((entry.key.clone()?, text))
+        })
     }
 
     fn number(&self, key: &str) -> Option<i64> {

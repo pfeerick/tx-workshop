@@ -16,6 +16,14 @@ currModelFilename: model1.yml
 stickMode: 1
 lightAutoOff: 2
 somethingNew: 7
+switchConfig:
+   SA:
+      type: 3POS
+      name: Flaps
+   SE:
+      type: TOGGLE
+   SF:
+      type: 2POS
 ";
 
 const MODEL: &str = "\
@@ -76,6 +84,13 @@ impl TestCard {
 
     pub fn read(&self) -> String {
         fs::read_to_string(self.path()).unwrap()
+    }
+
+    /// Changes the radio's settings.
+    pub fn change_radio(&self, from: &str, to: &str) {
+        assert!(RADIO.contains(from));
+        let path = self.folder.join("RADIO/radio.yml");
+        fs::write(path, RADIO.replace(from, to)).unwrap();
     }
 
     pub fn write(&self, text: &str) {

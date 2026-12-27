@@ -2,36 +2,30 @@
 
 //! Mixes in words.
 
-use tx_workshop_model::{Amount, Mix, Model, Multiplex, Source, TimeUnit};
+use tx_workshop_model::{Amount, Mix, Model, Multiplex, SourceNames, TimeUnit};
 
 use crate::times::seconds;
 
-/// A mix with the texts that need the model's input names.
+/// A mix with the texts that need the names that the person gave to sources.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub mix: Mix,
     /// The first line of its channel, which sets the value.
     pub first: bool,
+    /// The source's own name, such as `I1`.
     pub source: String,
+    /// The name that the person gave the source.
+    pub source_name: Option<String>,
     pub weight: String,
     pub offset: String,
 }
 
-pub fn lines(model: &Model) -> Vec<Line> {
-    // Looking up a name reads the whole file, so do it once.
-    let inputs = model.inputs();
-    let source_label = |source: &Source| match &source.kind {
-        tx_workshop_model::SourceKind::Input(number) => match inputs.get(number) {
-            Some(name) if !name.is_empty() => {
-                format!("{}{name}", if source.inverted { "!" } else { "" })
-            }
-            _ => source.label(),
-        },
-        _ => source.label(),
-    };
+/// `radio_names` are the ones in the radio's settings.
+pub fn lines(model: &Model, radio_names: &SourceNames) -> Vec<Line> {
+    let names = model.source_names(radio_names);
     let amount = |amount: &Amount| match amount {
         Amount::Percent(percent) => format!("{percent}%"),
-        Amount::Source(source) => source_label(source),
+        Amount::Source(source) => names.label(source),
     };
     let mut previous = None;
     model
@@ -39,7 +33,8 @@ pub fn lines(model: &Model) -> Vec<Line> {
         .into_iter()
         .map(|mix| Line {
             first: previous.replace(mix.channel) != Some(mix.channel),
-            source: source_label(&mix.source),
+            source: mix.source.label(),
+            source_name: names.get(&mix.source.kind).map(str::to_owned),
             weight: amount(&mix.weight),
             offset: amount(&mix.offset),
             mix,
@@ -114,12 +109,11 @@ fn flight_modes(modes: &[bool]) -> Option<String> {
 /// The whole mix on one line.
 pub fn summary(line: &Line) -> String {
     let mix = &line.mix;
-    let mut parts = vec![format!(
-        "{} {} × {}",
-        combine(line),
-        line.source,
-        line.weight
-    )];
+    let source = match &line.source_name {
+        Some(name) => format!("{} {name}", line.source),
+        None => line.source.clone(),
+    };
+    let mut parts = vec![format!("{} {source} × {}", combine(line), line.weight)];
     if mix.offset != Amount::Percent(0) {
         parts.push(format!("offset {}", line.offset));
     }
@@ -167,6 +161,8 @@ pub fn differences(mine: &[Line], theirs: &[Line]) -> Vec<Difference> {
 
 #[cfg(test)]
 mod tests {
+    use tx_workshop_model::RadioSettings;
+
     use super::*;
 
     // Written for this test. Nothing in it comes from a radio.
@@ -197,16 +193,18 @@ mixData:
 ";
 
     fn model(text: &str) -> Vec<Line> {
-        lines(&Model::from_bytes("model1.yml", text.into()))
+        let radio = "switchConfig:\n  SA:\n    name: Flaps\n  SB:\n    name: \"\"\n";
+        let radio = RadioSettings::from_bytes(radio.as_bytes());
+        lines(&Model::from_bytes("model1.yml", text.into()), radio.names())
     }
 
     #[test]
     fn describes_every_setting() {
         let lines = model(MODEL);
-        assert_eq!(summary(&lines[0]), "Sets Roll × 100%");
+        assert_eq!(summary(&lines[0]), "Sets I1 Roll × 100%");
         assert_eq!(
             summary(&lines[1]),
-            "Multiplies SA × GV1, offset -5%, when SB down, Only in FM0, Delay up 0.5 s, \
+            "Multiplies SA Flaps × GV1, offset -5%, when SB down, Only in FM0, Delay up 0.5 s, \
              Slow down 0.12 s, No trim, Warning sound 2, “Extra”"
         );
     }
@@ -219,6 +217,6 @@ mixData:
         let differences = differences(&mine, &theirs);
         assert_eq!(differences.len(), 1);
         assert_eq!(differences[0].channel, "CH1");
-        assert_eq!(differences[0].theirs[0], "Sets Roll × 80%");
+        assert_eq!(differences[0].theirs[0], "Sets I1 Roll × 80%");
     }
 }

@@ -174,6 +174,7 @@ impl MixTable {
                     .pr_2()
                     .child(
                         div()
+                            .when(line.source_name.is_some(), |cell| cell.flex_none())
                             .truncate()
                             .when(mix.source.is_none(), |cell| cell.text_color(muted))
                             .when(!mix.source.is_none(), |cell| {
@@ -185,6 +186,14 @@ impl MixTable {
                                 line.source.clone()
                             }),
                     )
+                    .children(line.source_name.clone().map(|name| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(muted)
+                            .child(name)
+                    }))
                     .children(warning(index, line, cx)),
             )
             .child(

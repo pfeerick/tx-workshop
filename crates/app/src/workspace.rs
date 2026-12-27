@@ -308,14 +308,14 @@ impl MainWindow {
 
     fn show(&mut self, contents: Contents, window: &mut Window, cx: &mut Context<Self>) {
         self.notice = None;
-        let stick_mode = contents.settings.stick_mode();
+        let settings = contents.settings.clone();
         let model = contents.model.map_err(|error| sentence(&error));
         self.open = Some(Open {
             card: contents.card,
             board: contents.settings.board().map(str::to_owned),
             settings: cx.new(|_| SettingsView::new(contents.settings)),
             model: model.map(|model| {
-                let document = cx.new(|_| Document::new(model));
+                let document = cx.new(|_| Document::new(model, settings.names().clone()));
                 OpenModel {
                     table: cx.new(|cx| MixTable::new(document.clone(), cx)),
                     _observer: cx.observe_in(&document, window, |this, _, window, cx| {
@@ -331,7 +331,7 @@ impl MainWindow {
             Some((open.card.folder().to_owned(), model.document.clone()))
         });
         self.simulator.update(cx, |simulator, cx| {
-            simulator.show_model(opened, stick_mode, cx);
+            simulator.show_model(opened, &settings, cx);
         });
         window.set_window_edited(false);
     }
@@ -384,7 +384,7 @@ impl MainWindow {
             }
         };
         let has_changes = self.has_changes(cx);
-        let Some(open) = &mut self.open else { return };
+        let Some(open) = &self.open else { return };
         let same_model = match (&open.model, &contents.model) {
             (Ok(open), Ok(new)) => open.document.read(cx).model().path() == new.path(),
             _ => false,
@@ -405,14 +405,26 @@ impl MainWindow {
             } else {
                 None
             };
-            open.settings
-                .update(cx, |view, cx| view.show(contents.settings, cx));
+            self.show_settings(contents.settings, cx);
         } else if same_model && matches!(on_disk, Some(Ok(DiskState::Same))) {
-            open.settings
-                .update(cx, |view, cx| view.show(contents.settings, cx));
+            self.show_settings(contents.settings, cx);
         } else {
             self.show(contents, window, cx);
         }
+    }
+
+    /// Shows the radio's settings again after they changed on the card.
+    fn show_settings(&mut self, settings: RadioSettings, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        if let Ok(model) = &open.model {
+            model.document.update(cx, |document, cx| {
+                document.set_radio_names(settings.names());
+                cx.notify();
+            });
+        }
+        self.simulator
+            .update(cx, |simulator, cx| simulator.show_settings(&settings, cx));
+        open.settings.update(cx, |view, cx| view.show(settings, cx));
     }
 
     fn save(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
@@ -538,8 +550,8 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         let Some(open) = self.model() else { return };
-        let differences =
-            describe::differences(open.document.read(cx).lines(), &describe::lines(other));
+        let document = open.document.read(cx);
+        let differences = describe::differences(document.lines(), &document.lines_of(other));
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
@@ -1019,6 +1031,31 @@ pub(crate) mod tests {
         document(main, cx).read_with(cx, |document, _| {
             document.lines().iter().map(|l| l.weight.clone()).collect()
         })
+    }
+
+    pub fn look_for_changes(main: &Entity<MainWindow>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| main.update(cx, |main, cx| main.look_for_changes(window, cx)));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn new_names_on_the_card_show_in_the_table(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (main, cx) = open(&card, cx);
+        let names = |cx: &mut VisualTestContext| {
+            document(&main, cx).read_with(cx, |document, _| {
+                let names = document.lines().iter().map(|l| l.source_name.clone());
+                names.collect::<Vec<_>>()
+            })
+        };
+        let named = |name: &str| Some(name.to_owned());
+        assert_eq!(names(cx), [named("Roll"), named("Flaps"), None]);
+        // Unsaved changes keep the mixes, but not the old names.
+        set_first_weight(&main, 60, cx);
+        card.change_radio("Flaps", "Brakes");
+        look_for_changes(&main, cx);
+        assert_eq!(names(cx), [named("Roll"), named("Brakes"), None]);
+        assert_eq!(weights(&main, cx)[0], "60%");
     }
 
     pub fn has_dialog(cx: &mut VisualTestContext) -> bool {

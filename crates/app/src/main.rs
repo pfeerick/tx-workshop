@@ -20,8 +20,45 @@ mod test_card;
 mod times;
 mod workspace;
 
+use std::borrow::Cow;
+
+use gpui::{AssetSource, Result, SharedString};
+
+gpui_kit_assets::icon_assets!(MoreIcons, [Lock, LockOpen]);
+
+/// The icons that the library's own controls use, and ours.
+struct Icons;
+
+impl AssetSource for Icons {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        match MoreIcons.load(path)? {
+            Some(icon) => Ok(Some(icon)),
+            None => gpui_kit_assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut icons = gpui_kit_assets::Assets.list(path)?;
+        icons.extend(MoreIcons.list(path)?);
+        Ok(icons)
+    }
+}
+
 fn main() {
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::Assets)
+        .with_assets(Icons)
         .run(app::start);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_app_has_the_icons_that_it_names() {
+        for icon in ["lock", "lock-open", "plus"] {
+            let icon = Icons.load(&format!("icons/{icon}.svg")).unwrap();
+            assert!(icon.is_some());
+        }
+    }
 }

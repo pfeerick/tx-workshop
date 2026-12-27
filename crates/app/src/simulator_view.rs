@@ -8,7 +8,7 @@ use gpui::{
     SharedString, Styled, Window, canvas, div, img, prelude::*, px, relative,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, Selectable, Sizable,
+    ActiveTheme, Disableable, Icon, Selectable, Sizable,
     button::{Button, ButtonGroup, ButtonVariants},
     h_flex,
     scroll::ScrollableElement,
@@ -682,6 +682,8 @@ impl SimulatorPanel {
         };
         let now = self.controls.switch(switch);
         let name = format!("{switch:?}");
+        let springs_back = self.springs_back(switch);
+        let held = self.is_held(switch);
         let panel = cx.entity().downgrade();
         let control = ButtonGroup::new(SharedString::from(format!("switch-{name}")))
             .outline()
@@ -689,21 +691,50 @@ impl SimulatorPanel {
             .xsmall()
             .layout(gpui::Axis::Vertical)
             .children(positions.iter().map(|(label, position)| {
-                Button::new(*label)
+                let button = Button::new(*label)
                     .label(*label)
                     .accessibility_label(format!("{name} {position:?}"))
-                    .selected(now == *position)
-            }))
-            .on_click(move |selected: &Vec<usize>, _, cx| {
-                if let Some((_, position)) = selected.first().and_then(|at| positions.get(*at)) {
-                    let _ = panel.update(cx, |this, cx| this.set_switch(switch, *position, cx));
+                    .debug_selector(|| format!("{name}-{position:?}"))
+                    .selected(now == *position);
+                if springs_back && !held {
+                    momentary(button, switch, *position, cx)
+                } else {
+                    button
                 }
+            }))
+            .when(!springs_back || held, |group| {
+                group.on_click(move |selected: &Vec<usize>, _, cx| {
+                    if let Some((_, position)) = selected.first().and_then(|at| positions.get(*at))
+                    {
+                        let _ = panel.update(cx, |this, cx| this.set_switch(switch, *position, cx));
+                    }
+                })
             });
+        let lock = springs_back.then(|| {
+            let icon = match held {
+                true => "icons/lock.svg",
+                false => "icons/lock-open.svg",
+            };
+            Button::new(SharedString::from(format!("hold-{name}")))
+                .icon(Icon::empty().path(icon))
+                .xsmall()
+                .ghost()
+                .selected(held)
+                .toggled(held)
+                .accessibility_label(format!("Hold {name}"))
+                .debug_selector(|| format!("hold-{name}"))
+                .tooltip(match held {
+                    true => format!("{name} stays where you put it. Click to let it spring back."),
+                    false => format!("{name} springs back up. Click to make it stay."),
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.set_held(switch, !held, cx)))
+        });
         v_flex()
             .items_center()
             .gap_1()
             .child(div().text_xs().child(name))
             .child(control)
+            .children(lock)
     }
 
     fn custom_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -804,4 +835,40 @@ fn note(text: impl Into<SharedString>, is_error: bool, cx: &App) -> gpui::Div {
 
 fn percent(value: i16) -> String {
     format!("{:.0}%", f32::from(value) / 10.24)
+}
+
+/// Makes a button hold a switch in a position only while it is pressed.
+fn momentary(
+    button: Button,
+    switch: Switch,
+    position: Position,
+    cx: &mut Context<SimulatorPanel>,
+) -> Button {
+    button
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| this.press_switch(switch, position, cx)),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| this.release_switch(switch, cx)),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| this.release_switch(switch, cx)),
+        )
+        .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                this.press_switch(switch, position, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .on_key_up(cx.listener(move |this, event: &gpui::KeyUpEvent, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                this.release_switch(switch, cx);
+            }
+        }))
+        // A screen reader's click presses and lets go of the mouse, but only if
+        // the button says that it takes clicks.
+        .on_click(|_, _, _| {})
 }

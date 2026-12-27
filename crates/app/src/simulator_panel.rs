@@ -13,7 +13,7 @@ use gpui::{
     App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, PathPromptOptions, RenderImage,
     SharedString, Subscription, Task, WeakEntity, Window, prelude::*,
 };
-use tx_workshop_model::Model;
+use tx_workshop_model::{Model, RadioSettings, SwitchLetter};
 use tx_workshop_simulator::{
     Analog, Controls, DOWNLOAD_ADDRESS, Event, Firmware, Key, ModuleStore, Position, Screen, Switch,
 };
@@ -96,6 +96,12 @@ pub struct SimulatorPanel {
     generation: u64,
     pub(crate) controls: Controls,
     pub(crate) hold_sticks: bool,
+    /// Which switches go back up when they are let go.
+    springs_back: [bool; 6],
+    /// Which of those stay where they are put.
+    held: [bool; 6],
+    /// The switches that are held down, and since when.
+    held_down: HashMap<Switch, Instant>,
     drag: Option<Drag>,
     /// When the finger went down on the radio's screen.
     touched: Option<Instant>,
@@ -143,6 +149,9 @@ impl SimulatorPanel {
             generation: 0,
             controls: Controls::default(),
             hold_sticks: false,
+            springs_back: [false; 6],
+            held: [false; 6],
+            held_down: HashMap::new(),
             drag: None,
             touched: None,
             pressed: HashMap::new(),
@@ -193,7 +202,7 @@ impl SimulatorPanel {
     pub fn show_model(
         &mut self,
         opened: Option<(PathBuf, Entity<Document>)>,
-        stick_mode: Option<u8>,
+        settings: &RadioSettings,
         cx: &mut Context<Self>,
     ) {
         let path = opened
@@ -203,7 +212,8 @@ impl SimulatorPanel {
         if !same {
             self.reset(cx);
             self.error = None;
-            self.stick_mode = stick_mode.unwrap_or(1);
+            self.stick_mode = settings.stick_mode().unwrap_or(1);
+            self.held = [false; 6];
             self.controls = Controls::default();
             self.controls.set_analog(self.throttle(), -1024);
         }
@@ -212,7 +222,17 @@ impl SimulatorPanel {
             folder,
             document,
         });
+        self.show_settings(settings, cx);
         self.compare(cx);
+    }
+
+    /// Follows the settings that decide how the switches work.
+    pub fn show_settings(&mut self, settings: &RadioSettings, cx: &mut Context<Self>) {
+        for (switch, letter) in SWITCHES.into_iter().zip(SwitchLetter::ALL) {
+            self.springs_back[switch as usize] = settings.springs_back(letter);
+            self.spring_back(switch, cx);
+        }
+        cx.notify();
     }
 
     /// The stick direction that stays where it is put, as on a real radio.
@@ -608,11 +628,14 @@ impl SimulatorPanel {
         };
         self.changed_channels = match (sent, &self.radio_mixes) {
             (Some(Some(sent)), Some(radio)) => {
-                let channels: Vec<_> =
-                    describe::differences(&describe::lines(sent), &describe::lines(radio))
-                        .into_iter()
-                        .map(|difference| difference.channel)
-                        .collect();
+                let in_words = |model| match &self.model {
+                    Some(open) => open.document.read(cx).lines_of(model),
+                    None => Vec::new(),
+                };
+                let channels: Vec<_> = describe::differences(&in_words(sent), &in_words(radio))
+                    .into_iter()
+                    .map(|difference| difference.channel)
+                    .collect();
                 channels.join(", ")
             }
             _ => String::new(),
@@ -652,6 +675,58 @@ impl SimulatorPanel {
             let _ = radio.simulator.set_switch(switch, position);
         }
         cx.notify();
+    }
+
+    pub(crate) fn springs_back(&self, switch: Switch) -> bool {
+        self.springs_back[switch as usize]
+    }
+
+    pub(crate) fn is_held(&self, switch: Switch) -> bool {
+        self.held[switch as usize]
+    }
+
+    /// Makes a switch that springs back stay where it is put, or lets it go.
+    pub(crate) fn set_held(&mut self, switch: Switch, held: bool, cx: &mut Context<Self>) {
+        self.held[switch as usize] = held;
+        self.spring_back(switch, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn press_switch(
+        &mut self,
+        switch: Switch,
+        position: Position,
+        cx: &mut Context<Self>,
+    ) {
+        // A key that is held down repeats.
+        self.held_down.entry(switch).or_insert_with(Instant::now);
+        if self.controls.switch(switch) != position {
+            self.set_switch(switch, position, cx);
+        }
+    }
+
+    /// Lets go, but not so soon that the radio misses the press.
+    pub(crate) fn release_switch(&mut self, switch: Switch, cx: &mut Context<Self>) {
+        let Some(since) = self.held_down.remove(&switch) else {
+            return;
+        };
+        let rest = SHORTEST_PRESS.saturating_sub(since.elapsed());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(rest).await;
+            let _ = this.update(cx, |this, cx| this.spring_back(switch, cx));
+        })
+        .detach();
+    }
+
+    /// Puts a switch up if nothing keeps it from springing back.
+    fn spring_back(&mut self, switch: Switch, cx: &mut Context<Self>) {
+        if self.springs_back(switch)
+            && !self.is_held(switch)
+            && !self.held_down.contains_key(&switch)
+            && self.controls.switch(switch) != Position::Up
+        {
+            self.set_switch(switch, Position::Up, cx);
+        }
     }
 
     pub(crate) fn scroll(&mut self, steps: i32) {
@@ -938,6 +1013,54 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains(from));
         fs::write(&path, text.replacen(from, to, 1)).unwrap();
+    }
+
+    #[gpui::test]
+    async fn switches_spring_back_unless_held(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (main, panel, cx) = open(&card, true, cx);
+        switch_on(&panel, cx);
+        let place = |selector, cx: &mut VisualTestContext| {
+            cx.debug_bounds(selector).expect(selector).center()
+        };
+        let click = |selector, cx: &mut VisualTestContext| {
+            let place = place(selector, cx);
+            cx.simulate_click(place, Modifiers::none());
+        };
+        let position = |switch, cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(SHORTEST_PRESS);
+            cx.run_until_parked();
+            panel.read_with(cx, |panel, _| {
+                let position = panel.controls.switch(switch);
+                let radio = panel.radio.as_ref().unwrap();
+                assert_eq!(radio.simulator.controls().switch(switch), position);
+                position
+            })
+        };
+
+        // SE springs back in this card's settings, and SF doesn't.
+        let down = place("SE-Down", cx);
+        cx.simulate_mouse_down(down, MouseButton::Left, Modifiers::none());
+        assert_eq!(position(Switch::SE, cx), Position::Down);
+        let away = point(down.x + px(90.), down.y);
+        cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
+        assert_eq!(position(Switch::SE, cx), Position::Up);
+        click("SF-Down", cx);
+        assert_eq!(position(Switch::SF, cx), Position::Down);
+        assert_eq!(cx.debug_bounds("hold-SF"), None);
+
+        // Locked, it stays until it is unlocked.
+        click("hold-SE", cx);
+        click("SE-Down", cx);
+        assert_eq!(position(Switch::SE, cx), Position::Down);
+        click("hold-SE", cx);
+        assert_eq!(position(Switch::SE, cx), Position::Up);
+
+        // The settings can change while the radio is on.
+        card.change_radio("type: 2POS", "type: TOGGLE");
+        main_window::look_for_changes(&main, cx);
+        assert_eq!(position(Switch::SF, cx), Position::Up);
+        assert!(cx.debug_bounds("hold-SF").is_some());
     }
 
     #[gpui::test]

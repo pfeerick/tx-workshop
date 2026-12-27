@@ -2,7 +2,7 @@
 
 //! The open model, with undo and redo.
 
-use tx_workshop_model::{Error, MixId, Model};
+use tx_workshop_model::{Error, MixId, Model, SourceNames};
 
 use crate::describe::{Line, lines};
 
@@ -21,6 +21,8 @@ pub enum Field {
 
 pub struct Document {
     model: Model,
+    /// The names in the radio's settings.
+    radio_names: SourceNames,
     lines: Vec<Line>,
     undo: Vec<Model>,
     redo: Vec<Model>,
@@ -28,10 +30,11 @@ pub struct Document {
 }
 
 impl Document {
-    pub fn new(model: Model) -> Document {
+    pub fn new(model: Model, radio_names: SourceNames) -> Document {
         Document {
-            lines: lines(&model),
+            lines: lines(&model, &radio_names),
             model,
+            radio_names,
             undo: Vec::new(),
             redo: Vec::new(),
             typing: None,
@@ -44,6 +47,23 @@ impl Document {
 
     pub fn lines(&self) -> &[Line] {
         &self.lines
+    }
+
+    /// Another copy of the model in words, with the same names as this one.
+    pub fn lines_of(&self, other: &Model) -> Vec<Line> {
+        lines(other, &self.radio_names)
+    }
+
+    /// The names of this model's sources.
+    pub fn source_names(&self) -> SourceNames {
+        self.model.source_names(&self.radio_names)
+    }
+
+    pub fn set_radio_names(&mut self, names: &SourceNames) {
+        if self.radio_names != *names {
+            self.radio_names = names.clone();
+            self.lines = lines(&self.model, &self.radio_names);
+        }
     }
 
     pub fn line(&self, id: MixId) -> Option<&Line> {
@@ -116,7 +136,7 @@ impl Document {
         if changed.to_bytes() != self.model.to_bytes() {
             self.undo.push(std::mem::replace(&mut self.model, changed));
             self.redo.clear();
-            self.lines = lines(&self.model);
+            self.lines = lines(&self.model, &self.radio_names);
         }
         Ok(result)
     }
@@ -137,7 +157,7 @@ impl Document {
 
     fn after_step(&mut self) {
         self.typing = None;
-        self.lines = lines(&self.model);
+        self.lines = lines(&self.model, &self.radio_names);
     }
 
     /// Continues from the file as it is now. `sent` is the content that was
@@ -208,7 +228,7 @@ mod tests {
     #[test]
     fn undoes_typing_in_one_step() {
         let card = TestCard::new();
-        let mut document = Document::new(card.model());
+        let mut document = Document::new(card.model(), SourceNames::default());
         let original = document.model().to_bytes();
         for percent in [5, 50, 5] {
             set_weight(&mut document, percent);
@@ -228,7 +248,7 @@ mod tests {
     #[test]
     fn cancelled_typing_leaves_the_old_value() {
         let card = TestCard::new();
-        let mut document = Document::new(card.model());
+        let mut document = Document::new(card.model(), SourceNames::default());
         let id = document.lines()[0].mix.id;
         set_weight(&mut document, 60);
         document.cancel_typing(id, Field::Offset);
@@ -242,7 +262,7 @@ mod tests {
     #[test]
     fn a_failed_or_empty_edit_leaves_no_step() {
         let card = TestCard::new();
-        let mut document = Document::new(card.model());
+        let mut document = Document::new(card.model(), SourceNames::default());
         let id = document.lines()[0].mix.id;
         let edit = |percent| {
             move |model: &mut Model| model.edit_mix(id, MixEdit::Weight(Amount::Percent(percent)))
@@ -256,7 +276,7 @@ mod tests {
     fn undo_after_saving_can_be_saved_again() {
         let card = TestCard::new();
         let original = card.read();
-        let mut document = Document::new(card.model());
+        let mut document = Document::new(card.model(), SourceNames::default());
         set_weight(&mut document, 70);
         let sent = document.model().clone();
         let mut saved = sent.clone();
@@ -280,7 +300,7 @@ mod tests {
     #[test]
     fn undo_brings_back_mixes_replaced_from_disk() {
         let card = TestCard::new();
-        let mut document = Document::new(card.model());
+        let mut document = Document::new(card.model(), SourceNames::default());
         set_weight(&mut document, 70);
         card.write(&card.read().replace("weight: 50", "weight: 25"));
         document.take_from_disk(card.model());

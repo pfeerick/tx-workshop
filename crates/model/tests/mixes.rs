@@ -116,7 +116,8 @@ fn reads_mixes() {
     assert_eq!(model.inputs()[&0], "Roll");
     let mixes = model.mixes();
     assert_eq!(mixes.len(), 3);
-    assert_eq!(model.source_label(&mixes[0].source), "Roll");
+    let names = model.source_names(&SourceNames::default());
+    assert_eq!(names.label(&mixes[0].source), "I1 Roll");
     assert_eq!(mixes[0].name, "first");
     assert!(mixes[0].has_curve);
     assert!(mixes[0].includes_trim);

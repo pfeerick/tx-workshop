@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Error;
 use crate::mix::{Item, Mix, MixEdit, MixId, VALUES};
-use crate::names::{Source, SourceKind, Stick, SwitchLetter};
+use crate::names::{Source, SourceKind, SourceNames, Stick, SwitchLetter};
 use crate::storage::{read_settled, replace};
 use crate::text::{Line, Node, Style, find, join_lines, parse, split_lines};
 
@@ -207,16 +207,12 @@ impl Model {
         kinds.into_iter().map(Source::from).collect()
     }
 
-    /// Like [`Source::label`], with the names of the model's inputs.
-    pub fn source_label(&self, source: &Source) -> String {
-        if let SourceKind::Input(number) = source.kind
-            && let Some(name) = self.inputs().get(&number)
-            && !name.is_empty()
-        {
-            let not = if source.inverted { "!" } else { "" };
-            return format!("{not}{name}");
-        }
-        source.label()
+    /// The names that the person gave this model's inputs, and those in `radio`.
+    /// This reads the whole file, so keep the result for a list of mixes.
+    pub fn source_names(&self, radio: &SourceNames) -> SourceNames {
+        let mut names = radio.clone();
+        names.extend((self.inputs().into_iter()).map(|(n, name)| (SourceKind::Input(n), name)));
+        names
     }
 
     /// The mixes in channel order.
