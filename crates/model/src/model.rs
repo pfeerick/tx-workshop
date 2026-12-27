@@ -61,6 +61,7 @@ use crate::storage::{read_settled, replace};
 use crate::telemetry::{
     Calculation, SENSOR_DATA, Sensor, SensorEdit, SensorKind, TelemetryEdit, TelemetrySetup,
 };
+use crate::telemetry_screen::{TELEMETRY_SCREEN_DATA, TelemetryScreen, TelemetryScreenEdit};
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
 use crate::timer::{TIMER_DATA, TIMERS, Timer, TimerEdit};
 use crate::trainer::{TRAINER_DATA, Trainer, TrainerEdit, TrainerMode};
@@ -69,7 +70,7 @@ use crate::widget::WidgetTypes;
 use crate::{
     button, custom_curve, flight_mode, global_variable, helicopter, input, logical_switch,
     main_screen, mix, mixer_script, module_setup, output, page, preflight, setup, special_function,
-    telemetry, timer, trainer, usb_joystick,
+    telemetry, telemetry_screen, timer, trainer, usb_joystick,
 };
 
 pub const CHANNELS: u32 = 32;
@@ -205,7 +206,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 63] = [
+static KINDS: [(Part, Kind); 64] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -272,6 +273,10 @@ static KINDS: [(Part, Kind); 63] = [
     (Part::MainScreens, Kind::Section(&SCREEN_DATA)),
     (Part::MainScreens, Kind::Section(&TOP_BAR_DATA)),
     (Part::MainScreens, Kind::Section(&TOP_BAR_SIZES)),
+    (
+        Part::TelemetryScreens,
+        Kind::Section(&TELEMETRY_SCREEN_DATA),
+    ),
 ];
 
 /// A model file, with its mixes, inputs, outputs, curves, flight modes,
@@ -1179,7 +1184,7 @@ impl Model {
             .flat_map(Block::settings);
         settings.any(|(key, value)| match key.as_str() {
             "swtch" | "crsfArmingTrigger" => is_switch(&Switch::parse(&value)),
-            "name" | "widgetName" | "stringValue" => false,
+            "name" | "widgetName" | "stringValue" | "file" => false,
             _ => (split_values(&value).iter()).any(|name| is_source(&Source::parse(name.trim()))),
         })
     }
@@ -1487,6 +1492,31 @@ impl Model {
         *self.section_mut(&TOP_BAR_DATA) = widgets;
         *self.section_mut(&TOP_BAR_SIZES) = sizes;
         Ok(())
+    }
+
+    /// The telemetry screens of a radio without colour. Empty for other radios.
+    pub fn telemetry_screens(&self, radio: &RadioType) -> Vec<TelemetryScreen> {
+        telemetry_screen::read(self.section(&TELEMETRY_SCREEN_DATA), radio)
+    }
+
+    /// Changes one thing about a telemetry screen, counted from 0.
+    pub fn edit_telemetry_screen(
+        &mut self,
+        screen: usize,
+        edit: &TelemetryScreenEdit,
+        radio: &RadioType,
+    ) -> Result<(), Error> {
+        let limits = self.number_limits();
+        let range = |source: &Source| number_range(Comparison::Above, source, &limits);
+        self.change_section(Part::TelemetryScreens, &TELEMETRY_SCREEN_DATA, |screens| {
+            telemetry_screen::edit(screens, screen, edit, radio, range)
+        })
+    }
+
+    /// The numbers that a bar on a telemetry screen can start and end at, in
+    /// the units of [`comparison_range`](Model::comparison_range).
+    pub fn telemetry_bar_range(&self, source: &Source) -> RangeInclusive<i32> {
+        self.comparison_range(Comparison::Above, source)
     }
 
     /// Changes a section, or leaves it as it was if that fails.
@@ -1850,6 +1880,8 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &R
         .any(|own| own.key == sent.kind.key)
     {
         return main_screen::is_after_saving(sent, saved, entry, radio);
+    } else if sent.kind.key == TELEMETRY_SCREEN_DATA.key {
+        return telemetry_screen::is_after_saving(sent, saved, entry, radio);
     }
     let Ok(number) = entry.parse::<u32>() else {
         return false;
@@ -1936,7 +1968,7 @@ fn find_problem(lines: &[Line], nodes: &[Node], kind: &Kind) -> Option<ProblemKi
             Some(ProblemKind::UnknownCurve)
         }
         Kind::Section(kind)
-            if [&SCREEN_DATA, &TOP_BAR_DATA]
+            if [&SCREEN_DATA, &TOP_BAR_DATA, &TELEMETRY_SCREEN_DATA]
                 .iter()
                 .any(|own| own.key == kind.key)
                 && !is_even(node) =>
