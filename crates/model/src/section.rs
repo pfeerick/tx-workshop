@@ -13,12 +13,25 @@ use crate::text::{
     place_for, set_value,
 };
 
+/// What a section holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Layout {
+    /// A single value of its own.
+    Value,
+    /// Settings, some of which can have settings of their own.
+    Settings,
+    /// Entries with settings, each with its own number.
+    Numbered,
+    /// Entries with settings, each with its own name, such as `SA`.
+    Named,
+}
+
 /// Which section this is, and what the library knows about it.
 #[derive(Debug)]
 pub(crate) struct SectionKind {
     pub key: &'static str,
-    /// The settings of an entry that hold a single value. Empty if the section
-    /// has no entries, only a value of its own.
+    pub layout: Layout,
+    /// The settings of the section or of its entries that hold a single value.
     pub values: &'static [&'static str],
     /// The settings of an entry that hold numbered entries of their own, with
     /// the settings that those have.
@@ -37,6 +50,25 @@ pub(crate) struct SectionKind {
 
 pub(crate) fn plain_number(_: &str, text: &str) -> Option<Vec<u8>> {
     normal_number(text)
+}
+
+/// The setting that an edit changes, and what it becomes.
+pub(crate) type Change = (&'static SectionKind, Vec<String>, String);
+
+impl SectionKind {
+    /// A setting at the top of the file with a single value.
+    pub const fn value(key: &'static str, normal: fn(&str, &str) -> Option<Vec<u8>>) -> Self {
+        SectionKind {
+            key,
+            layout: Layout::Value,
+            values: &[],
+            nested: &[],
+            texts: &[],
+            amounts: &[],
+            written_by_radio: &[],
+            normal,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -86,10 +118,19 @@ impl Section {
 
     /// Why a section can't be edited safely, if it can't.
     pub fn problem(kind: &SectionKind, node: &Node) -> Option<ProblemKind> {
-        if kind.values.is_empty() {
-            return (!node.children.is_empty()).then_some(ProblemKind::BadLayout);
-        }
-        (!has_entries(node, kind.values, kind.nested)).then_some(ProblemKind::BadLayout)
+        let is_good = match kind.layout {
+            Layout::Value => node.children.is_empty(),
+            Layout::Settings => {
+                let mut settings = node.children.iter();
+                node.value.is_none()
+                    && aligned(&node.children)
+                    && settings.all(|setting| is_setting(setting, kind.values, kind.nested))
+            }
+            Layout::Numbered | Layout::Named => {
+                has_entries(node, kind.layout, kind.values, kind.nested)
+            }
+        };
+        (!is_good).then_some(ProblemKind::BadLayout)
     }
 
     pub fn has_changes(&self) -> bool {
@@ -150,7 +191,7 @@ impl Section {
     /// Takes over what another copy of the section means. An entry that means
     /// the same is kept as it is written here.
     pub fn replace(&mut self, other: &Section) {
-        if self.kind.values.is_empty() {
+        if self.kind.layout == Layout::Value {
             if !self.same(other) {
                 self.set(&[], &other.get(&[]));
             }
@@ -172,10 +213,14 @@ impl Section {
     }
 
     pub fn entry_meaning(&self, entry: &str) -> Meaning {
-        let prefix = format!("{entry}.");
         let all = self.meaning().into_iter();
-        all.filter_map(|(path, value)| Some((path.strip_prefix(&prefix)?.to_owned(), value)))
-            .collect()
+        all.filter_map(|(path, value)| {
+            let rest = path.strip_prefix(entry)?;
+            // The entry can also be a setting with a value.
+            let own = rest.is_empty() || rest.starts_with('.');
+            own.then(|| (rest.trim_start_matches('.').to_owned(), value))
+        })
+        .collect()
     }
 
     fn remove_lines(&mut self, entry: &str) {
@@ -202,6 +247,7 @@ impl Section {
         let theirs = other.reader();
         let written = self.kind.written_by_radio.iter();
         let written: Vec<_> = written.map(|key| (*key, self.get(&[entry, key]))).collect();
+        let place = self.reader().node(&[entry]).map(|node| node.line);
         self.remove_lines(entry);
         let Some(node) = theirs.node(&[entry]) else {
             return;
@@ -216,7 +262,8 @@ impl Section {
             .map_or(root.col + self.step, |n| n.col);
         let added = &other.lines[node.line..=node.last_line()];
         let added = indent_again(added, col, self.nested, &self.style);
-        insert_lines(&mut self.lines, place_for(&root, entry), added, &self.style);
+        let place = place.unwrap_or_else(|| place_for(&root, entry));
+        insert_lines(&mut self.lines, place, added, &self.style);
         for (key, value) in written {
             if !value.is_empty() && self.get(&[entry, key]) != value {
                 self.set(&[entry, key], &value);
@@ -225,32 +272,37 @@ impl Section {
     }
 }
 
-/// Whether a setting holds evenly indented entries, each with its own number.
-fn has_entries(
-    node: &Node,
-    values: &[&str],
-    nested: &[(&'static str, &'static [&'static str])],
-) -> bool {
-    let mut numbers = BTreeSet::new();
-    let mut is_new_number = |node: &Node| {
-        let key = node.key.as_deref().unwrap_or_default();
-        let number = key.parse::<u32>().ok();
-        number.is_some_and(|n| n.to_string() == key && numbers.insert(n))
+/// The settings that hold entries of their own, with the settings of those.
+type Nested = [(&'static str, &'static [&'static str])];
+
+/// Whether this is a setting that is written as this library expects.
+fn is_setting(node: &Node, values: &[&str], nested: &Nested) -> bool {
+    let Some(key) = node.key.as_deref() else {
+        return false;
     };
-    let is_setting = |node: &Node| {
-        let Some(key) = node.key.as_deref() else {
-            return false;
+    match nested.iter().find(|(own, _)| *own == key) {
+        Some((_, values)) => has_entries(node, Layout::Numbered, values, &[]),
+        None => node.children.is_empty() || !values.contains(&key),
+    }
+}
+
+/// Whether a setting holds evenly indented entries, each with its own number or
+/// name.
+fn has_entries(node: &Node, layout: Layout, values: &[&str], nested: &Nested) -> bool {
+    let mut keys = BTreeSet::new();
+    let mut is_new = |node: &Node| {
+        let key = node.key.as_deref().unwrap_or_default();
+        let is_good = match layout {
+            Layout::Named => !key.is_empty(),
+            _ => key.parse::<u32>().is_ok_and(|n| n.to_string() == key),
         };
-        match nested.iter().find(|(own, _)| *own == key) {
-            Some((_, values)) => has_entries(node, values, &[]),
-            None => node.children.is_empty() || !values.contains(&key),
-        }
+        is_good && keys.insert(key.to_owned())
     };
     let mut is_entry = |entry: &Node| {
-        is_new_number(entry)
+        is_new(entry)
             && entry.value.is_none()
             && aligned(&entry.children)
-            && entry.children.iter().all(is_setting)
+            && entry.children.iter().all(|setting| is_setting(setting, values, nested))
             // The last of two equal settings counts, but it isn't clear whether
             // the entries of the first one do too.
             && nested.iter().all(|(own, _)| {
@@ -300,7 +352,7 @@ fn meaning_of(kind: &SectionKind, lines: &[Line]) -> Meaning {
             Err(_) => Some(value),
         }
     };
-    if kind.values.is_empty() {
+    if kind.layout == Layout::Value {
         let value = normal("", root.bytes(lines));
         return value
             .map(|value| (String::new(), value))

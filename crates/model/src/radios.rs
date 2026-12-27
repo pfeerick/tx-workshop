@@ -70,7 +70,11 @@ pub struct RadioType {
     /// four sticks.
     pub knobs: &'static [KnobPlace],
     pub trims: u8,
+    /// How many buttons the model can set up, from SW1 on.
+    pub buttons: u8,
     pub global_variables: u8,
+    /// Longest name of a model.
+    pub model_name_bytes: usize,
     /// Longest name of a timer.
     pub timer_name_bytes: usize,
     /// The keys next to the screen, with their numbers in the simulator module.
@@ -95,7 +99,9 @@ pub static T15: RadioType = RadioType {
     ],
     knobs: &[knob(Knob::P1, "S1"), knob(Knob::P2, "S2")],
     trims: 4,
+    buttons: 6,
     global_variables: 9,
+    model_name_bytes: 15,
     timer_name_bytes: 8,
     keys: &[
         ("EXIT", 1),
@@ -143,7 +149,9 @@ pub static TX16S_MK3: RadioType = RadioType {
         },
     ],
     trims: 6,
+    buttons: 6,
     global_variables: 15,
+    model_name_bytes: 15,
     timer_name_bytes: 8,
     keys: &[
         ("RTN", 1),
@@ -244,7 +252,7 @@ impl Hardware {
             let positions = self.switch(letter).positions();
             kinds.extend((positions.iter()).map(|at| SwitchKind::Position(letter, *at)));
         }
-        for number in 1..=6 {
+        for number in 1..=self.radio.buttons {
             kinds.push(SwitchKind::Button { number, on: false });
             kinds.push(SwitchKind::Button { number, on: true });
         }

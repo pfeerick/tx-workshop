@@ -6,7 +6,7 @@ use crate::item::{check_name, normal_number};
 use crate::mix::{shorten, switch_after_saving};
 use crate::names::Switch;
 use crate::radios::RadioType;
-use crate::section::{Reader, Section, SectionKind};
+use crate::section::{Layout, Reader, Section, SectionKind};
 
 pub const TIMERS: usize = 3;
 /// In seconds. The radio's own screen goes further, but such times can come back
@@ -17,6 +17,7 @@ pub const COUNTDOWN_STARTS: [u8; 4] = [5, 10, 20, 30];
 
 pub(crate) const TIMER_DATA: SectionKind = SectionKind {
     key: "timers",
+    layout: Layout::Numbered,
     values: &[
         "name",
         "mode",
