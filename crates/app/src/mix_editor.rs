@@ -12,7 +12,7 @@ use gpui::{
 use gpui_component::{ActiveTheme, Sizable, checkbox::Checkbox, h_flex, select::Select};
 use tx_workshop_model::{
     Amount, CHANNELS, MAX_INPUT_PERCENT, MAX_NAME_BYTES, MAX_PERCENT, Mix, MixEdit, MixId,
-    Multiplex, Source, SourceKind, Switch, SwitchKind,
+    Multiplex, Source, SourceKind, SwitchKind,
 };
 
 use crate::curve_field::{CurveEvent, CurveField, with_amount};
@@ -124,8 +124,8 @@ impl MixEditor {
         let switch = select(switch_choices, current_switch, true, window, cx);
         subscriptions.push(on_choice(&switch, cx, |this: &mut Self, kind, cx| {
             if let Some(mix) = this.mix(cx) {
-                let inverted = mix.switch.inverted && kind != SwitchKind::None;
-                this.set(cx, MixEdit::Switch(Switch { inverted, kind }));
+                let switch = form::chosen_switch(kind, mix.switch.inverted);
+                this.set(cx, MixEdit::Switch(switch));
             }
         }));
 
@@ -335,7 +335,7 @@ impl Render for MixEditor {
             &self.switch,
             "Not",
             mix.switch.inverted,
-            mix.switch.is_none(),
+            form::is_not_off(&mix.switch),
             cx.listener(|this, inverted: &bool, _, cx| {
                 if let Some(mut mix) = this.mix(cx) {
                     mix.switch.inverted = *inverted;

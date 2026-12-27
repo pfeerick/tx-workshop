@@ -133,7 +133,10 @@ impl SectionPage {
         for (page, title) in groups {
             let old = old
                 .iter()
-                .position(|section| section.title == title)
+                .position(|section| {
+                    let is_table = matches!(section.body, Body::Functions { .. });
+                    section.title == title && is_table == (has_table && title == GLOBAL_FUNCTIONS)
+                })
                 .map(|i| old.remove(i));
             self.sections.push(old.unwrap_or_else(|| Section {
                 page: Some(page),
@@ -394,13 +397,26 @@ impl Render for SectionPage {
 
 /// Says what happens to changes of the radio's settings.
 fn radio_note(radio: &Entity<RadioDocument>, cx: &App) -> gpui::Div {
-    let changes = radio.read(cx).file().changes();
-    let note = "Changes here are for the simulated radio only. The app doesn't save them to the \
-                card, so they are gone when you close it.";
+    let file = radio.read(cx).file();
+    let changes = file.changes();
+    let note = match file.is_damaged() {
+        true => {
+            "The radio's settings file, RADIO/radio.yml, is damaged: a part of it is missing, or \
+             it was changed without a new checksum. So nothing can be changed here. If you have \
+             a copy of the file, put it on the card in place of this one."
+        }
+        false => {
+            "Changes here are for the simulated radio only. The app doesn't save them to the \
+             card, so they are gone when you close it."
+        }
+    };
     let line = v_flex()
         .flex_1()
         .min_w_0()
-        .text_color(cx.theme().muted_foreground)
+        .text_color(match file.is_damaged() {
+            true => cx.theme().foreground,
+            false => cx.theme().muted_foreground,
+        })
         .child(note)
         .when(!changes.is_empty(), |line| {
             line.child(format!("Changed: {}", radio_document::names(&changes)))

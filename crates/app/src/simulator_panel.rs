@@ -119,6 +119,9 @@ pub struct SimulatorPanel {
     radio_settings: Option<RadioFile>,
     /// Those that someone changed there and not in the app.
     pub(crate) changed_settings: Vec<RadioChange>,
+    /// Whether the simulated radio's own settings can't be read, for example
+    /// because it stopped while it wrote them.
+    pub(crate) has_damaged_settings: bool,
     /// Whether the app has edits of them that the simulated radio hasn't got.
     pub(crate) has_new_settings: bool,
     pub(crate) sync: Sync,
@@ -230,6 +233,7 @@ impl SimulatorPanel {
             radio_settings: None,
             changed_settings: Vec::new(),
             has_new_settings: false,
+            has_damaged_settings: false,
             sync: Sync::Same,
             changed: String::new(),
             generation: 0,
@@ -384,6 +388,7 @@ impl SimulatorPanel {
         self.radio_settings = None;
         self.changed_settings.clear();
         self.has_new_settings = false;
+        self.has_damaged_settings = false;
         drop_later(self.session.take(), cx);
     }
 
@@ -850,6 +855,14 @@ impl SimulatorPanel {
         let mine = model.radio.read(cx).file();
         let sent = &session.sent_settings;
         let radio = self.radio_settings.as_ref().unwrap_or(sent);
+        self.has_damaged_settings = radio.is_damaged() && !sent.is_damaged();
+        if mine.is_damaged() {
+            // Nothing can be changed here, so there is nothing to ask.
+            self.changed_settings.clear();
+            self.has_new_settings = false;
+            cx.notify();
+            return;
+        }
         self.changed_settings = mine.changes_in_simulator(sent, radio);
         self.has_new_settings = !radio.changes_in_simulator(sent, mine).is_empty();
         cx.notify();
@@ -1630,6 +1643,25 @@ mod tests {
             fs::read(&file).unwrap(),
             on_card,
             "the card stays as it was"
+        );
+
+        // A radio that stopped while it wrote the file gets a whole one.
+        fs::write(&theirs, "board: t15\nspeakerVol\0").unwrap();
+        wait_until("the damage", &panel, cx, |panel| panel.has_damaged_settings);
+        panel.read_with(cx, |panel, _| {
+            assert!(panel.changed_settings.is_empty() && panel.other_model.is_none());
+        });
+        assert!(cx.debug_bounds("restart-damaged").is_some());
+        panel.update(cx, |panel, cx| panel.send(None, false, cx));
+        wait_until("the repair", &panel, cx, |panel| {
+            panel.busy.is_none() && !panel.has_damaged_settings
+        });
+        let repaired = fs::read_to_string(&theirs).unwrap();
+        assert!(repaired.contains("speakerVolume: 3"), "{repaired}");
+        let same = |text: &str| RadioFile::from_bytes("", text.into()).settings();
+        assert_eq!(
+            same(&repaired).selected_model(),
+            same(&text).selected_model()
         );
     }
 

@@ -468,6 +468,9 @@ impl Session {
     }
 
     fn other_model(&self) -> Result<Option<String>> {
+        if self.settings().is_ok_and(|settings| settings.is_damaged()) {
+            return Ok(None);
+        }
         let card = Card::open(self.card.path()).map_err(text)?;
         let selected = card.selected_model_path().map_err(text)?;
         let selected = selected.file_name().unwrap_or_default().to_string_lossy();
@@ -492,18 +495,30 @@ impl Session {
     /// otherwise.
     fn write_settings(&mut self, mine: &RadioFile, discard: bool) -> Result<()> {
         let radio = self.settings().map_err(text)?;
+        if mine.is_damaged() {
+            // The radio made its own.
+            return Ok(());
+        }
         let sent = &self.sent_settings;
         let theirs = mine.changes_in_simulator(sent, &radio);
         let is_same = radio.changes_in_simulator(sent, mine).is_empty();
-        if is_same && (theirs.is_empty() || !discard) {
+        // It would refuse a damaged file, so it gets a whole one.
+        if is_same && (theirs.is_empty() || !discard) && !radio.is_damaged() {
             return Ok(());
         }
         let mut new = mine.clone();
-        if !discard {
+        if !discard && !theirs.is_empty() {
             new.take_over(&theirs, &radio).map_err(text)?;
         }
         Card::open(self.card.path())
-            .and_then(|card| card.use_settings_for_simulator(&new))
+            .and_then(|card| {
+                card.use_settings_for_simulator(&new)?;
+                match radio.is_damaged() {
+                    // It may not say any more which model is selected.
+                    true => card.select_for_simulator(&self.file),
+                    false => Ok(()),
+                }
+            })
             .map_err(text)?;
         self.sent_settings = mine.clone();
         Ok(())

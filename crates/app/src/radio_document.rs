@@ -50,7 +50,13 @@ impl RadioDocument {
         self.on_card = new.clone();
         let settings = new.settings();
         if settings.board() == self.settings.board() {
-            for change in self.file.changes() {
+            let changes = self.file.changes();
+            // Together first, as two ports can only swap in one go.
+            let one_by_one = match new.take_over(&changes, &self.file) {
+                Ok(()) => Vec::new(),
+                Err(_) => changes,
+            };
+            for change in one_by_one {
                 if let Err(error) = new.take_over(&[change], &self.file) {
                     eprintln!("Dropped a change to the radio's settings: {error}");
                 }
@@ -118,6 +124,18 @@ mod tests {
         radio.discard();
         assert!(!radio.file().has_changes());
         assert_eq!(radio.settings().selected_model(), Some("n.yml"));
+
+        // Two ports can only swap together.
+        let ports = "serialPort:\n   AUX1:\n      mode: LUA\n   AUX2:\n      mode: GPS\n";
+        let two = FILE.replace("t15", "tx16smk3") + ports;
+        let mut swapped = RadioDocument::new(file(&two));
+        for (port, mode) in [("AUX2", "NONE"), ("AUX1", "GPS"), ("AUX2", "LUA")] {
+            let path = ["serialPort", port, "mode"].map(str::to_owned);
+            let mode = RadioValue::Choice(mode.into());
+            swapped.set(&path, &mode).unwrap();
+        }
+        assert!(swapped.take_from_disk(file(&two.replace("m.yml", "n.yml"))));
+        assert_eq!(swapped.file().changes().len(), 2);
 
         // Another radio's card in the same place.
         set_volume(&mut radio, 12);

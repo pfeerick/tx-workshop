@@ -494,7 +494,10 @@ impl SimulatorPanel {
                 .iter()
                 .any(|change| change.is_conflict);
             let more = match both {
-                true => " You changed some of them here too, in another way.",
+                true => {
+                    " Using them replaces what you changed here, or what would get the same use as \
+                     another, such as two ports."
+                }
                 false => "",
             };
             let text = format!("The radio's settings were changed on the radio: {names}.{more}");
@@ -512,6 +515,18 @@ impl SimulatorPanel {
                     .on_click(cx.listener(|this, _, _, cx| this.discard_settings(cx))),
             ];
             return Some(question(text.into(), buttons, cx));
+        }
+        if self.has_damaged_settings && self.is_on() {
+            let text = "The simulated radio left its settings damaged, probably because it stopped \
+                        while it wrote them. So the app can't tell what was changed there. It gets \
+                        the settings from the app when it restarts.";
+            let restart = Button::new("restart-damaged")
+                .small()
+                .primary()
+                .label("Restart the radio")
+                .debug_selector(|| "restart-damaged".into())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Send)));
+            return Some(question(text.into(), vec![restart], cx));
         }
         // Sending the table's changes sends these too.
         if !self.is_on() || !self.has_new_settings || self.sync == Sync::TableChanged {

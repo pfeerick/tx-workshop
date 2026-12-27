@@ -9,7 +9,7 @@ use gpui::{
 use gpui_component::{Sizable, select::Select};
 use tx_workshop_model::{
     Amount, INPUTS, InputEdit, InputLine, InputLineId, InputTrim, MAX_INPUT_PERCENT,
-    MAX_NAME_BYTES, MAX_SCALE, Model, Side, Source, SourceKind, Switch, SwitchKind,
+    MAX_NAME_BYTES, MAX_SCALE, Model, Side, Source, SourceKind, SwitchKind,
 };
 
 use crate::curve_field::{CurveEvent, CurveField, with_amount};
@@ -129,8 +129,8 @@ impl InputEditor {
         let switch = select(switch_choices, current_switch, true, window, cx);
         subscriptions.push(on_choice(&switch, cx, |this: &mut Self, kind, cx| {
             if let Some(line) = this.line(cx) {
-                let inverted = line.switch.inverted && kind != SwitchKind::None;
-                this.set(cx, InputEdit::Switch(Switch { inverted, kind }));
+                let switch = form::chosen_switch(kind, line.switch.inverted);
+                this.set(cx, InputEdit::Switch(switch));
             }
         }));
 
@@ -310,7 +310,7 @@ impl Render for InputEditor {
             &self.switch,
             "Not",
             line.switch.inverted,
-            line.switch.is_none(),
+            form::is_not_off(&line.switch),
             cx.listener(|this, inverted: &bool, _, cx| {
                 if let Some(mut line) = this.line(cx) {
                     line.switch.inverted = *inverted;
