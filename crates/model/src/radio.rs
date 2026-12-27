@@ -174,6 +174,8 @@ impl RadioSettings {
                     internal_module: text("internalModule"),
                     has_module_on_aux_port: has_port_for("EXT_MODULE"),
                     has_trainer_on_aux_port: has_port_for("SBUS_TRAINER"),
+                    antenna_mode: text("antennaMode"),
+                    bluetooth_mode: text("bluetoothMode"),
                 },
             ),
         }
@@ -546,8 +548,27 @@ const GROUPS: &[(&str, &[Entry])] = &[
             (
                 "internalModuleBaudrate",
                 "Built-in transmitter speed",
-                |_, v| choose(v, 0, &["400k", "921k", "1.87M", "3.75M", "5.25M", "115k"]),
+                |file, v| Some(file.radio.module_speed(v.parse().ok()?)?.to_owned()),
             ),
+            ("antennaMode", "Built-in transmitter's antenna", |_, v| {
+                let text = match v {
+                    "MODE_INTERNAL" => "Internal",
+                    "MODE_ASK" => "Ask when a model is loaded",
+                    "MODE_PER_MODEL" => "As each model says",
+                    "MODE_EXTERNAL" => "External",
+                    _ => return None,
+                };
+                Some(text.to_owned())
+            }),
+            ("bluetoothMode", "Bluetooth", |_, v| {
+                let text = match v {
+                    "OFF" => "Off",
+                    "TELEMETRY" => "Telemetry to a phone",
+                    "TRAINER" => "Trainer",
+                    _ => return None,
+                };
+                Some(text.to_owned())
+            }),
             ("serialPort", "Serial ports", as_written),
             ("trainer", "Trainer", as_written),
             ("customFn", "Global functions", as_written),

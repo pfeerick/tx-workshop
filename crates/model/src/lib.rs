@@ -86,7 +86,7 @@ pub use module_setup::{
     FailsafeMode, FailsafePosition, MAX_FAILSAFE_POSITION, ModuleEdit, ModuleKind, ModuleSetting,
     ModuleSetup, SettingValues,
 };
-pub use module_type::{Access, ModuleBay, ModuleSupport, ModuleType, SpeedOrder};
+pub use module_type::{Access, Bluetooth, ModuleBay, ModuleSupport, ModuleType, SpeedOrder};
 pub use multi_protocol::{MultiProtocol, ProtocolOption};
 pub use names::{
     Knob, Position, Reading, Source, SourceKind, SourceNames, Stick, Support, Switch, SwitchKind,
