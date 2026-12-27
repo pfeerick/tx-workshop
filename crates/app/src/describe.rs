@@ -5,16 +5,19 @@
 use tx_workshop_model::{
     Amount, BUTTON_GROUPS, Button, Curve, CurveFunction, CustomCurve, DEFAULT_CENTER,
     FailsafePosition, FlightMode, GlobalVariable, Hardware, Helicopter, InputLine, InputTrim,
-    Limit, LogicalSwitch, Mix, Model, ModelSetup, Module, ModuleSetup, Multiplex, Output, Page,
-    PageChoice, Part, PreflightChecks, RadioType, Sensor, Side, Source, SourceKind, SourceNames,
-    SpecialFunction, Support, Switch, TelemetrySetup, TimeUnit, Timer, Trainer, UsbSetup,
+    Limit, LogicalSwitch, Mix, MixerScript, Model, ModelSetup, Module, ModuleSetup, Multiplex,
+    Output, Page, PageChoice, Part, PreflightChecks, RadioType, Sensor, Side, Source, SourceKind,
+    SourceNames, SpecialFunction, Support, Switch, TelemetrySetup, TimeUnit, Timer, Trainer,
+    UsbSetup,
 };
 
 use crate::parts;
 use crate::percent;
 use crate::times::seconds;
 use crate::{buttons, checks, features, heli, model_settings, modules, telemetry, timers, usb};
-use crate::{curves, flight_modes, global_variables, logical_switches, special_functions};
+use crate::{
+    curves, flight_modes, global_variables, logical_switches, mixer_scripts, special_functions,
+};
 
 /// Everything that the app shows of a model.
 #[cfg_attr(test, derive(Clone))]
@@ -44,6 +47,7 @@ pub struct Described {
     pub usb: UsbSetup,
     /// The pages that the radio has, and whether it shows them.
     pub pages: Vec<(Page, PageChoice)>,
+    pub scripts: Vec<MixerScript>,
     pub sensors: Vec<Sensor>,
     pub telemetry: TelemetrySetup,
     /// For each group of buttons, whether one of them always stays on.
@@ -76,6 +80,7 @@ impl Described {
             timers: model.timers(),
             setup: model.setup(radio),
             checks: model.checks(hardware),
+            scripts: model.mixer_scripts(hardware),
             buttons: model.buttons(radio),
             modules: [Module::Internal, Module::External].map(|place| model.module(place)),
             failsafe_positions: model.failsafe_positions(),
@@ -606,6 +611,7 @@ fn texts(model: &Described, part: Part) -> Vec<Text> {
         Part::Helicopter => settings(heli::summaries(model)),
         Part::Usb => settings(usb::summaries(model)),
         Part::Pages => settings(features::summaries(model)),
+        Part::Scripts => settings(mixer_scripts::summaries(model)),
         Part::Telemetry => settings(telemetry::summaries(model)),
         _ => Vec::new(),
     }

@@ -23,7 +23,7 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{
-    Card, DiskState, Error, Model, ModelEntry, Overwrite, Part, RadioSettings, RadioType,
+    Card, DiskState, Error, Model, ModelEntry, Overwrite, Page, Part, RadioSettings, RadioType,
     SaveOutcome, SetupEdit,
 };
 
@@ -49,7 +49,9 @@ use crate::transmitter_form::{FormEvent, TransmitterForm};
 use crate::transmitters::{self, Found, Transmitter};
 use crate::window_place::{Keeper, Which};
 use crate::{buttons, checks, features, heli, model_settings, modules, telemetry, timers, usb};
-use crate::{curves, flight_modes, global_variables, logical_switches, special_functions};
+use crate::{
+    curves, flight_modes, global_variables, logical_switches, mixer_scripts, special_functions,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -88,6 +90,7 @@ enum Screen {
     GlobalVariables,
     LogicalSwitches,
     SpecialFunctions,
+    Scripts,
     Telemetry,
     Models,
     Settings,
@@ -120,6 +123,7 @@ const SCREENS: [(&str, &[(&str, Screen)]); 4] = [
             ("Global variables", Screen::GlobalVariables),
             ("Logical switches", Screen::LogicalSwitches),
             ("Special functions", Screen::SpecialFunctions),
+            ("Mixer scripts", Screen::Scripts),
             ("Telemetry", Screen::Telemetry),
         ],
     ),
@@ -1548,6 +1552,51 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Says so if the radio hides its page for scripts, with a way to change that.
+    fn hidden_scripts(
+        &self,
+        model: &OpenModel,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let hidden = model.document.read(cx).is_hidden(Page::Scripts);
+        hidden.then(|| {
+            h_flex()
+                .px_3()
+                .py_2()
+                .gap_3()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .text_sm()
+                .child(
+                    "The radio hides its page for these scripts with this model. They still run.",
+                )
+                .child(
+                    Button::new("enabled-features")
+                        .small()
+                        .outline()
+                        .label("Enabled features")
+                        .debug_selector(|| "enabled-features".into())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_setup("Enabled features", window, cx);
+                        })),
+                )
+        })
+    }
+
+    /// Goes to a section of Model setup.
+    fn show_setup(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_screen(Screen::Setup, window, cx);
+        let Some(page) = self.model().map(|open| open.setup.clone()) else {
+            return;
+        };
+        page.update(cx, |page, cx| {
+            let titles = page.titles();
+            if let Some(index) = titles.iter().position(|(_, other)| *other == title) {
+                page.jump(index, window, cx);
+            }
+        });
+    }
+
     /// Adds what is on a long page to the list at the side, to jump to.
     fn add_sections(&self, screen: Screen, items: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
         let page = match screen {
@@ -2097,6 +2146,11 @@ impl Render for MainWindow {
             }
             (Some(open), screen) => match &open.model {
                 Ok(model) => match model.table(screen) {
+                    Some(table) if screen == Screen::Scripts => v_flex()
+                        .size_full()
+                        .children(self.hidden_scripts(model, cx))
+                        .child(div().flex_1().min_h_0().child(table.view()))
+                        .into_any_element(),
                     Some(table) => table.view(),
                     None => div().into_any_element(),
                 },
@@ -2190,6 +2244,7 @@ fn screens(
         (Screen::GlobalVariables, &global_variables::PAGE),
         (Screen::LogicalSwitches, &logical_switches::PAGE),
         (Screen::SpecialFunctions, &special_functions::PAGE),
+        (Screen::Scripts, &mixer_scripts::PAGE),
         (Screen::Telemetry, &telemetry::PAGE),
     ];
     let inputs = cx.new(|cx| InputTable::new(document.clone(), cx));
@@ -2223,7 +2278,7 @@ pub fn sentence(error: &Error) -> SharedString {
 pub(crate) mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use tx_workshop_model::{
-        Amount, Limit, MixEdit, ModelOrder, OutputEdit, SetupEdit, T15, TrimStep,
+        Amount, Limit, MixEdit, ModelOrder, OutputEdit, PageChoice, SetupEdit, T15, TrimStep,
     };
 
     use super::*;
@@ -2556,6 +2611,56 @@ pub(crate) mod tests {
         change_labels(&main, CardChange::DeleteLabel("Wings".into()), cx);
         assert_eq!(shown(cx).len(), 3);
         assert_eq!(open_file(&main, cx), "model1.yml");
+    }
+
+    #[gpui::test]
+    async fn lists_mixer_scripts_and_says_when_the_radio_hides_them(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.add_scripts();
+        let (main, cx) = open(&card, cx);
+        show(&main, Screen::Scripts, cx);
+        assert!(cx.debug_bounds("enabled-features").is_none());
+        let first = document(&main, cx).read_with(cx, |document, _| {
+            let rows = (mixer_scripts::PAGE.rows)(document);
+            assert_eq!(rows.len(), 9);
+            rows[0].summary.clone()
+        });
+        assert_eq!(first, "LUA1: gain: Src ---, Gain 100 → OutA, “Tail”");
+
+        click("script-1", cx);
+        type_in("field-Input 2", "150", cx);
+        document(&main, cx).read_with(cx, |document, _| {
+            let script = &document.described().scripts[0];
+            assert!(
+                (mixer_scripts::PAGE.rows)(document)[0]
+                    .summary
+                    .contains("Gain 150")
+            );
+            assert_eq!(script.name, "Tail");
+        });
+        type_in("field-Input 2", "300", cx);
+        assert!(main.read_with(cx, |main, cx| {
+            main.model().unwrap().screen_with_errors(cx) == Some(Screen::Scripts)
+        }));
+        cx.dispatch_action(crate::app::Undo);
+        cx.run_until_parked();
+
+        document(&main, cx).update(cx, |document, cx| {
+            let hide = |model: &mut Model| model.set_page(Page::Scripts, PageChoice::Hide);
+            document.edit(hide).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click("enabled-features", cx);
+        main.read_with(cx, |main, _| assert!(main.screen == Screen::Setup));
+
+        // The script goes from the card while the model still has it.
+        std::fs::remove_file(card.folder.join("SCRIPTS/MIXES/gain.lua")).unwrap();
+        look_for_changes(&main, cx);
+        document(&main, cx).read_with(cx, |document, _| {
+            let warnings = &(mixer_scripts::PAGE.rows)(document)[0].warnings;
+            assert!(warnings[0].contains("gain.lua"), "{warnings:?}");
+        });
     }
 
     #[gpui::test]

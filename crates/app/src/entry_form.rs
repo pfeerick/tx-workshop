@@ -119,6 +119,8 @@ impl Action {
 pub struct Control {
     /// Also tells the controls of a form apart.
     title: &'static str,
+    /// What to call it instead.
+    name: Option<SharedString>,
     kind: Kind,
     /// How wide its list or field is.
     width: Pixels,
@@ -212,7 +214,22 @@ impl Control {
             Kind::Text { .. } => px(92.),
             _ => px(180.),
         };
-        Control { title, kind, width }
+        Control {
+            title,
+            name: None,
+            kind,
+            width,
+        }
+    }
+
+    /// Shows a name that isn't known beforehand in place of the title.
+    pub fn called(mut self, name: String) -> Control {
+        self.name = Some(name.into());
+        self
+    }
+
+    fn label(&self) -> SharedString {
+        self.name.clone().unwrap_or_else(|| self.title.into())
     }
 
     /// Gives a list room for long texts.
@@ -802,7 +819,7 @@ impl EntryForm {
                 .into_any_element(),
             _ => return None,
         };
-        Some(labelled(title, element, cx).into_any_element())
+        Some(labelled(control.label(), element, cx).into_any_element())
     }
 }
 
@@ -822,7 +839,12 @@ impl Render for EntryForm {
         let notes = self.layout.notes.iter().map(|note| hint(note.clone(), cx));
         let notes: Vec<_> = notes.collect();
         let errors = (self.errors.iter())
-            .map(|(title, error)| SharedString::from(format!("{title}: {error}")))
+            .map(|(title, error)| {
+                let mut controls = self.layout.rows.iter().flatten();
+                let control = controls.find(|control| control.title == *title);
+                let title = control.map_or((*title).into(), Control::label);
+                SharedString::from(format!("{title}: {error}"))
+            })
             .chain(self.refused.clone());
         let errors: Vec<_> = errors
             .map(|error| div().text_sm().text_color(cx.theme().danger).child(error))
@@ -882,13 +904,13 @@ impl Render for EntryForm {
 
 #[cfg(test)]
 mod tests {
-    use tx_workshop_model::RadioSettings;
+    use tx_workshop_model::Card;
 
     use super::*;
     use crate::test_card::TestCard;
     use crate::{
         buttons, checks, curves, features, flight_modes, global_variables, heli, logical_switches,
-        model_settings, modules, special_functions, telemetry, timers, usb,
+        mixer_scripts, model_settings, modules, special_functions, telemetry, timers, usb,
     };
 
     fn layout(document: &Document, page: &Page, number: u8) -> Layout {
@@ -962,7 +984,9 @@ mod tests {
     fn check_offered_on(card: &TestCard, page: &Page, number: u8) {
         // Between them, these offer everything.
         for board in ["t15", "tx16smk3\nkeyLockEnabled: 1", "nb4p", "pl18"] {
-            let settings = RadioSettings::from_bytes(format!("board: {board}\n").as_bytes());
+            let radio = card.folder.join("RADIO/radio.yml");
+            std::fs::write(radio, format!("board: {board}\n")).unwrap();
+            let settings = Card::open(&card.folder).unwrap().radio_settings().unwrap();
             assert!(settings.radio().is_some());
             let first = Document::new(card.model(), &settings);
             for (name, change) in changes(&layout(&first, page, number), 40) {
@@ -1066,6 +1090,14 @@ mod tests {
         for number in telemetry::NUMBERS {
             check_offered_on(&card, &telemetry::PAGE, number);
         }
+    }
+
+    #[test]
+    fn everything_offered_for_mixer_scripts_can_be_chosen() {
+        let card = TestCard::new();
+        card.add_scripts();
+        check_offered_on(&card, &mixer_scripts::PAGE, 1);
+        check_offered_on(&card, &mixer_scripts::PAGE, 2);
     }
 
     #[test]
