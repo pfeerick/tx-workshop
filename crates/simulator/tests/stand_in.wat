@@ -9,6 +9,11 @@
 ;; MODELS/saved.txt from that thread, through a file that simuStart opened.
 ;; Pressing one of its two buttons turns it on and the other off.
 ;;
+;; simuStart also saves the settings as they are, if there are any, and makes a
+;; first model if there is none. Comments in RADIO/radio.yml change that:
+;; "# refuse" makes it refuse the file, and "# one stick mode" makes it save
+;; stickMode: 1 whatever the file has. It looks at the first 4096 bytes.
+;;
 ;; Key 1 fails on purpose, and key 2 makes the thread wait for ever. After key 5,
 ;; simuStop draws until key 1 has been pressed and released. Key 6 has it make
 ;; sound as fast as it can, in blocks like a real one's.
@@ -24,6 +29,12 @@
     (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_write"
     (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_read"
+    (func $fd_read (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_pwrite"
+    (func $fd_pwrite (param i32 i32 i32 i64 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "path_rename"
+    (func $rename (param i32 i32 i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_prestat_dir_name"
     (func $dir_name (param i32 i32 i32) (result i32)))
@@ -36,7 +47,19 @@
   (data (i32.const 96) "saved by the stand-in")
   (data (i32.const 128) "started\00")
   (data (i32.const 144) "defaults\00")
-  ;; 256 channels, 512 the card's path, 1024 the screen, 1088 a block of sound
+  ;; 160 file, 164 bytes read or written, 168 list of the settings, 176 list of
+  ;; the model
+  (data (i32.const 168) "\00\08\00\00\00\10\00\00")
+  (data (i32.const 176) "\a0\07\00\00\08\00\00\00")
+  (data (i32.const 1840) "RADIO/radio.yml")
+  (data (i32.const 1856) "RADIO/radio_error.yml")
+  (data (i32.const 1888) "MODELS/model1.yml")
+  (data (i32.const 1920) "# refuse")
+  (data (i32.const 1936) "# one stick mode")
+  (data (i32.const 1952) "header:\0a")
+  (data (i32.const 1968) "stickMode: ")
+  ;; 256 channels, 512 the card's path, 1024 the screen, 1088 a block of sound,
+  ;; 2048 the settings
   (global $heap (mut i32) (i32.const 65536))
   (tag $oops (param i32))
 
@@ -55,7 +78,60 @@
     (if (i32.ne (i32.load (local.get 0)) (i32.load (i32.const 512))) (then unreachable)))
   (func (export "simuCreateDefaults") (call $trace (i32.const 144)))
 
+  ;; Where the settings have a text, or 0.
+  (func $find (param $text i32) (param $length i32) (result i32)
+    (local $at i32) (local $i i32)
+    (local.set $at (i32.const 2048))
+    (block $none
+      (loop $next
+        (br_if $none (i32.gt_u (i32.add (local.get $at) (local.get $length))
+          (i32.add (i32.const 2048) (i32.load (i32.const 164)))))
+        (local.set $i (i32.const 0))
+        (loop $same
+          (if (i32.eq (i32.load8_u (i32.add (local.get $at) (local.get $i)))
+                (i32.load8_u (i32.add (local.get $text) (local.get $i))))
+            (then
+              (local.set $i (i32.add (local.get $i) (i32.const 1)))
+              (br_if $same (i32.lt_u (local.get $i) (local.get $length)))
+              (return (local.get $at)))))
+        (local.set $at (i32.add (local.get $at) (i32.const 1)))
+        (br $next)))
+    (i32.const 0))
+  (func $close (if (call $fd_close (i32.load (i32.const 160))) (then unreachable)))
+
+  (func $load_settings
+    (local $stick_mode i32)
+    (if (call $path_open (i32.const 3) (i32.const 1) (i32.const 1840) (i32.const 15)
+          (i32.const 0) (i64.const 66) (i64.const 0) (i32.const 0) (i32.const 160))
+      (then return))
+    (if (call $fd_read (i32.load (i32.const 160)) (i32.const 168) (i32.const 1) (i32.const 164))
+      (then unreachable))
+    (if (call $find (i32.const 1920) (i32.const 8))
+      (then
+        (call $close)
+        (if (call $rename (i32.const 3) (i32.const 1840) (i32.const 15)
+              (i32.const 3) (i32.const 1856) (i32.const 21))
+          (then unreachable))
+        (return)))
+    (local.set $stick_mode (call $find (i32.const 1968) (i32.const 11)))
+    (if (i32.and (i32.ne (local.get $stick_mode) (i32.const 0))
+          (i32.ne (call $find (i32.const 1936) (i32.const 16)) (i32.const 0)))
+      (then (i32.store8 (i32.add (local.get $stick_mode) (i32.const 11)) (i32.const 49))))
+    (i32.store (i32.const 172) (i32.load (i32.const 164)))
+    (if (call $fd_pwrite (i32.load (i32.const 160)) (i32.const 168) (i32.const 1) (i64.const 0)
+          (i32.const 164))
+      (then unreachable))
+    (call $close)
+    ;; Fails if there is one.
+    (if (call $path_open (i32.const 3) (i32.const 1) (i32.const 1888) (i32.const 17)
+          (i32.const 5) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 160))
+      (then return))
+    (if (call $fd_write (i32.load (i32.const 160)) (i32.const 176) (i32.const 1) (i32.const 164))
+      (then unreachable))
+    (call $close))
+
   (func (export "simuStart") (param i32 i32)
+    (call $load_settings)
     (if (call $path_open (i32.const 3) (i32.const 1) (i32.const 64) (i32.const 16)
           (i32.const 9) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 16))
       (then unreachable))

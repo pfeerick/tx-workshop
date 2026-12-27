@@ -3,27 +3,39 @@
 //! The `checksum` in the first line of `radio.yml`.
 
 const FIRST: &[u8] = b"checksum: ";
-const NOT_EDITED: &[u8] = b"\nmanuallyEdited: 0";
+const NOT_EDITED: &[u8] = b"manuallyEdited: 0";
 
 /// Whether the first line has the checksum of everything after it. `None` if it
 /// has none, or 0, which says nothing.
 pub(crate) fn fits(file: &[u8]) -> Option<bool> {
-    let end = file.iter().position(|b| *b == b'\n').unwrap_or(file.len());
-    let (line, rest) = file.split_at(end);
-    let number = line.strip_prefix(FIRST)?.trim_ascii();
-    let number = str::from_utf8(number).ok()?.parse::<u16>().ok();
-    let is_right = |rest: &[u8]| number == Some(checksum(rest.get(1..).unwrap_or_default()));
-    (number != Some(0)).then(|| is_right(rest) || as_if_edited(rest).is_some_and(|r| is_right(&r)))
+    let (number, rest) = parts(file)?;
+    (number != Some(0)).then(|| number == Some(checksum(rest)) || fits_as_if_edited(file))
 }
 
-/// Up to 2.12.5, a radio makes the checksum before it says that the file is no
-/// longer edited by hand.
-fn as_if_edited(rest: &[u8]) -> Option<Vec<u8>> {
-    let mut lines = rest.windows(NOT_EDITED.len());
-    let start = lines.position(|part| part == NOT_EDITED)?;
-    let mut rest = rest.to_vec();
-    rest[start + NOT_EDITED.len() - 1] = b'1';
-    Some(rest)
+/// Whether the checksum fits only if the file still says that it was edited by
+/// hand. Up to 2.12.5, a radio makes the checksum before it changes that. Newer
+/// firmware refuses such a file.
+pub(crate) fn fits_as_if_edited(file: &[u8]) -> bool {
+    let Some((Some(number @ 1..), rest)) = parts(file) else {
+        return false;
+    };
+    let is_there = |place: &usize| {
+        rest[*place..].starts_with(NOT_EDITED) && (*place == 0 || rest[*place - 1] == b'\n')
+    };
+    let Some(place) = (0..rest.len()).find(is_there) else {
+        return false;
+    };
+    let mut edited = rest.to_vec();
+    edited[place + NOT_EDITED.len() - 1] = b'1';
+    number != checksum(rest) && number == checksum(&edited)
+}
+
+/// The number in the first line, if it is one, and everything after that line.
+fn parts(file: &[u8]) -> Option<(Option<u16>, &[u8])> {
+    let end = file.iter().position(|b| *b == b'\n').unwrap_or(file.len());
+    let number = file[..end].strip_prefix(FIRST)?.trim_ascii();
+    let number = str::from_utf8(number).ok()?.parse().ok();
+    Some((number, file.get(end + 1..).unwrap_or_default()))
 }
 
 /// The CRC-16 with the polynomial 0x1021, starting from 0xFFFF.
@@ -65,6 +77,7 @@ mod tests {
         for (now, expected) in [("1", true), ("0", true), ("2", false)] {
             let text = text.replace("Edited: 1", &format!("Edited: {now}"));
             assert_eq!(fits(text.as_bytes()), Some(expected), "{now}");
+            assert_eq!(fits_as_if_edited(text.as_bytes()), now == "0");
             assert_eq!(fits(text.replace("t15", "t16").as_bytes()), Some(false));
         }
     }

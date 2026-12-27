@@ -208,6 +208,27 @@ fn another_model_can_be_selected_without_a_checksum() {
     assert!(!card.path().join("RADIO/radio_error.yml").exists());
 }
 
+/// The app tries new settings before it puts them on a card.
+#[test]
+#[ignore = "needs a real module"]
+fn settings_that_the_radio_refuses_are_noticed() {
+    let card = WorkingCard::empty().unwrap();
+    card.let_radio_fill(&FIRMWARE).unwrap();
+    let text = fs::read_to_string(card.path().join("RADIO/radio.yml")).unwrap();
+    let (checksum, settings) = text.split_once('\n').unwrap();
+    assert!(checksum.starts_with("checksum:") && settings.contains("imperial: 0"));
+    let try_out = |text: &str| {
+        let saved = WorkingCard::try_settings(&FIRMWARE, text.as_bytes()).unwrap();
+        saved.map(|saved| String::from_utf8(saved).unwrap())
+    };
+    assert!(try_out(&text).unwrap().contains("imperial: 0"));
+    let changed = settings.replace("imperial: 0", "imperial: 1");
+    let saved = try_out(&changed).unwrap();
+    assert!(saved.starts_with("checksum:") && saved.contains("imperial: 1"));
+    // The old checksum above other settings.
+    assert_eq!(try_out(&format!("{checksum}\n{changed}")), None);
+}
+
 /// A second of a tone in the format that the radio's sound files have.
 fn sound_file() -> Vec<u8> {
     let samples: Vec<u8> = (0..Sound::RATE)
