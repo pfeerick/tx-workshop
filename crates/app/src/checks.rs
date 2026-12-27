@@ -22,6 +22,7 @@ pub static PAGE: Page = Page {
     heading: |_| "What the radio checks when it starts or loads the model.".into(),
     rows,
     form,
+    add: None,
 };
 
 const THROTTLE: u8 = 1;

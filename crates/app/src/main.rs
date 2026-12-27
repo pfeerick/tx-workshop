@@ -39,6 +39,7 @@ mod simulator_view;
 mod simulator_window;
 mod simulators;
 mod special_functions;
+mod telemetry;
 #[cfg(test)]
 mod test_card;
 mod timers;

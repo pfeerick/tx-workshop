@@ -26,6 +26,7 @@ pub static PAGE: Page = Page {
     heading: |_| "Pressing a button turns the others in its group off.".into(),
     rows,
     form,
+    add: None,
 };
 
 /// The groups come after the buttons in the table.

@@ -23,6 +23,7 @@ pub static PAGE: Page = Page {
     heading: |_| "What applies to the whole model.".into(),
     rows,
     form,
+    add: None,
 };
 
 const GENERAL: u8 = 1;

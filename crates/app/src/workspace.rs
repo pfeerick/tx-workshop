@@ -45,7 +45,7 @@ use crate::simulators::{Simulators, SimulatorsView};
 use crate::transmitter_form::{FormEvent, TransmitterForm};
 use crate::transmitters::{self, Found, Transmitter};
 use crate::window_place::{Keeper, Which};
-use crate::{buttons, checks, model_settings, timers};
+use crate::{buttons, checks, model_settings, telemetry, timers};
 use crate::{curves, flight_modes, global_variables, logical_switches, special_functions};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,11 +85,12 @@ enum Screen {
     GlobalVariables,
     LogicalSwitches,
     SpecialFunctions,
+    Telemetry,
     Settings,
 }
 
 /// The screens in the order of the list at the side.
-const SCREENS: [(&str, &[(&str, Screen)]); 4] = [
+const SCREENS: [(&str, &[(&str, Screen)]); 5] = [
     (
         "Model",
         &[
@@ -117,6 +118,7 @@ const SCREENS: [(&str, &[(&str, Screen)]); 4] = [
             ("Special functions", Screen::SpecialFunctions),
         ],
     ),
+    ("Link", &[("Telemetry", Screen::Telemetry)]),
     ("Radio", &[("Radio settings", Screen::Settings)]),
 ];
 
@@ -1790,6 +1792,7 @@ fn screens(
         (Screen::GlobalVariables, &global_variables::PAGE),
         (Screen::LogicalSwitches, &logical_switches::PAGE),
         (Screen::SpecialFunctions, &special_functions::PAGE),
+        (Screen::Telemetry, &telemetry::PAGE),
     ];
     let inputs = cx.new(|cx| InputTable::new(document.clone(), cx));
     let mixes = cx.new(|cx| MixTable::new(document.clone(), cx));
@@ -2439,6 +2442,55 @@ pub(crate) mod tests {
         let output = document(&main, cx)
             .read_with(cx, |document, _| document.model().outputs()[1].name.clone());
         assert_eq!(output, "Ailero");
+    }
+
+    #[gpui::test]
+    async fn adds_copies_and_deletes_sensors(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let original = card.read();
+        card.write(&format!("{original}{}", telemetry::TEST_SENSORS));
+        let (_, cx) = open(&card, cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+        click("screen-Telemetry", cx);
+        click("telemetry-1", cx);
+        type_in("field-Offset", "1.5", cx);
+
+        // The form of the new one opens, and so does that of the copy.
+        click("add-entry", cx);
+        type_in("field-Name", "Total", cx);
+        choose("choice-Formula", "average", cx);
+        choose("choice-Source 1", "Volt", cx);
+        click("action-Copy", cx);
+        type_in("field-Name", "Two", cx);
+        click("telemetry-2", cx);
+        click("action-Delete sensor", cx);
+        assert!(cx.debug_bounds("telemetry-2").is_none());
+        assert!(cx.debug_bounds("action-Delete sensor").is_none());
+
+        click("telemetry-101", cx);
+        type_in("field-Low alarm", "60", cx);
+        save(cx);
+
+        let saved = card.model();
+        let names: Vec<_> = (saved.sensors().into_iter())
+            .map(|sensor| (sensor.number, sensor.name))
+            .collect();
+        let expected = [
+            (1, "Volt"),
+            (3, "Watt"),
+            (4, "GPS"),
+            (5, "Tota"),
+            (6, "Two"),
+        ];
+        assert_eq!(names, expected.map(|(number, name)| (number, name.into())));
+        let sensors = saved.sensors();
+        assert!(matches!(
+            sensors[0].kind,
+            tx_workshop_model::SensorKind::Received { offset: 15, .. }
+        ));
+        assert_eq!(sensors[3].kind, sensors[4].kind);
+        assert_eq!(saved.telemetry().low_alarm, 60);
+        assert!(card.read().starts_with(&original));
     }
 
     #[gpui::test]
