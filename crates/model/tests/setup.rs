@@ -190,7 +190,8 @@ fn refuses_main_settings_that_the_radio_does_not_offer() {
     for edit in [
         SetupEdit::Name("Sixteen letters!".into()),
         SetupEdit::Name("é".into()),
-        SetupEdit::Labels(vec!["a,b".into()]),
+        SetupEdit::Labels(vec!["a:b".into()]),
+        SetupEdit::Label("a:b".into(), true),
         SetupEdit::Labels(vec![String::new()]),
         SetupEdit::ThrottleSource(Source::parse("Ail")),
         SetupEdit::ThrottleSource(Source::parse("!Thr")),

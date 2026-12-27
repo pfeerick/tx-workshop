@@ -156,6 +156,10 @@ impl Section {
     }
 
     pub fn set(&mut self, path: &[&str], value: &str) {
+        self.set_bytes(path, value.as_bytes());
+    }
+
+    pub fn set_bytes(&mut self, path: &[&str], value: &[u8]) {
         let is_text = path.last().is_some_and(|key| self.kind.texts.contains(key));
         let raw = {
             let reader = self.reader();

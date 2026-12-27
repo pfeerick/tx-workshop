@@ -27,6 +27,7 @@ mod global_variable;
 mod helicopter;
 mod input;
 mod item;
+mod labels;
 mod logical_switch;
 mod mix;
 mod model;
@@ -80,6 +81,7 @@ pub use input::{
     INPUTS, InputEdit, InputLine, InputLineId, InputTrim, MAX_INPUT_LINES, MAX_INPUT_NAME_BYTES,
     MAX_INPUT_PERCENT, MAX_SCALE, Side,
 };
+pub use labels::{FAVORITES, MAX_LABEL_BYTES, UNLABELED, check_label_name, label_fits};
 pub use logical_switch::{
     Combination, Comparison, Condition, EdgeEnd, LOGICAL_SWITCHES, LogicalSwitch,
     LogicalSwitchEdit, MAX_EDGE_END, MAX_LOGICAL_TIME, SourceComparison, nearest_time,
