@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! What the module's threads share, and the functions that the app gives it.
 
 use std::fmt::Display;

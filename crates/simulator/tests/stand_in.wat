@@ -1,3 +1,5 @@
+;; SPDX-License-Identifier: GPL-3.0-or-later
+;;
 ;; A stand-in for a simulator module, written for TX Workshop's tests from the
 ;; list of functions in its specification. It isn't based on any firmware.
 ;;

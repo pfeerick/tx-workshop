@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The Jumper T15's controls, with the numbers that its module uses.
 
 /// Sticks and knobs.

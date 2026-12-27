@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Runs the stand-in module in `stand_in.wat`, which uses threads, shared
 //! memory, exceptions and files the way a real one does.
 

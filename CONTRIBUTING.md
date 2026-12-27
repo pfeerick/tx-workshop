@@ -70,6 +70,12 @@ cargo test --workspace     # run all tests
 
 The first build takes a few minutes, because it compiles GPUI. Later ones are much faster.
 
+The tests don't need EdgeTX's simulator module. They run a small stand-in, written for this project in `crates/simulator/tests/stand_in.wat`. To check that a real module works on your computer, [download one](https://sim.edgetx.org/edgetx-t15-simulator.wasm) and run:
+
+```sh
+cargo run --release -p tx-workshop-simulator --example try_module -- path/to/module.wasm
+```
+
 To make the same ready-to-run app that GitHub Actions builds, run `scripts/package.sh`. It puts the app for your computer in `dist/`. On Windows, run it from Git Bash.
 
 ## Before you open a pull request
@@ -98,6 +104,7 @@ cargo deny check licenses bans sources
 | Folder | What it holds |
 | --- | --- |
 | `crates/app` | The app itself, package `tx-workshop` |
+| `crates/simulator` | Loads and runs the simulator module, without a user interface |
 | `packaging` | Files that go into the ready-to-run apps |
 | `scripts` | Scripts to pack the app and check that it starts |
 

@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::{AtPath, Error, Result};
@@ -50,6 +53,9 @@ impl ModuleStore {
             .user_agent("tx-workshop")
             .tls_config(
                 ureq::tls::TlsConfig::builder()
+                    .unversioned_rustls_crypto_provider(Arc::new(
+                        rustls::crypto::aws_lc_rs::default_provider(),
+                    ))
                     .root_certs(ureq::tls::RootCerts::PlatformVerifier)
                     .build(),
             )

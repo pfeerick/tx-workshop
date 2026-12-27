@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Loads and runs a radio simulator module: the radio's real firmware, compiled
 //! to WebAssembly. The module isn't part of TX Workshop. People download it or
 //! choose a file, and [`ModuleStore`] keeps it.

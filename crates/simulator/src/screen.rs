@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 /// A picture of the radio's screen, as the firmware stores it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Screen {

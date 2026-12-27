@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Access to the module's memory, which all of its threads share.
 
 use std::sync::atomic::{AtomicU8, Ordering};

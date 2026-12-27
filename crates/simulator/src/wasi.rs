@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The parts of WASI preview 1 that a simulator module uses.
 //!
 //! Wasmtime's own WASI keeps a separate table of open files for each store, and

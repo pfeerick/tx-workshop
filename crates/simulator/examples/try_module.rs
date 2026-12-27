@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Starts a simulator module without a window, to check that it works here:
 //!
 //!     cargo run --release --example try_module -- MODULE.wasm [CARD FOLDER]
