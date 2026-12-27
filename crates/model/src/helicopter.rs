@@ -133,19 +133,19 @@ impl Helicopter {
     pub fn is_forgotten(&self) -> bool {
         matches!(self.swashplate, None | Some(Swashplate::Off)) && self.ring == 0
     }
-}
 
-impl RadioType {
-    /// Whether it works out the helicopter mix at all. The MT12, a radio for
-    /// cars, doesn't.
-    pub fn has_helicopter_mix(&self) -> bool {
-        self.board != "mt12"
+    /// The controls whose source the radio misreads, so warn about them. It
+    /// would use another source, or none.
+    pub fn misread_controls(&self, radio: &RadioType) -> Vec<SwashControl> {
+        let inputs = self.inputs.iter();
+        let misread = inputs.filter(|input| !takes(&input.source, radio));
+        misread.map(|input| input.control).collect()
     }
 }
 
 /// How many channels a radio can take into the mix, from CH1 on. It has little
-/// room to store this source, and takes a higher channel for an input. Measured
-/// in the simulators of all radios.
+/// room to store this source, and takes a higher channel for an input. Even its
+/// own page offers those. Measured in the simulators of all radios.
 fn channels(radio: &RadioType) -> u8 {
     match radio.board {
         "tx16smk3" => 23,
@@ -190,6 +190,9 @@ pub enum HelicopterEdit {
 
 impl HelicopterEdit {
     pub(crate) fn apply(&self, section: &mut Section, radio: &RadioType) -> Result<(), Error> {
+        if !radio.has_helicopter && *self != HelicopterEdit::Swashplate(Swashplate::Off) {
+            return Err(Error::BadValue("this radio has no helicopter mix"));
+        }
         let now = Helicopter::read(section);
         let input = |control| now.inputs.iter().find(|input| input.control == control);
         let (key, value) = match self {

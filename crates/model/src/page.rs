@@ -3,6 +3,7 @@
 //! Which pages the radio's menus show for a model.
 
 use crate::codes::codes;
+use crate::radios::RadioType;
 use crate::section::SectionKind;
 
 /// The radio reads anything else, such as the numbers in older files, as
@@ -68,6 +69,15 @@ impl Page {
             Page::Themes => &THEMES,
             Page::GlobalFunctions => &GLOBAL_FUNCTIONS,
             Page::Trainer => &TRAINER,
+        }
+    }
+
+    /// Whether a radio has this page, so that there is something to choose.
+    pub fn is_on(self, radio: &RadioType) -> bool {
+        match self {
+            Page::Helicopter => radio.has_helicopter,
+            Page::Themes => radio.has_colour_screen,
+            _ => true,
         }
     }
 
