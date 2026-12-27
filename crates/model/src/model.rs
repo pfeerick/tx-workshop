@@ -1222,6 +1222,25 @@ impl Model {
         edit.apply(self.section_mut(&TRAINER_DATA), &choices)
     }
 
+    /// Sets the values of timers and sensors that the radio has stored in the
+    /// model to 0.
+    pub(crate) fn reset_stored_values(&mut self) -> Result<(), Error> {
+        for (part, kind, path) in [
+            (Part::Timers, &TIMER_DATA, &["value"][..]),
+            (Part::Telemetry, &SENSOR_DATA, &["id1", "persistentValue"]),
+        ] {
+            self.check_editable(part)?;
+            let section = self.section_mut(kind);
+            for entry in section.entries() {
+                let path = [&[entry.as_str()], path].concat();
+                if !matches!(section.get(&path).as_str(), "" | "0") {
+                    section.set(&path, "0");
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// How many main screens the model has.
     pub fn screens(&self) -> u8 {
         let lines = self.lines();

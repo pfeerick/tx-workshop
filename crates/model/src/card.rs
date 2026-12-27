@@ -20,6 +20,19 @@ pub struct ModelEntry {
     pub name: String,
 }
 
+impl ModelEntry {
+    pub(crate) fn read_all(folder: &Path, files: Vec<String>) -> Vec<ModelEntry> {
+        let read = |file: String| {
+            let path = folder.join(&file);
+            let name = fs::read(&path)
+                .map(|bytes| Model::from_bytes(path, bytes).name())
+                .unwrap_or_default();
+            ModelEntry { file, name }
+        };
+        files.into_iter().map(read).collect()
+    }
+}
+
 /// A radio's SD card, or a copy of one in a folder.
 #[derive(Clone, Debug)]
 pub struct Card {
@@ -78,7 +91,7 @@ impl Card {
             && !file_name.starts_with('.')
             && !file_name.contains(['/', '\\', ':', '\0']);
         if safe {
-            Ok(self.folder.join("MODELS").join(file_name))
+            Ok(self.models_folder().join(file_name))
         } else {
             Err(Error::BadModelName(file_name.to_owned()))
         }
@@ -87,36 +100,16 @@ impl Card {
     /// The names of the files in `MODELS` that can be models, sorted by
     /// number. The numbers can have gaps.
     pub fn model_files(&self) -> Result<Vec<String>, Error> {
-        let folder = self.folder.join("MODELS");
-        let mut names = Vec::new();
-        for entry in fs::read_dir(&folder).map_err(|e| Error::io(&folder, e))? {
-            let entry = entry.map_err(|e| Error::io(&folder, e))?;
-            // macOS adds files that start with a dot to SD cards.
-            if let Ok(name) = entry.file_name().into_string()
-                && !name.starts_with('.')
-                && name.to_ascii_lowercase().ends_with(".yml")
-                && !name.eq_ignore_ascii_case(INDEX)
-            {
-                names.push(name);
-            }
-        }
-        names.sort_by_cached_key(|name| by_number(name));
-        Ok(names)
+        yml_files(&self.models_folder())
     }
 
     /// The card's models with their names, in the order of
     /// [`model_files`](Self::model_files). Doesn't wait for the files to settle.
     pub fn models(&self) -> Result<Vec<ModelEntry>, Error> {
-        let files = self.model_files()?.into_iter();
-        Ok(files
-            .map(|file| {
-                let path = self.folder.join("MODELS").join(&file);
-                let name = fs::read(&path)
-                    .map(|bytes| Model::from_bytes(path, bytes).name())
-                    .unwrap_or_default();
-                ModelEntry { file, name }
-            })
-            .collect())
+        Ok(ModelEntry::read_all(
+            &self.models_folder(),
+            self.model_files()?,
+        ))
     }
 
     /// Makes `file` the selected model, for a simulated radio to run. Never do
@@ -133,9 +126,31 @@ impl Card {
         fs::write(&path, changed).map_err(|e| Error::io(&path, e))
     }
 
+    pub(crate) fn models_folder(&self) -> PathBuf {
+        self.folder.join("MODELS")
+    }
+
     pub(crate) fn settings_path(&self) -> PathBuf {
         self.folder.join("RADIO").join("radio.yml")
     }
+}
+
+/// The names of the files in a folder that can be models, sorted by number.
+pub(crate) fn yml_files(folder: &Path) -> Result<Vec<String>, Error> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(folder).map_err(|e| Error::io(folder, e))? {
+        let entry = entry.map_err(|e| Error::io(folder, e))?;
+        // macOS adds files that start with a dot to SD cards.
+        if let Ok(name) = entry.file_name().into_string()
+            && !name.starts_with('.')
+            && name.to_ascii_lowercase().ends_with(".yml")
+            && !name.eq_ignore_ascii_case(INDEX)
+        {
+            names.push(name);
+        }
+    }
+    names.sort_by_cached_key(|name| by_number(name));
+    Ok(names)
 }
 
 /// Puts `model2.yml` before `model10.yml`.

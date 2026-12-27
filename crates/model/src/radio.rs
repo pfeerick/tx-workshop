@@ -15,7 +15,7 @@ const PRIVATE: [&str; 2] = ["ownerRegistrationID", "bluetoothName"];
 const MODEL_NUMBER: &str = "currModel";
 
 /// The file with this number on a radio without colour.
-fn numbered_model(number: u8) -> String {
+pub(crate) fn numbered_model(number: u8) -> String {
     format!("model{number:02}.yml")
 }
 
@@ -66,9 +66,11 @@ pub struct SettingGroup {
 pub struct RadioSettings {
     groups: Vec<SettingGroup>,
     selected_model: Option<String>,
+    numbers_models: bool,
     board: Option<String>,
     version: Option<String>,
     stick_mode: Option<u8>,
+    channel_order: Option<u8>,
     names: SourceNames,
     hardware: Hardware,
 }
@@ -145,11 +147,13 @@ impl RadioSettings {
             groups,
             selected_model: text("currModelFilename")
                 .or_else(|| text(MODEL_NUMBER)?.parse().ok().map(numbered_model)),
+            numbers_models: text("currModelFilename").is_none() && text(MODEL_NUMBER).is_some(),
             board: text("board"),
             version: text("semver"),
             stick_mode: text("stickMode")
                 .and_then(|mode| mode.parse().ok())
                 .filter(|mode| *mode < 4),
+            channel_order: text("templateSetup").and_then(|order| order.parse().ok()),
             names: SourceNames::new(
                 radio,
                 (in_each(&lines, &nodes, "switchConfig", "name"))
@@ -185,6 +189,12 @@ impl RadioSettings {
         self.selected_model.as_deref()
     }
 
+    /// Whether the radio knows its models by a number from 0 to 59, which is
+    /// that of the file. The first is `model00.yml`.
+    pub(crate) fn numbers_models(&self) -> bool {
+        self.numbers_models
+    }
+
     /// The radio that wrote the file, such as `t15`.
     pub fn board(&self) -> Option<&str> {
         self.board.as_deref()
@@ -207,6 +217,12 @@ impl RadioSettings {
     /// What the sticks control, from 0 for mode 1 to 3 for mode 4.
     pub fn stick_mode(&self) -> Option<u8> {
         self.stick_mode
+    }
+
+    /// The order of the sticks on the first channels of a new model: a place in
+    /// [`NewCard::channel_orders`](crate::NewCard::channel_orders).
+    pub fn channel_order(&self) -> Option<u8> {
+        self.channel_order
     }
 
     /// The names that the person gave the switches, buttons, knobs and sticks.
