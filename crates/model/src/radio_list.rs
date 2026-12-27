@@ -6,7 +6,7 @@
 //! The controls are those of <https://sim.edgetx.org/radios.json>, in its
 //! order, which is how the simulator modules number them.
 
-use crate::module_type::{Access, ModuleBay, ModuleSupport, ModuleType};
+use crate::module_type::{Access, ModuleBay, ModuleSupport, ModuleType, SpeedOrder};
 use crate::names::{Knob, Stick};
 use crate::radios::SwitchType::{
     None as Off, ThreePositions as Three, Toggle as Spring, TwoPositions as Two,
@@ -56,6 +56,10 @@ const ONLY_CROSSFIRE: ModuleSupport = ModuleSupport {
     usual_internal: Some(ModuleType::Crossfire),
     bay: ModuleBay::Standard,
     access: Access::Never,
+    speeds: SpeedOrder::From115k,
+    has_ppm_trainer_in_bay: false,
+    sets_internal_power: false,
+    offers_no_telemetry: false,
     external_afhds3: true,
     one_at_a_time: false,
 };
@@ -70,6 +74,8 @@ const MANY_MODULES: ModuleSupport = ModuleSupport {
     usual_internal: Some(ModuleType::Multi),
     bay: ModuleBay::Standard,
     access: Access::ThroughAuxPort,
+    speeds: SpeedOrder::From400k,
+    has_ppm_trainer_in_bay: true,
     ..ONLY_CROSSFIRE
 };
 /// The built-in modules of several Flysky radios.
@@ -182,7 +188,10 @@ pub static EL18: RadioType = RadioType {
     can_lock_keys: false,
     keys: EXIT_AND_ENTER,
     screen: (320, 480),
-    modules: FLYSKY_OR_CROSSFIRE,
+    modules: ModuleSupport {
+        speeds: SpeedOrder::From400k,
+        ..FLYSKY_OR_CROSSFIRE
+    },
     simulator_address: simulator!("el18"),
     ..RADIO
 };
@@ -207,6 +216,7 @@ pub static NB4_PLUS: RadioType = RadioType {
             ModuleType::Multi,
         ],
         usual_internal: Some(ModuleType::Multi),
+        speeds: SpeedOrder::From400k,
         ..ONLY_CROSSFIRE
     },
     simulator_address: simulator!("nb4p"),
@@ -226,6 +236,7 @@ pub static NV14: RadioType = RadioType {
     modules: ModuleSupport {
         internal: &[ModuleType::FlyskyAfhds2a],
         usual_internal: Some(ModuleType::FlyskyAfhds2a),
+        speeds: SpeedOrder::From400k,
         ..ONLY_CROSSFIRE
     },
     simulator_address: simulator!("nv14"),
@@ -255,6 +266,7 @@ pub static PA01: RadioType = RadioType {
         usual_internal: Some(ModuleType::Crossfire),
         bay: ModuleBay::Small,
         access: Access::Always,
+        sets_internal_power: true,
         ..FLYSKY_OR_CROSSFIRE
     },
     simulator_address: simulator!("pa01"),
@@ -282,6 +294,7 @@ pub static PL18: RadioType = RadioType {
     modules: ModuleSupport {
         internal: &[ModuleType::Multi],
         usual_internal: Some(ModuleType::Multi),
+        speeds: SpeedOrder::From400k,
         ..ONLY_CROSSFIRE
     },
     simulator_address: simulator!("pl18"),
@@ -313,6 +326,7 @@ pub static PL18EV: RadioType = RadioType {
     modules: ModuleSupport {
         internal: &[],
         usual_internal: None,
+        speeds: SpeedOrder::From400k,
         ..ONLY_CROSSFIRE
     },
     simulator_address: simulator!("pl18ev"),
@@ -337,7 +351,11 @@ pub static PL18U: RadioType = RadioType {
     can_lock_keys: false,
     keys: EXIT_AND_ENTER,
     screen: (480, 320),
-    modules: FLYSKY_OR_CROSSFIRE,
+    modules: ModuleSupport {
+        speeds: SpeedOrder::From400k,
+        sets_internal_power: true,
+        ..FLYSKY_OR_CROSSFIRE
+    },
     simulator_address: simulator!("pl18u"),
     ..RADIO
 };
@@ -392,6 +410,8 @@ pub static X10: RadioType = RadioType {
     keys: ONE_PAGE_KEY_AND_RTN,
     modules: ModuleSupport {
         usual_internal: Some(ModuleType::XjtPxx1),
+        speeds: SpeedOrder::From115k,
+        offers_no_telemetry: true,
         ..MANY_MODULES
     },
     simulator_address: simulator!("x10"),
@@ -422,6 +442,8 @@ pub static X10_EXPRESS: RadioType = RadioType {
     modules: ModuleSupport {
         usual_internal: Some(ModuleType::IsrmPxx2),
         access: Access::Always,
+        speeds: SpeedOrder::From115k,
+        offers_no_telemetry: true,
         ..MANY_MODULES
     },
     simulator_address: simulator!("x10express"),
@@ -452,6 +474,8 @@ pub static X12S: RadioType = RadioType {
     keys: TWO_PAGE_KEYS_AND_RTN,
     modules: ModuleSupport {
         usual_internal: Some(ModuleType::XjtPxx1),
+        speeds: SpeedOrder::From115k,
+        offers_no_telemetry: true,
         ..MANY_MODULES
     },
     simulator_address: simulator!("x12s"),
@@ -484,6 +508,10 @@ pub static V15: RadioType = RadioType {
     sensors: 99,
     has_lights: true,
     keys: TWO_PAGE_KEYS_AND_EXIT,
+    modules: ModuleSupport {
+        speeds: SpeedOrder::From400k,
+        ..ONLY_CROSSFIRE
+    },
     simulator_address: simulator!("v15"),
     ..RADIO
 };
@@ -504,6 +532,7 @@ pub static V16: RadioType = RadioType {
     modules: ModuleSupport {
         usual_internal: Some(ModuleType::Crossfire),
         access: Access::Always,
+        has_ppm_trainer_in_bay: false,
         ..MANY_MODULES
     },
     simulator_address: simulator!("v16"),
@@ -637,6 +666,10 @@ pub static T18_H7: RadioType = RadioType {
     sensors: 99,
     has_lights: true,
     keys: ONE_PAGE_KEY_AND_EXIT,
+    modules: ModuleSupport {
+        speeds: SpeedOrder::From400k,
+        ..ONLY_CROSSFIRE
+    },
     simulator_address: simulator!("t18h7"),
     ..RADIO
 };
@@ -798,6 +831,7 @@ pub static H17: RadioType = RadioType {
     keys: TWO_PAGE_KEYS_AND_RTN,
     modules: ModuleSupport {
         access: Access::Always,
+        speeds: SpeedOrder::From400k,
         ..ONLY_CROSSFIRE
     },
     simulator_address: simulator!("h17"),

@@ -60,6 +60,8 @@ codes! {
 }
 
 codes! {
+    /// The place of a transmitter module: the built-in one, or the one in the bay
+    /// at the back.
     Module {
         Internal = "Int",
         External = "Ext",

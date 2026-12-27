@@ -26,6 +26,11 @@ use crate::logical_switch::{
     NumberLimits, entry, number_range,
 };
 use crate::mix::{FLIGHT_MODES, MIXES, Mix, MixEdit, MixId, new_mix, shorten};
+use crate::module_setup::{
+    FAILSAFE_DATA, FailsafePosition, MODULE_DATA, ModuleEdit, ModuleSetting, ModuleSetup,
+    is_arming_switch, receiver_path,
+};
+use crate::module_type::ModuleType;
 use crate::names::{
     MOST_GLOBAL_VARIABLES, MOST_SENSORS, Reading, Source, SourceKind, SourceNames, Support, Switch,
     SwitchKind,
@@ -40,7 +45,7 @@ use crate::radios::{Hardware, RadioType};
 use crate::section::{Section, SectionKind};
 use crate::setup::{HEADER, ModelSetup, SetupEdit, THROTTLE_SOURCE};
 use crate::special_function::{
-    Action, Limits, ResetTarget, SPECIAL_FUNCTION_DATA, SPECIAL_FUNCTIONS, SpecialFunction,
+    Action, Limits, Module, ResetTarget, SPECIAL_FUNCTION_DATA, SPECIAL_FUNCTIONS, SpecialFunction,
     SpecialFunctionEdit,
 };
 use crate::storage::{read_settled, replace};
@@ -49,9 +54,10 @@ use crate::telemetry::{
 };
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
 use crate::timer::{TIMER_DATA, TIMERS, Timer, TimerEdit};
+use crate::trainer::{TRAINER_DATA, Trainer, TrainerEdit, TrainerMode};
 use crate::{
-    button, custom_curve, flight_mode, global_variable, input, logical_switch, mix, output,
-    preflight, setup, special_function, telemetry, timer,
+    button, custom_curve, flight_mode, global_variable, input, logical_switch, mix, module_setup,
+    output, preflight, setup, special_function, telemetry, timer, trainer,
 };
 
 pub const CHANNELS: u32 = 32;
@@ -187,7 +193,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 39] = [
+static KINDS: [(Part, Kind); 42] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -230,6 +236,9 @@ static KINDS: [(Part, Kind); 39] = [
     (Part::Telemetry, Kind::Section(&telemetry::NO_ALARMS)),
     (Part::Telemetry, Kind::Section(&telemetry::IGNORE_INSTANCES)),
     (Part::Telemetry, Kind::Section(&telemetry::SHOW_INSTANCES)),
+    (Part::Transmitter, Kind::Section(&MODULE_DATA)),
+    (Part::Transmitter, Kind::Section(&FAILSAFE_DATA)),
+    (Part::Transmitter, Kind::Section(&TRAINER_DATA)),
 ];
 
 /// A model file, with its mixes, inputs, outputs, curves, flight modes,
@@ -1073,7 +1082,7 @@ impl Model {
                     .flat_map(Block::settings);
                 resets
                     || settings.any(|(key, value)| match key.as_str() {
-                        "swtch" => is_switch(&Switch::parse(&value)),
+                        "swtch" | "crsfArmingTrigger" => is_switch(&Switch::parse(&value)),
                         "name" => false,
                         _ => (value.split(',')).any(|name| is_source(&Source::parse(name.trim()))),
                     })
@@ -1097,6 +1106,120 @@ impl Model {
             self.section_mut(kind).set(&path, &value);
         }
         Ok(())
+    }
+
+    /// One of the two transmitter modules.
+    pub fn module(&self, place: Module) -> ModuleSetup {
+        let receiver = self.section(&HEADER).get(&receiver_path(place));
+        ModuleSetup::read(&self.section(&MODULE_DATA).reader(), &receiver, place)
+    }
+
+    /// The types that a module can have, as far as the radio, its settings and
+    /// the other module allow. Turning it off is always possible, and a module
+    /// that has another type can keep it.
+    pub fn module_type_choices(&self, place: Module, hardware: &Hardware) -> Vec<ModuleType> {
+        let module_type = |place| self.module(place).module_type();
+        match place {
+            Module::Internal => {
+                let internal = hardware.internal_module(module_type(Module::External));
+                internal.into_iter().collect()
+            }
+            Module::External => {
+                let trainer = self.trainer().mode;
+                let trainer_uses_bay = trainer.is_some_and(TrainerMode::uses_bay);
+                hardware.external_modules(module_type(Module::Internal), trainer_uses_bay)
+            }
+        }
+    }
+
+    /// Changes one setting of a transmitter module.
+    pub fn edit_module(
+        &mut self,
+        place: Module,
+        edit: ModuleEdit,
+        hardware: &Hardware,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::Transmitter)?;
+        let receiver = match edit {
+            ModuleEdit::Receiver(number) => Some(number),
+            ModuleEdit::Setting(ModuleSetting::Protocol, _) => Some(0),
+            _ => None,
+        };
+        if receiver.is_some() {
+            self.check_editable(Part::Setup)?;
+        }
+        let setup = self.module(place);
+        let types = self.module_type_choices(place, hardware);
+        let modules = self.section_mut(&MODULE_DATA);
+        let is_new = module_setup::edit(modules, &setup, &edit, &types, hardware)?;
+        if let Some(number) = receiver
+            && number != setup.receiver
+            && (is_new || matches!(edit, ModuleEdit::Receiver(_)))
+        {
+            let path = receiver_path(place);
+            self.section_mut(&HEADER).set(&path, &number.to_string());
+        }
+        Ok(())
+    }
+
+    /// The switches worth offering for
+    /// [`ModuleEdit::ArmingSwitch`], without logical switches and flight modes
+    /// that aren't set up. They can be inverted too.
+    pub fn arming_switch_choices(&self, hardware: &Hardware) -> Vec<Switch> {
+        let logical = self.logical_switches();
+        let modes = self.flight_modes();
+        let mut choices = self.switch_choices(hardware);
+        choices.retain(|switch| {
+            is_arming_switch(switch, hardware.radio)
+                && match switch.kind {
+                    SwitchKind::Logical(number) => {
+                        logical.iter().any(|l| l.number == number && l.is_used())
+                    }
+                    SwitchKind::FlightMode(number) => {
+                        number == 0
+                            || (modes.get(usize::from(number)))
+                                .is_some_and(|mode| !mode.switch.is_none())
+                    }
+                    _ => true,
+                }
+        });
+        choices
+    }
+
+    /// Where each channel goes when the signal is lost, CH1 first. Both modules
+    /// use these if they have [`FailsafeMode::Custom`](crate::FailsafeMode::Custom).
+    pub fn failsafe_positions(&self) -> Vec<FailsafePosition> {
+        module_setup::read_failsafe(self.section(&FAILSAFE_DATA))
+    }
+
+    /// Changes that for one channel, counted from 0.
+    pub fn set_failsafe_position(
+        &mut self,
+        channel: u32,
+        position: FailsafePosition,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::Transmitter)?;
+        check_channel(channel)?;
+        module_setup::set_failsafe(self.section_mut(&FAILSAFE_DATA), channel, position)
+    }
+
+    pub fn trainer(&self) -> Trainer {
+        Trainer::read(self.section(&TRAINER_DATA))
+    }
+
+    /// The kinds of trainer that the radio would offer for this model. A model
+    /// that has another one can keep it.
+    pub fn trainer_mode_choices(&self, hardware: &Hardware) -> Vec<TrainerMode> {
+        let modules = [Module::Internal, Module::External].map(|place| self.module(place).kind);
+        let mut modes = TrainerMode::ALL.to_vec();
+        modes.retain(|mode| mode.is_offered(hardware, modules.each_ref()));
+        modes
+    }
+
+    pub fn edit_trainer(&mut self, edit: TrainerEdit, hardware: &Hardware) -> Result<(), Error> {
+        self.check_editable(Part::Transmitter)?;
+        let choices = self.trainer_mode_choices(hardware);
+        edit.apply(self.section_mut(&TRAINER_DATA), &choices)
     }
 
     /// How many main screens the model has.
@@ -1403,6 +1526,8 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &R
         return preflight::is_lost(sent, saved, entry, radio);
     } else if sent.kind.key == BUTTON_DATA.key {
         return button::is_after_saving(sent, saved, entry, radio);
+    } else if sent.kind.key == TRAINER_DATA.key {
+        return trainer::is_after_saving(sent, saved, entry);
     }
     let Ok(number) = entry.parse::<u32>() else {
         return false;
@@ -1428,6 +1553,10 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &R
         timer::is_after_saving(sent, saved, entry, radio)
     } else if sent.kind.key == SENSOR_DATA.key {
         telemetry::is_after_saving(sent, saved, entry, radio)
+    } else if sent.kind.key == MODULE_DATA.key {
+        module_setup::is_after_saving(sent, saved, entry, radio)
+    } else if sent.kind.key == FAILSAFE_DATA.key {
+        number >= CHANNELS && !saved.entries().iter().any(|other| other == entry)
     } else {
         false
     }

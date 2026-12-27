@@ -2,7 +2,7 @@
 
 //! The radios without colour. The rest are in [`radio_list`](crate::radio_list).
 
-use crate::module_type::{Access, ModuleBay, ModuleSupport, ModuleType};
+use crate::module_type::{Access, ModuleBay, ModuleSupport, ModuleType, SpeedOrder};
 use crate::names::{Knob, Stick, SwitchLetter};
 use crate::radio_list::{RADIO, centred, place, plain, simulator, six_positions, slider};
 use crate::radios::SwitchType::{
@@ -41,6 +41,10 @@ const CROSSFIRE_OR_MULTI: ModuleSupport = ModuleSupport {
     usual_internal: Some(ModuleType::Crossfire),
     bay: ModuleBay::Standard,
     access: Access::Never,
+    speeds: SpeedOrder::From400k,
+    has_ppm_trainer_in_bay: true,
+    sets_internal_power: false,
+    offers_no_telemetry: false,
     external_afhds3: false,
     one_at_a_time: false,
 };
@@ -94,6 +98,8 @@ pub static N14: RadioType = RadioType {
         usual_internal: Some(ModuleType::Crossfire),
         bay: ModuleBay::Small,
         external_afhds3: true,
+        has_ppm_trainer_in_bay: false,
+        speeds: SpeedOrder::From115k,
         ..CROSSFIRE_OR_MULTI
     },
     simulator_address: simulator!("n14"),
@@ -113,6 +119,7 @@ pub static X7_ACCESS: RadioType = RadioType {
         internal: &[ModuleType::IsrmPxx2],
         usual_internal: Some(ModuleType::IsrmPxx2),
         access: Access::Always,
+        offers_no_telemetry: true,
         ..CROSSFIRE_OR_MULTI
     },
     simulator_address: simulator!("x7access"),
@@ -138,6 +145,7 @@ pub static X9D_PLUS_2019: RadioType = RadioType {
         internal: &[ModuleType::IsrmPxx2],
         usual_internal: Some(ModuleType::IsrmPxx2),
         access: Access::Always,
+        offers_no_telemetry: true,
         ..CROSSFIRE_OR_MULTI
     },
     simulator_address: simulator!("x9d%2B2019"),
@@ -167,6 +175,7 @@ pub static X9E: RadioType = RadioType {
     modules: ModuleSupport {
         internal: &[ModuleType::XjtPxx1],
         usual_internal: Some(ModuleType::XjtPxx1),
+        offers_no_telemetry: true,
         ..CROSSFIRE_OR_MULTI
     },
     simulator_address: simulator!("x9e"),
@@ -232,6 +241,7 @@ pub static COMMANDO_8: RadioType = RadioType {
         usual_internal: Some(ModuleType::Multi),
         bay: ModuleBay::Small,
         one_at_a_time: true,
+        has_ppm_trainer_in_bay: false,
         ..CROSSFIRE_OR_MULTI
     },
     simulator_address: simulator!("commando8"),
@@ -248,6 +258,7 @@ pub static BUMBLEBEE: RadioType = RadioType {
     keys: MENU_KEY,
     modules: ModuleSupport {
         bay: ModuleBay::Small,
+        has_ppm_trainer_in_bay: false,
         ..CROSSFIRE_OR_MULTI
     },
     simulator_address: simulator!("bumblebee"),
@@ -301,6 +312,7 @@ pub static T20: RadioType = RadioType {
     keys: MENU_KEY,
     modules: ModuleSupport {
         bay: ModuleBay::Small,
+        has_ppm_trainer_in_bay: false,
         ..CROSSFIRE_OR_MULTI
     },
     simulator_address: simulator!("t20"),
@@ -328,6 +340,7 @@ pub static T20_V2: RadioType = RadioType {
     modules: ModuleSupport {
         usual_internal: Some(ModuleType::Multi),
         bay: ModuleBay::Small,
+        has_ppm_trainer_in_bay: false,
         ..CROSSFIRE_OR_MULTI
     },
     simulator_address: simulator!("t20v2"),
@@ -343,6 +356,7 @@ pub static T_PRO_S: RadioType = RadioType {
     keys: MENU_KEY,
     modules: ModuleSupport {
         bay: ModuleBay::Small,
+        has_ppm_trainer_in_bay: false,
         ..CROSSFIRE_OR_MULTI
     },
     simulator_address: simulator!("tpros"),
@@ -360,6 +374,7 @@ pub static T_PRO_V2: RadioType = RadioType {
     modules: ModuleSupport {
         usual_internal: Some(ModuleType::Multi),
         bay: ModuleBay::Small,
+        has_ppm_trainer_in_bay: false,
         ..CROSSFIRE_OR_MULTI
     },
     simulator_address: simulator!("tprov2"),
