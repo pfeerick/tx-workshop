@@ -993,7 +993,7 @@ mod tests {
         let places = Places {
             modules: folder.join("modules"),
             cache: folder.join("cache"),
-            recent: folder.join("recent.txt"),
+            transmitters: folder.join("transmitters.txt"),
             windows: folder.join("windows.txt"),
         };
         if has_module {
