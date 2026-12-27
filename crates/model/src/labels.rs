@@ -12,7 +12,8 @@ use crate::item::check_name;
 pub const MAX_LABEL_BYTES: usize = 16;
 
 /// The label that the radio itself makes on a new card. People can rename and
-/// delete it like any other.
+/// delete it like any other. See [`LabelMatch`](crate::LabelMatch) for what is
+/// special about it.
 pub const FAVORITES: &str = "Favorites";
 
 /// What the radio lists after the labels, for the models without any. A label

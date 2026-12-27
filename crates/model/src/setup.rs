@@ -92,7 +92,7 @@ const THROTTLE_TRIMS: [Stick; 4] = [
 pub struct ModelSetup {
     pub name: String,
     /// The labels that the radio's list of models has it under, in the order of
-    /// the file.
+    /// the file. See [`ModelList`](crate::ModelList).
     pub labels: Vec<String>,
     pub trim_step: Option<TrimStep>,
     pub trim_display: Option<TrimDisplay>,

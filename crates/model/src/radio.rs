@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use crate::model_list::LabelMatch;
 use crate::names::{Source, SourceKind, SourceNames};
 use crate::page::Page;
 use crate::radios::{Hardware, OtherSettings, RadioType, T15};
@@ -73,6 +74,7 @@ pub struct RadioSettings {
     stick_mode: Option<u8>,
     channel_order: Option<u8>,
     hidden_pages: Vec<Page>,
+    label_match: LabelMatch,
     names: SourceNames,
     hardware: Hardware,
 }
@@ -145,6 +147,7 @@ impl RadioSettings {
         let has_port_for = |purpose| {
             in_each(&lines, &nodes, "serialPort", "mode").any(|(_, mode)| mode == purpose)
         };
+        let is_on = |key| text(key).as_deref() == Some("1");
         RadioSettings {
             groups,
             selected_model: text("currModelFilename")
@@ -156,8 +159,13 @@ impl RadioSettings {
                 .and_then(|mode| mode.parse().ok())
                 .filter(|mode| *mode < 4),
             hidden_pages: (Page::ALL.into_iter())
-                .filter(|page| text(page.setting().key).as_deref() == Some("1"))
+                .filter(|page| is_on(page.setting().key))
                 .collect(),
+            label_match: LabelMatch {
+                only_one: is_on("labelSingleSelect"),
+                any: is_on("labelMultiMode"),
+                favorites_optional: is_on("favMultiMode"),
+            },
             channel_order: text("templateSetup").and_then(|order| order.parse().ok()),
             names: SourceNames::new(
                 radio,
@@ -175,7 +183,7 @@ impl RadioSettings {
                 radio,
                 set,
                 OtherSettings {
-                    has_key_lock: text("keyLockEnabled").as_deref() == Some("1"),
+                    has_key_lock: is_on("keyLockEnabled"),
                     internal_module: text("internalModule"),
                     has_module_on_aux_port: has_port_for("EXT_MODULE"),
                     has_trainer_on_aux_port: has_port_for("SBUS_TRAINER"),
@@ -229,6 +237,11 @@ impl RadioSettings {
     /// Whether the radio hides a page of the models that leave it to the radio.
     pub fn hides(&self, page: Page) -> bool {
         self.hidden_pages.contains(&page)
+    }
+
+    /// How the radio chooses the models to show for the labels that are ticked.
+    pub fn label_match(&self) -> LabelMatch {
+        self.label_match
     }
 
     /// The order of the sticks on the first channels of a new model: a place in
@@ -596,6 +609,15 @@ const GROUPS: &[(&str, &[Entry])] = &[
             }),
             ("favMultiMode", "Favourites with labels", |_, v| {
                 choose(v, 0, &["Must match", "Optional"])
+            }),
+            ("modelSelectLayout", "Model list", |_, v| {
+                let choices = [
+                    "Large pictures",
+                    "Small pictures",
+                    "Names in two columns",
+                    "Names in one column",
+                ];
+                choose(v, 0, &choices)
             }),
             ("oneLogPerDay", "One log file a day", on_off),
         ],
