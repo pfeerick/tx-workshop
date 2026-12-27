@@ -17,6 +17,8 @@ pub enum Error {
     NotRunning,
     #[error("could not download the simulator module: {0}")]
     Download(String),
+    #[error("{0} is already there, and a new card must not replace it")]
+    AlreadyThere(PathBuf),
     #[error("{path}: {source}")]
     File {
         path: PathBuf,
