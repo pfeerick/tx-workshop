@@ -22,7 +22,7 @@ use crate::document::Document;
 use crate::form::{self, Closed};
 use crate::mix_editor::MixEditor;
 
-const CHANNEL_WIDTH: Pixels = px(72.);
+const CHANNEL_WIDTH: Pixels = px(84.);
 const COMBINE_WIDTH: Pixels = px(84.);
 const SOURCE_WIDTH: Pixels = px(156.);
 const WEIGHT_WIDTH: Pixels = px(116.);
@@ -97,20 +97,22 @@ impl MixTable {
             .label("Add mix")
             .disabled(full)
             .dropdown_menu(move |menu, _, cx| {
-                let used: Vec<_> = table
-                    .upgrade()
-                    .map(|table| {
-                        let document = table.read(cx).document.read(cx);
-                        (document.lines().iter()).map(|l| l.mix.channel).collect()
-                    })
-                    .unwrap_or_default();
-                (0..CHANNELS).fold(menu.scrollable(true).max_h(px(320.)), |menu, channel| {
+                let Some(open) = table.upgrade() else {
+                    return menu;
+                };
+                let document = open.read(cx).document.read(cx);
+                let labels = (0..CHANNELS).map(|channel| {
+                    let name = document.channel_label(channel);
+                    let mut lines = document.lines().iter();
+                    match lines.any(|line| line.mix.channel == Some(channel)) {
+                        true => (channel, name),
+                        false => (channel, format!("{name} (unused)")),
+                    }
+                });
+                let labels: Vec<_> = labels.collect();
+                let menu = menu.scrollable(true).max_h(px(320.));
+                labels.into_iter().fold(menu, |menu, (channel, label)| {
                     let table = table.clone();
-                    let name = describe::channel(Some(channel));
-                    let label = match used.contains(&Some(channel)) {
-                        true => name,
-                        false => format!("{name} (unused)"),
-                    };
                     menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
                         let _ = table.update(cx, |this, cx| this.add(channel, window, cx));
                     }))
@@ -238,6 +240,7 @@ impl MixTable {
         });
         let rows: Vec<_> = rows.collect();
         let name = describe::channel(channel);
+        let given = channel.and_then(|channel| self.document.read(cx).channel_name(channel));
         h_flex()
             .items_stretch()
             .border_b_1()
@@ -250,14 +253,11 @@ impl MixTable {
                     .items_start()
                     .justify_between()
                     .pt_2()
+                    .pb_1()
                     .pl_3()
                     .pr_1()
                     .bg(cx.theme().muted)
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(name.clone()),
-                    )
+                    .child(form::group_name(name.clone(), given, cx))
                     .children(channel.map(|channel| {
                         Button::new(("add-to", channel))
                             .xsmall()

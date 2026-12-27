@@ -716,6 +716,20 @@ pub fn source_cell(source: &Source, own: &str, given: Option<&str>, cx: &App) ->
         }))
 }
 
+/// The name of an input or channel, over the one that the person gave it.
+pub fn group_name(own: String, given: Option<String>, cx: &App) -> gpui::Div {
+    v_flex()
+        .min_w_0()
+        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(own))
+        .children(given.map(|name| {
+            div()
+                .truncate()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(name)
+        }))
+}
+
 /// A percentage as a bar that starts in the middle and is full at 100% either
 /// way.
 pub fn bar(percent: i32, cx: &App) -> gpui::Div {

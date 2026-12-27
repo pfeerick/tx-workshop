@@ -1851,6 +1851,11 @@ pub(crate) mod tests {
         let output = card.model().outputs()[1].clone();
         assert_eq!(output.max, Limit::Tenths(825));
         assert_eq!(output.name, "Flap");
+        document(&main, cx).read_with(cx, |document, _| {
+            assert_eq!(document.channel_name(1).as_deref(), Some("Flap"));
+            assert_eq!(document.channel_label(1), "CH2 Flap");
+            assert_eq!(document.channel_label(0), "CH1");
+        });
         assert!(card.read().starts_with(original.trim_end()));
 
         // A value that the radio wouldn't offer isn't saved, and is shown.

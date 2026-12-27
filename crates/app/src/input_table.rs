@@ -254,22 +254,7 @@ impl InputTable {
                     .pl_3()
                     .pr_1()
                     .bg(cx.theme().muted)
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(own.clone()),
-                            )
-                            .children(given.map(|name| {
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(name)
-                            })),
-                    )
+                    .child(form::group_name(own.clone(), given, cx))
                     .children(input.map(|input| {
                         Button::new(("add-to-input", input))
                             .xsmall()

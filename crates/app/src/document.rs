@@ -6,7 +6,7 @@ use tx_workshop_model::{
     Error, Hardware, InputLineId, MixId, Model, Part, RadioSettings, SourceNames,
 };
 
-use crate::describe::{Described, InputRow, Line, OutputRow};
+use crate::describe::{self, Described, InputRow, Line, OutputRow};
 use crate::parts;
 
 /// A setting that people type.
@@ -79,6 +79,22 @@ impl Document {
     /// One for each channel.
     pub fn outputs(&self) -> &[OutputRow] {
         &self.described.outputs
+    }
+
+    /// The name that the person gave a channel on the Outputs screen.
+    pub fn channel_name(&self, channel: u32) -> Option<String> {
+        let row = self.outputs().get(usize::try_from(channel).ok()?)?;
+        let name = row.output.name.trim();
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+
+    /// Both names of a channel, such as `CH2 Flap`.
+    pub fn channel_label(&self, channel: u32) -> String {
+        let own = describe::channel(Some(channel));
+        match self.channel_name(channel) {
+            Some(name) => format!("{own} {name}"),
+            None => own,
+        }
     }
 
     /// The model in words.

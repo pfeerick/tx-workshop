@@ -63,8 +63,9 @@ impl MixEditor {
         let (source_choices, current_source) = form::source_select(open, &mix.source);
         let (switch_choices, current_switch) = form::switch_select(open, &mix.switch);
 
-        let channels =
-            (0..CHANNELS).map(|channel| Choice::new(format!("CH{}", channel + 1), channel));
+        let channels: Vec<_> = (0..CHANNELS)
+            .map(|channel| Choice::new(open.channel_label(channel), channel))
+            .collect();
         let channel = select(channels, mix.channel, true, window, cx);
         subscriptions.push(on_choice(&channel, cx, |this: &mut Self, channel, cx| {
             let id = this.id;
@@ -305,7 +306,7 @@ impl Render for MixEditor {
             "Channel",
             Select::new(&self.channel)
                 .small()
-                .w(px(96.))
+                .w(px(130.))
                 .accessibility_label("Channel"),
             cx,
         );
