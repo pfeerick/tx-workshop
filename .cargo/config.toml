@@ -1,0 +1,4 @@
+# Link the C runtime into the Windows app, so that people don't need to install
+# the Visual C++ Redistributable to run it.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

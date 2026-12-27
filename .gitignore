@@ -1,0 +1,6 @@
+/target
+/dist
+.DS_Store
+
+# EdgeTX's simulator module must never be added to this repository.
+*.wasm

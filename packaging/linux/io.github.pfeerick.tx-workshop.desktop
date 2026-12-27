@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=TX Workshop
+Comment=Open, edit and simulate models for EdgeTX radios
+Exec=tx-workshop
+Terminal=false
+Categories=Utility;

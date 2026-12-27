@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/pfeerick/tx-workshop"
+publish = false
+
+[workspace.dependencies]
+gpui = { version = "0.3.0", default-features = false }
+gpui_platform = "0.3.0"
+
+[profile.dev]
+# Keeps line numbers in backtraces while making builds smaller and faster.
+debug = "line-tables-only"
+
+[profile.release]
+strip = "debuginfo"
