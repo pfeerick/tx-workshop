@@ -9,6 +9,7 @@ use crate::labels::LabelLanguage;
 use crate::model::Model;
 use crate::model_list::Index;
 use crate::radio::{self, RadioSettings};
+use crate::radio_file::RadioFile;
 use crate::radios::RadioType;
 use crate::script_file::ScriptFile;
 use crate::storage::read_settled;
@@ -95,6 +96,19 @@ impl Card {
         Ok(settings)
     }
 
+    /// Reads the radio's settings for changing them, waiting for the file to stop
+    /// changing.
+    pub fn radio_file(&self) -> Result<RadioFile, Error> {
+        RadioFile::open(self.settings_path())
+    }
+
+    /// Gives a simulated radio these settings, saved or not. The model that this
+    /// card has selected stays so. Returns the copy that the radio starts with,
+    /// for [`RadioFile::changes_in_simulator`]. Never do this on a real card.
+    pub fn use_settings_for_simulator(&self, file: &RadioFile) -> Result<RadioFile, Error> {
+        file.write_for_simulator(self.settings_path())
+    }
+
     /// The path of the model that is selected on the radio.
     pub fn selected_model_path(&self) -> Result<PathBuf, Error> {
         match self.radio_settings()?.selected_model() {
@@ -144,8 +158,8 @@ impl Card {
     }
 
     /// Makes `file` the selected model, for a simulated radio to run. Never do
-    /// this on a real card. The file loses its `checksum` line, and a real radio
-    /// would then replace all its settings with new ones.
+    /// this on a real card: it writes over the radio's settings without keeping a
+    /// copy, and doesn't wait for the radio to finish with the file.
     pub fn select_for_simulator(&self, file: &str) -> Result<(), Error> {
         let path = self.settings_path();
         let bytes = fs::read(&path).map_err(|e| Error::io(&path, e))?;

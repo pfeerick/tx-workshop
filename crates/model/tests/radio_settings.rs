@@ -150,11 +150,11 @@ fn stepped_values() {
         ("lightAutoOff", 0, "5 s"),
         ("lightAutoOff", 2, "10 s"),
         ("lightAutoOff", 120, "600 s"),
-        ("lightAutoOff", 121, "121"),
+        ("lightAutoOff", 121, "605 s"),
         ("speakerPitch", 0, "+0 Hz"),
         ("speakerPitch", 30, "+30 Hz"),
         ("speakerPitch", 44, "+30 Hz"),
-        ("speakerPitch", 301, "301"),
+        ("speakerPitch", 301, "+300 Hz"),
     ] {
         let settings = read(&format!("{key}: {number}\n"));
         assert_eq!(get(&settings, key).value, value);
@@ -204,8 +204,15 @@ fn an_mk3_has_more_controls() {
     assert_eq!(settings.radio(), Some(&TX16S_MK3));
     let hardware = settings.hardware();
     let knobs: Vec<_> = hardware.knobs().map(|(n, knob)| (n, knob.label)).collect();
-    // The numbers are the radio's own, so they don't move up.
-    assert_eq!(knobs, [(0, "S1"), (1, "S2"), (2, "LS"), (5, "EXT2")]);
+    // The numbers are the radio's own, so they don't move up. S1 and S2 are
+    // turned off, because the radio leaves such knobs out of its file.
+    assert_eq!(knobs, [(2, "LS"), (5, "EXT2")]);
+    let knobs = |text: &str| read(text).hardware().knobs().count();
+    assert_eq!(
+        knobs("board: tx16smk3\nswitchConfig:\n  SA:\n    type: 3POS\n"),
+        0
+    );
+    assert_eq!(knobs("board: tx16smk3\n"), 4);
     let switches: Vec<_> = hardware.switches().map(|s| s.to_string()).collect();
     assert_eq!(switches, ["SA", "SB", "SC", "SD", "SE", "SF", "SH", "SI"]);
     assert_eq!(hardware.switch(SwitchLetter::A), SwitchType::TwoPositions);

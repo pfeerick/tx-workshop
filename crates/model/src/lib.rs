@@ -11,8 +11,9 @@
 //!   joystick, mixer scripts, which pages the radio shows, main screens and
 //!   telemetry screens, edits them, and saves them without touching any other
 //!   setting in the file.
-//! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text. Only
-//!   [`Card::select_for_simulator`] writes that file, on a temporary copy.
+//! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text.
+//! - [`RadioFile`] changes the settings in that file, and saves them after
+//!   keeping a copy in [`RadioBackups`].
 //!
 //! Reading and saving wait for the file to stop changing, so they can block for
 //! a few seconds. Call them away from the user interface thread.
@@ -50,7 +51,12 @@ mod part;
 mod plain_radio_list;
 mod preflight;
 mod radio;
+mod radio_backup;
+mod radio_control;
+mod radio_fields;
+mod radio_file;
 mod radio_list;
+mod radio_support;
 mod radios;
 mod screen_layout;
 mod script_file;
@@ -133,6 +139,9 @@ pub use preflight::{
     CheckEdit, CheckedSwitch, KNOB_CHECK_STEPS, KnobCheck, KnobChecks, PreflightChecks,
 };
 pub use radio::{RadioSettings, STICK_MODES, Setting, SettingGroup};
+pub use radio_backup::{RadioBackup, RadioBackups};
+pub use radio_control::{RadioChoice, RadioControl, RadioNumber, RadioUnit, RadioValue};
+pub use radio_file::{RadioChange, RadioDifference, RadioDiskState, RadioFile, RadioSaveOutcome};
 pub use radios::{GX12, Hardware, KnobPlace, KnobType, RadioType, SwitchType, T15, TX16S_MK3};
 pub use screen_layout::{Area, ScreenLayout, ScreenPlan};
 pub use script_file::{
