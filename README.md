@@ -18,18 +18,18 @@ Every pull request and every change to `master` builds the app for all six targe
 
 | Computer | File |
 | --- | --- |
-| Mac with Apple silicon | `tx-workshop-macos-arm64.zip` |
-| Mac with an Intel processor | `tx-workshop-macos-x64.zip` |
+| Mac with Apple silicon | `tx-workshop-macos-arm64.dmg` |
+| Mac with an Intel processor | `tx-workshop-macos-x64.dmg` |
 | Windows, most PCs | `tx-workshop-windows-x64.zip` |
 | Windows on Arm | `tx-workshop-windows-arm64.zip` |
 | Linux, most PCs | `tx-workshop-linux-x64.tar.gz` |
 | Linux on Arm | `tx-workshop-linux-arm64.tar.gz` |
 
-Unpack it and start **TX Workshop** on a Mac, `tx-workshop.exe` on Windows or `tx-workshop` on Linux.
+On a Mac, open the file and drag **TX Workshop** to **Applications**. On Windows or Linux, unpack it and start `tx-workshop.exe` or `tx-workshop`.
 
 The builds aren't signed with a paid developer certificate, so your system may warn you the first time:
 
-- **macOS:** try to open the app once, then go to **System Settings > Privacy & Security** and choose **Open Anyway**. If that isn't offered, run `xattr -dr com.apple.quarantine "TX Workshop.app"` in Terminal, in the folder that holds the app.
+- **macOS:** try to open the app once, then go to **System Settings > Privacy & Security** and choose **Open Anyway**. If that isn't offered, run `xattr -dr com.apple.quarantine "/Applications/TX Workshop.app"` in Terminal.
 - **Windows:** choose **More info**, then **Run anyway**.
 
 The Linux builds are made on Ubuntu 24.04 and need a system at least as new, with a Vulkan or OpenGL graphics driver.
@@ -42,4 +42,4 @@ The Linux builds are made on Ubuntu 24.04 and need a system at least as new, wit
 
 TX Workshop is free software under the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE).
 
-The ready-to-run apps list the libraries they contain, with their licences, in the `licences` folder.
+The ready-to-run apps list the libraries they contain, with their licences, in the `licences` folder. On a Mac, they are also inside the app.

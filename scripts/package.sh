@@ -28,7 +28,7 @@ cargo build --release --locked -p tx-workshop
 built=${CARGO_TARGET_DIR:-target}/release
 
 name=tx-workshop-$os-$arch
-rm -rf "dist/$name" "dist/$name.zip" "dist/$name.tar.gz"
+rm -rf "dist/$name" "dist/$name".{dmg,zip,tar.gz}
 mkdir -p "dist/$name"
 cp LICENSE README.md "dist/$name/"
 
@@ -55,7 +55,11 @@ case $os in
         # An ad-hoc signature. Macs with Apple silicon won't run an app without one.
         codesign --force --sign - "$app"
         codesign --verify --strict "$app"
-        ditto -c -k --keepParent "dist/$name" "dist/$name.zip"
+        # A disk image, not a zip: some unzip tools drop the permission that lets
+        # the program run, and then macOS only says that the app can't be opened.
+        ln -s /Applications "dist/$name/Applications"
+        hdiutil create -quiet -volname "TX Workshop" -srcfolder "dist/$name" \
+            -fs HFS+ -format UDZO "dist/$name.dmg"
         ;;
     windows)
         cp "$built/tx-workshop.exe" "dist/$name/"
