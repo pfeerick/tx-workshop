@@ -4,6 +4,7 @@ use crate::error::Error;
 use crate::item::normal_number;
 use crate::names::{Source, SourceKind, Support};
 use crate::radios::RadioType;
+use crate::source_number::misread_output;
 
 /// A setting that is either a percentage or the value of a source, such as a
 /// weight.
@@ -80,6 +81,10 @@ pub(crate) fn source_after_saving(given: &Source, saved: &Source, radio: &RadioT
                         | SourceKind::Clock
                         | SourceKind::Timer(_)
                 )
+            }
+            // The radio goes by its number, so it becomes what has that number here.
+            Support::Missing if matches!(given.kind, SourceKind::ScriptOutput { .. }) => {
+                misread_output(given, radio).as_ref() == Some(saved) || saved.is_empty()
             }
             _ => saved.is_none() || saved.is_empty(),
         }

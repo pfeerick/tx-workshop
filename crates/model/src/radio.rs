@@ -213,7 +213,9 @@ impl RadioSettings {
     }
 
     pub(crate) fn set_script_files(&mut self, files: Option<Vec<ScriptFile>>) {
-        self.hardware.script_files = files.map(Arc::from);
+        let files: Option<Arc<[ScriptFile]>> = files.map(Arc::from);
+        self.names.script_files = files.clone();
+        self.hardware.script_files = files;
     }
 
     /// The settings in the file, in the groups and order of the radio's menus.

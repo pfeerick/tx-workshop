@@ -8,7 +8,8 @@
 //! - [`Model`] reads a model's mixes, inputs, outputs, curves, flight modes,
 //!   global variables, logical switches, special functions, timers, main
 //!   settings, telemetry, transmitter modules, trainer, helicopter mix, USB
-//!   joystick and which pages the radio shows, edits them, and saves them without touching any other setting in the file.
+//!   joystick, mixer scripts and which pages the radio shows, edits them, and
+//!   saves them without touching any other setting in the file.
 //! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text. Only
 //!   [`Card::select_for_simulator`] writes that file, on a temporary copy.
 //!
@@ -32,6 +33,7 @@ mod labels;
 mod logical_switch;
 mod lua_text;
 mod mix;
+mod mixer_script;
 mod model;
 mod model_list;
 mod module_setup;
@@ -50,6 +52,7 @@ mod radios;
 mod script_file;
 mod section;
 mod setup;
+mod source_number;
 mod special_function;
 mod storage;
 mod telemetry;
@@ -92,6 +95,10 @@ pub use logical_switch::{
 };
 pub use mix::{
     FLIGHT_MODES, MAX_NAME_BYTES, MAX_PERCENT, MAX_TIME, Mix, MixEdit, MixId, Multiplex, TimeUnit,
+};
+pub use mixer_script::{
+    MAX_SCRIPT_LINKS, MAX_SCRIPT_NAME_BYTES, MixerScript, MixerScriptEdit, ScriptInput,
+    ScriptState, ScriptValue,
 };
 pub use model::{CHANNELS, DiskState, MAX_MIXES, Model, Overwrite, SaveOutcome};
 pub use model_list::{LabelMatch, ModelList, ModelOrder};
