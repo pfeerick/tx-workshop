@@ -2,12 +2,14 @@
 
 use std::ops::RangeInclusive;
 
+use crate::amount::source_after_saving;
 use crate::codes::codes;
 use crate::error::Error;
 use crate::item::{check_name, normal_number};
 use crate::logical_switch::split_values;
 use crate::mix::switch_after_saving;
 use crate::names::{SENSORS, Source, SourceKind, Stick, Support, Switch};
+use crate::radios::RadioType;
 use crate::section::{Reader, Section, SectionKind};
 
 pub const SPECIAL_FUNCTIONS: usize = 64;
@@ -628,34 +630,39 @@ impl Action {
         }
     }
 
-    /// What the radio makes of this and of whether it is on when it saves it.
-    fn after_saving(&self, on: bool) -> (Action, bool) {
+    /// Whether `saved` is what the radio makes of this when it saves it.
+    fn is_after_saving(&self, enabled: bool, saved: &(Action, bool), radio: &RadioType) -> bool {
         if let Action::Unknown { function, values } = self
             && layout(function).is_none()
         {
-            let values = split_values(values);
-            let value = |index: usize| values.get(index).copied();
-            let channel = value(0).and_then(|channel| channel.parse().ok());
-            let percent = value(1).and_then(|percent| percent.parse().ok());
-            let (channel, percent, on) = match (channel, percent) {
-                (Some(channel), Some(percent)) => {
-                    (channel, percent, value(2).is_none_or(|on| on == "1"))
-                }
-                (channel, _) => (channel.unwrap_or(0), 0, false),
-            };
-            return (Action::OverrideChannel { channel, percent }, on);
+            return *saved == as_override(values);
         }
-        let mut action = self.clone();
-        if let Some(source) = action.source_mut()
-            && source.support() != Support::Available
-        {
-            *source = Source::NONE;
-        }
-        if let Some(file) = action.file_mut() {
+        let mut given = self.clone();
+        if let Some(file) = given.file_mut() {
             file.truncate(file.floor_char_boundary(MAX_FILE_NAME_BYTES));
         }
-        (action, on)
+        let (mut action, saved_enabled) = saved.clone();
+        if let (Some(ours), Some(theirs)) = (given.source_mut(), action.source_mut()) {
+            if !source_after_saving(ours, theirs, radio) {
+                return false;
+            }
+            *ours = theirs.clone();
+        }
+        given == action && enabled == saved_enabled
     }
+}
+
+/// What the radio makes of the values of a function that it doesn't know.
+fn as_override(values: &str) -> (Action, bool) {
+    let values = split_values(values);
+    let value = |index: usize| values.get(index).copied();
+    let channel = value(0).and_then(|channel| channel.parse().ok());
+    let percent = value(1).and_then(|percent| percent.parse().ok());
+    let (channel, percent, enabled) = match (channel, percent) {
+        (Some(channel), Some(percent)) => (channel, percent, value(2).is_none_or(|on| on == "1")),
+        (channel, _) => (channel.unwrap_or(0), 0, false),
+    };
+    (Action::OverrideChannel { channel, percent }, enabled)
 }
 
 /// What the rest of the model allows.
@@ -766,15 +773,19 @@ impl SpecialFunctionEdit {
 
 /// Whether `saved` has what the radio makes of a special function of `sent` when
 /// it saves it without anyone having changed it.
-pub(crate) fn is_after_saving(sent: &Section, saved: &Section, entry: &str) -> bool {
+pub(crate) fn is_after_saving(
+    sent: &Section,
+    saved: &Section,
+    entry: &str,
+    radio: &RadioType,
+) -> bool {
     let given = SpecialFunction::read(&sent.reader(), entry, 0);
     let view = SpecialFunction::read(&saved.reader(), entry, 0);
     if !view.is_used() {
         // The radio drops those without a switch.
-        return given.switch.is_none() || given.switch.support() != Support::Available;
+        return given.switch.is_none() || given.switch.support(radio) != Support::Available;
     }
-    let kept = given.action == view.action && given.enabled == view.enabled;
-    let changed = given.action.after_saving(given.enabled);
-    switch_after_saving(&given.switch, &view.switch)
-        && (kept || changed == (view.action, view.enabled))
+    let view_action = (view.action, view.enabled);
+    switch_after_saving(&given.switch, &view.switch, radio)
+        && (given.action).is_after_saving(given.enabled, &view_action, radio)
 }

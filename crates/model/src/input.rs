@@ -9,6 +9,7 @@ use crate::mix::{
     read_flight_modes, shorten, switch_after_saving,
 };
 use crate::names::{Source, Switch};
+use crate::radios::RadioType;
 use crate::section::{SectionKind, plain_number};
 use crate::text::Style;
 
@@ -162,12 +163,12 @@ impl InputLine {
         }
     }
 
-    /// Names in this line of controls that the T15 doesn't have. The radio
-    /// replaces them with `NONE` when it saves the model.
-    pub fn missing_on_t15(&self) -> Vec<String> {
+    /// Names in this line of things that the radio doesn't have. It
+    /// replaces them when it saves the model.
+    pub fn missing_on(&self, radio: &RadioType) -> Vec<String> {
         let mut amounts = vec![&self.weight, &self.offset];
         amounts.extend(self.curve.amount());
-        missing_names(&self.source, &amounts, &self.switch)
+        missing_names(&self.source, &amounts, &self.switch, radio)
     }
 }
 
@@ -266,13 +267,13 @@ impl InputEdit {
 
 /// Whether `saved` is what the radio makes of the line `sent` when it saves it
 /// without anyone having changed it.
-pub(crate) fn is_after_saving(sent: &Item, saved: &Item) -> bool {
+pub(crate) fn is_after_saving(sent: &Item, saved: &Item, radio: &RadioType) -> bool {
     let (mut given, view) = (InputLine::read(sent), InputLine::read(saved));
-    if !source_after_saving(&given.source, &view.source)
-        || !given.weight.is_after_saving(&view.weight)
-        || !given.offset.is_after_saving(&view.offset)
-        || !given.curve.is_after_saving(&view.curve)
-        || !switch_after_saving(&given.switch, &view.switch)
+    if !source_after_saving(&given.source, &view.source, radio)
+        || !given.weight.is_after_saving(&view.weight, radio)
+        || !given.offset.is_after_saving(&view.offset, radio)
+        || !given.curve.is_after_saving(&view.curve, radio)
+        || !switch_after_saving(&given.switch, &view.switch, radio)
     {
         return false;
     }

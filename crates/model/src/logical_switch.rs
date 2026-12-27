@@ -9,6 +9,7 @@ use crate::global_variable::{GlobalVariable, MAX_GLOBAL_VALUE};
 use crate::item::normal_number;
 use crate::mix::{MAX_TIME, switch_after_saving};
 use crate::names::{Source, SourceKind, Switch};
+use crate::radios::RadioType;
 use crate::section::{Reader, Section, SectionKind};
 
 pub const LOGICAL_SWITCHES: usize = 64;
@@ -285,7 +286,7 @@ impl Condition {
     }
 
     /// Whether `saved` is what the radio makes of this when it saves it.
-    fn is_after_saving(&self, saved: &Condition) -> bool {
+    fn is_after_saving(&self, saved: &Condition, radio: &RadioType) -> bool {
         if matches!(self, Condition::Unknown(_)) {
             return *saved == Condition::None;
         }
@@ -294,13 +295,13 @@ impl Condition {
             && ours
                 .iter()
                 .zip(theirs)
-                .all(|(a, b)| source_after_saving(a, b));
+                .all(|(a, b)| source_after_saving(a, b, radio));
         let (ours, theirs) = (self.switches(), saved.switches());
         let switches = ours.len() == theirs.len()
             && ours
                 .iter()
                 .zip(theirs)
-                .all(|(a, b)| switch_after_saving(a, b));
+                .all(|(a, b)| switch_after_saving(a, b, radio));
         sources && switches && self.rest() == saved.rest()
     }
 
@@ -509,11 +510,16 @@ impl LogicalSwitchEdit {
 
 /// Whether `saved` has what the radio makes of a logical switch of `sent` when
 /// it saves it without anyone having changed it.
-pub(crate) fn is_after_saving(sent: &Section, saved: &Section, entry: &str) -> bool {
+pub(crate) fn is_after_saving(
+    sent: &Section,
+    saved: &Section,
+    entry: &str,
+    radio: &RadioType,
+) -> bool {
     let given = LogicalSwitch::read(&sent.reader(), entry, 0);
     let view = LogicalSwitch::read(&saved.reader(), entry, 0);
-    given.condition.is_after_saving(&view.condition)
-        && switch_after_saving(&given.and_switch, &view.and_switch)
+    given.condition.is_after_saving(&view.condition, radio)
+        && switch_after_saving(&given.and_switch, &view.and_switch, radio)
         && (given.delay, given.duration, given.keeps_state)
             == (view.delay, view.duration, view.keeps_state)
 }

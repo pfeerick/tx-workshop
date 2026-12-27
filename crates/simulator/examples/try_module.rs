@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         card: card.path().to_owned(),
         startup_warnings: false,
         utc_offset_seconds: 0,
-        controls: Controls::default(),
+        controls: Controls::new(0, 0),
     };
     let (radio, events) = Simulator::start(&firmware, options)?;
     println!("started in {:.1?}", started.elapsed());

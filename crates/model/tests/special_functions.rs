@@ -207,13 +207,13 @@ fn every_kind_of_action() -> Vec<Action> {
 fn every_action_reads_back() {
     let mut edited = model(RADIO);
     let switch = SpecialFunctionEdit::Switch(Switch::parse("SA0"));
-    edited.edit_special_function(64, switch).unwrap();
+    edited.edit_special_function(64, switch, &T15).unwrap();
     for action in every_kind_of_action() {
         for enabled in [true, false] {
             let edit = SpecialFunctionEdit::Action(action.clone());
-            edited.edit_special_function(64, edit).unwrap();
+            edited.edit_special_function(64, edit, &T15).unwrap();
             let edit = SpecialFunctionEdit::Enabled(enabled);
-            edited.edit_special_function(64, edit).unwrap();
+            edited.edit_special_function(64, edit, &T15).unwrap();
             let read = Model::from_bytes("model1.yml", edited.to_bytes());
             let last = read.special_functions().remove(63);
             assert_eq!((last.action, last.enabled), (action.clone(), enabled));
@@ -238,15 +238,15 @@ fn edits_change_only_their_own_lines() {
         ),
     ] {
         let mut model = model(RADIO);
-        model.edit_special_function(number, edit).unwrap();
+        model.edit_special_function(number, edit, &T15).unwrap();
         assert_eq!(text(&model), RADIO.replacen(from, to, 1));
     }
     let mut added = model(RADIO);
     let vario = SpecialFunctionEdit::Action(Action::Plain(PlainAction::Vario));
     added
-        .edit_special_function(4, On(Switch::parse("SC2")))
+        .edit_special_function(4, On(Switch::parse("SC2")), &T15)
         .unwrap();
-    added.edit_special_function(4, vario).unwrap();
+    added.edit_special_function(4, vario, &T15).unwrap();
     let functions = added.special_functions();
     assert!(functions[3].enabled && functions[3].is_used());
     added.clear_special_function(4).unwrap();
@@ -266,11 +266,15 @@ fn values_that_are_already_there_are_kept() {
             SpecialFunctionEdit::Switch(function.switch),
             SpecialFunctionEdit::Action(function.action),
         ] {
-            model.edit_special_function(function.number, edit).unwrap();
+            model
+                .edit_special_function(function.number, edit, &T15)
+                .unwrap();
         }
         let edit = SpecialFunctionEdit::Enabled(function.enabled);
         assert_eq!(
-            model.edit_special_function(function.number, edit).is_ok(),
+            model
+                .edit_special_function(function.number, edit, &T15)
+                .is_ok(),
             known
         );
     }
@@ -347,12 +351,12 @@ fn refuses_values_the_radio_would_not_take() {
     let mut edits: Vec<_> = actions.map(SpecialFunctionEdit::Action).into();
     edits.push(SpecialFunctionEdit::Switch(Switch::NONE));
     for edit in edits {
-        let result = edited.edit_special_function(1, edit.clone());
+        let result = edited.edit_special_function(1, edit.clone(), &T15);
         assert!(matches!(result, Err(Error::BadValue(_))), "{edit:?}");
     }
     for number in [0, 4, 65] {
         let edit = SpecialFunctionEdit::Enabled(true);
-        assert!(edited.edit_special_function(number, edit).is_err());
+        assert!(edited.edit_special_function(number, edit, &T15).is_err());
     }
     assert!(!edited.has_changes());
 
@@ -362,7 +366,7 @@ fn refuses_values_the_radio_would_not_take() {
         percent: -150,
     };
     let edit = SpecialFunctionEdit::Action(action);
-    extended.edit_special_function(1, edit).unwrap();
+    extended.edit_special_function(1, edit, &T15).unwrap();
 }
 
 #[test]
@@ -379,12 +383,12 @@ fn undoes_what_the_radio_drops() {
         .replace("FUTURE", "OVERRIDE_CHANNEL")
         .replace("5,1", "5,1,1");
     let mut radio = model(&from_radio);
-    radio.restore_lost_settings(&sent);
+    radio.restore_lost_settings(&sent, &T15);
     assert!(radio.has_same_part(Part::SpecialFunctions, &sent));
     assert_eq!(radio.special_functions(), sent.special_functions());
     // Someone changed this on the radio.
     let mut radio = model(&from_radio.replace("5,1,1", "5,1,0"));
-    radio.restore_lost_settings(&sent);
+    radio.restore_lost_settings(&sent, &T15);
     let action = Action::OverrideChannel {
         channel: 5,
         percent: 1,

@@ -122,11 +122,11 @@ fn reads_input_lines() {
     assert!(first.flight_modes[0] && !first.flight_modes[1]);
     assert_eq!(first.trim, InputTrim::Trim(4));
     assert_eq!(first.name, "Low");
-    assert!(first.missing_on_t15().is_empty());
+    assert!(first.missing_on(&T15).is_empty());
     assert_eq!(lines[1].trim, InputTrim::OwnStick);
     assert!(lines[1].curve.is_none());
     assert_eq!(lines[2].side, Side::Never);
-    assert_eq!(lines[2].missing_on_t15(), ["SL1"]);
+    assert_eq!(lines[2].missing_on(&T15), ["SL1"]);
     assert!(matches!(lines[2].curve, Curve::Unknown { .. }));
     assert_eq!(model.input_name(0), "Roll");
     assert_eq!(model.input_name(1), "");
@@ -409,13 +409,14 @@ fn adds_moves_and_deletes_lines_in_input_order() {
 fn a_new_name_or_input_is_offered_at_once() {
     let mut model = model(RADIO);
     let input = Source::from(SourceKind::Input(9));
-    assert!(!model.source_choices().contains(&input));
+    let settings = RadioSettings::from_bytes(b"board: t15\n");
+    assert!(!model.source_choices(settings.hardware()).contains(&input));
     model.add_input_line(9, 0, Source::parse("Rud")).unwrap();
     model.set_input_name(9, "New").unwrap();
     model
         .edit_output(6, OutputEdit::Name("Gear".into()))
         .unwrap();
-    assert!(model.source_choices().contains(&input));
+    assert!(model.source_choices(settings.hardware()).contains(&input));
     let names = model.source_names(&SourceNames::default());
     assert_eq!(names.get(&SourceKind::Input(9)), Some("New"));
     assert_eq!(names.get(&SourceKind::Channel(6)), Some("Gear"));
@@ -613,7 +614,7 @@ inputNames:
       val: \"Aile\"
 ",
     );
-    radio.restore_lost_settings(&sent);
+    radio.restore_lost_settings(&sent, &T15);
     assert_eq!(radio.input_name(0), "Aileron");
     assert_eq!(radio.outputs()[0], sent.outputs()[0]);
     assert!(text(&radio).contains("futureSetting: 5"));

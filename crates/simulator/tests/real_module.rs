@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Checks a real Jumper T15 module, which isn't part of this repository. To run
-//! these, set `TX_WORKSHOP_MODULE` to the full path of the module's file:
+//! Checks a real module, for any radio that the app knows. Modules aren't part
+//! of this repository. To run these, set `TX_WORKSHOP_MODULE` to the full path
+//! of the module's file:
 //!
 //!     cargo test --release -p tx-workshop-simulator --test real_module -- --ignored
 //!
@@ -17,6 +18,8 @@ use tx_workshop_simulator::{
     Analog, Controls, Event, Firmware, Key, Position, Screen, Simulator, StartOptions, Switch,
     WorkingCard,
 };
+
+const SA: Switch = Switch(0);
 
 static FIRMWARE: LazyLock<Firmware> = LazyLock::new(|| {
     let path = std::env::var_os("TX_WORKSHOP_MODULE").expect("set TX_WORKSHOP_MODULE");
@@ -40,7 +43,7 @@ fn model(card: &WorkingCard) -> PathBuf {
 /// A card on which the radio has created its defaults.
 fn new_card() -> WorkingCard {
     let card = WorkingCard::empty().unwrap();
-    let (radio, _events) = start(&card, Controls::default());
+    let (radio, _events) = start(&card, Controls::new(6, 10));
     wait_until("the first screen", || {
         assert!(radio.is_running(), "the module stopped working");
         radio.screen().is_some()
@@ -80,7 +83,7 @@ fn settled(radio: &Simulator) -> Arc<Screen> {
 #[ignore = "needs a real module"]
 fn sticks_reach_the_channels_and_the_screen_has_the_right_size() {
     let card = new_card();
-    let (radio, _events) = start(&card, Controls::default());
+    let (radio, _events) = start(&card, Controls::new(6, 10));
     radio.set_analog(Analog::LeftStickAcross, 1024);
     radio.set_analog(Analog::LeftStickUp, 512);
     radio.set_analog(Analog::RightStickUp, -512);
@@ -90,7 +93,13 @@ fn sticks_reach_the_channels_and_the_screen_has_the_right_size() {
         channels.len() == 32 && channels[..4] == [1024, 512, -512, -1024]
     });
     let screen = settled(&radio);
-    assert_eq!((screen.width, screen.height, screen.depth), (480, 320, 16));
+    let settings = fs::read_to_string(card.path().join("RADIO/radio.yml")).unwrap();
+    let size = match settings.contains("board: tx16smk3") {
+        true => (800, 480),
+        false => (480, 320),
+    };
+    assert_eq!((screen.width, screen.height), size);
+    assert_eq!(screen.depth, 16);
     radio.stop().unwrap();
 }
 
@@ -98,9 +107,9 @@ fn sticks_reach_the_channels_and_the_screen_has_the_right_size() {
 #[ignore = "needs a real module"]
 fn edited_mixes_arrive_after_a_stop_and_a_start() {
     let card = new_card();
-    let mut controls = Controls::default();
+    let mut controls = Controls::new(6, 10);
     controls.set_analog(Analog::LeftStickAcross, 1024);
-    controls.set_switch(Switch::SA, Position::Down);
+    controls.set_switch(SA, Position::Down);
     let (radio, _events) = start(&card, controls);
     wait_until("the first mix", || radio.channels().first() == Some(&1024));
 
@@ -123,7 +132,7 @@ fn edited_mixes_arrive_after_a_stop_and_a_start() {
         let channels = radio.channels();
         channels.len() == 32 && (channels[0], channels[7], channels[8]) == (512, 1024, -1024)
     });
-    radio.set_switch(Switch::SA, Position::Up).unwrap();
+    radio.set_switch(SA, Position::Up).unwrap();
     wait_until("the switch", || radio.channels()[7] == -1024);
     radio.set_button(1, true).unwrap();
     wait_until("the button", || radio.channels()[8] == 1024);
@@ -138,14 +147,14 @@ fn edited_mixes_arrive_after_a_stop_and_a_start() {
 #[ignore = "needs a real module"]
 fn keys_touch_and_the_wheel_change_the_screen() {
     let card = new_card();
-    let (radio, _events) = start(&card, Controls::default());
+    let (radio, _events) = start(&card, Controls::new(6, 10));
     let home = settled(&radio);
     let press = |key| {
         radio.set_key(key, true).unwrap();
         std::thread::sleep(Duration::from_millis(100));
         radio.set_key(key, false).unwrap();
     };
-    press(Key::System);
+    press(Key::SYSTEM);
     let system = settled(&radio);
     assert!(home != system, "the SYS key did nothing");
     radio.scroll(1).unwrap();
@@ -163,7 +172,7 @@ fn keys_touch_and_the_wheel_change_the_screen() {
 fn it_can_start_and_stop_many_times() {
     let card = new_card();
     for round in 0..20 {
-        let (radio, _events) = start(&card, Controls::default());
+        let (radio, _events) = start(&card, Controls::new(6, 10));
         // Different moments, some before the radio has finished starting.
         std::thread::sleep(Duration::from_millis(round * 23));
         radio.stop().unwrap();
@@ -189,7 +198,7 @@ fn another_model_can_be_selected_without_a_checksum() {
         .collect();
     fs::write(&settings, selected).unwrap();
 
-    let mut controls = Controls::default();
+    let mut controls = Controls::new(6, 10);
     controls.set_analog(Analog::LeftStickAcross, 1024);
     let (radio, _events) = start(&card, controls);
     wait_until("the other model", || radio.channels().first() == Some(&512));

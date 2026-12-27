@@ -287,7 +287,8 @@ fn refuses_values_the_radio_would_not_take() {
 #[test]
 fn offers_timers_and_the_sensors_of_the_model() {
     let model = model(RADIO);
-    let choices = model.logical_source_choices();
+    let settings = RadioSettings::from_bytes(b"board: t15\n");
+    let choices = model.logical_source_choices(settings.hardware());
     let has = |name| choices.contains(&Source::parse(name));
     assert!(has("Thr") && has("Tmr3") && has("TX_VOLTAGE") && has("TX_TIME"));
     assert!(has("tele(3)") && has("tele(-3)") && has("tele(+3)") && !has("tele(0)"));
@@ -314,8 +315,8 @@ fn undoes_what_the_radio_drops() {
             .replace("Thr,-20", "SL1,-20"),
     );
     assert_eq!(
-        sent.logical_switches()[0].and_switch.support(),
-        Support::MissingOnT15
+        sent.logical_switches()[0].and_switch.support(&T15),
+        Support::Missing
     );
     let from_radio = RADIO
         .replace("\"SA2\"", "\"NONE\"")
@@ -324,14 +325,14 @@ fn undoes_what_the_radio_drops() {
         .replace("27,15", "25,15")
         .replace("FUNC_FUTURE", "FUNC_NONE");
     let mut radio = model(&from_radio);
-    radio.restore_lost_settings(&sent);
+    radio.restore_lost_settings(&sent, &T15);
     assert!(radio.has_same_part(Part::LogicalSwitches, &sent));
     // Someone changed these on the radio.
     let changed = from_radio
         .replace("delay: 5", "delay: 6")
         .replace("5,<", "5,-");
     let mut radio = model(&changed);
-    radio.restore_lost_settings(&sent);
+    radio.restore_lost_settings(&sent, &T15);
     let switches = radio.logical_switches();
     assert_eq!(switches[0].delay, 6);
     assert_eq!(switches[2].condition, Condition::Timer { on: 27, off: 15 });

@@ -79,7 +79,7 @@ fn reads_flight_modes() {
         TrimUse::None,
         TrimUse::ThreePosition,
     ];
-    assert_eq!(uses, expected);
+    assert_eq!(uses[..4], expected);
     assert_eq!(modes[1].trims[1].value, -7);
     // Nothing in the file means the trim of FM0.
     assert_eq!(modes[2].trims[0].uses, TrimUse::Of(0));
@@ -100,7 +100,7 @@ fn offers_the_trims_that_the_radio_does() {
     for mode in 0..9 {
         for uses in TrimUse::choices(mode) {
             model
-                .edit_flight_mode(mode, FlightModeEdit::TrimUse(3, uses))
+                .edit_flight_mode(mode, FlightModeEdit::TrimUse(3, uses), &T15)
                 .unwrap();
             let read = Model::from_bytes("model1.yml", model.to_bytes());
             assert_eq!(read.flight_modes()[usize::from(mode)].trims[3].uses, uses);
@@ -139,7 +139,7 @@ fn one_edit_changes_one_line() {
         ),
     ] {
         let mut model = model(RADIO);
-        model.edit_flight_mode(mode, edit).unwrap();
+        model.edit_flight_mode(mode, edit, &T15).unwrap();
         assert_eq!(model.changed_parts(), [Part::FlightModes]);
         assert_eq!(text(&model), RADIO.replacen(from, to, 1));
     }
@@ -154,12 +154,12 @@ fn values_that_are_already_there_are_kept() {
             FlightModeEdit::FadeIn(mode.fade_in as u32),
             FlightModeEdit::FadeOut(mode.fade_out as u32),
         ];
-        for (index, trim) in mode.trims.into_iter().enumerate() {
+        for (index, trim) in mode.trims.into_iter().take(4).enumerate() {
             edits.push(FlightModeEdit::TrimUse(index, trim.uses));
             edits.push(FlightModeEdit::TrimValue(index, trim.value));
         }
         for edit in edits {
-            model.edit_flight_mode(mode.number, edit).unwrap();
+            model.edit_flight_mode(mode.number, edit, &T15).unwrap();
         }
     }
     assert!(!model.has_changes());
@@ -179,22 +179,22 @@ fn refuses_values_the_radio_would_not_take() {
         (1, FlightModeEdit::FadeIn(251)),
         (1, FlightModeEdit::Name("elevenbytes".into())),
     ] {
-        let result = edited.edit_flight_mode(mode, edit.clone());
+        let result = edited.edit_flight_mode(mode, edit.clone(), &T15);
         assert!(matches!(result, Err(Error::BadValue(_))), "{edit:?}");
     }
     assert!(!edited.has_changes());
 
     let mut extended = model(&RADIO.replace("extendedTrims: 0", "extendedTrims: 1"));
     let edit = |value| FlightModeEdit::TrimValue(0, value);
-    extended.edit_flight_mode(1, edit(-512)).unwrap();
-    assert!(extended.edit_flight_mode(1, edit(513)).is_err());
+    extended.edit_flight_mode(1, edit(-512), &T15).unwrap();
+    assert!(extended.edit_flight_mode(1, edit(513), &T15).is_err());
 }
 
 #[test]
 fn a_flight_mode_that_is_not_in_the_file_is_added() {
     let mut edited = model(RADIO);
     let edit = FlightModeEdit::TrimUse(1, TrimUse::Own);
-    edited.edit_flight_mode(2, edit).unwrap();
+    edited.edit_flight_mode(2, edit, &T15).unwrap();
     let added = "   2:\n      trim:\n         1:\n            mode: 4\n   3:\n";
     assert_eq!(
         text(&edited),
@@ -223,7 +223,7 @@ fn undoes_what_the_radio_drops() {
         .replace("      futureSetting: 5\n", "")
         .replace("         1:\n            val: 1025\n", "");
     let mut radio = model(&from_radio.replace("val: 30", "val: 31"));
-    radio.restore_lost_settings(&sent);
+    radio.restore_lost_settings(&sent, &T15);
     assert!(text(&radio).contains("futureSetting: 5"));
     assert_eq!(radio.flight_modes(), sent.flight_modes());
     // Someone changed this on the radio.
@@ -243,8 +243,24 @@ fn unclear_flight_modes_are_left_alone() {
         assert!(model.problem(Part::FlightModes).is_some(), "{bad}");
         assert!(
             model
-                .edit_flight_mode(0, FlightModeEdit::FadeIn(1))
+                .edit_flight_mode(0, FlightModeEdit::FadeIn(1), &T15)
                 .is_err()
         );
     }
+}
+
+#[test]
+fn a_radio_can_have_more_trims() {
+    let mut sent = model(RADIO);
+    let edit = FlightModeEdit::TrimValue(5, -9);
+    sent.edit_flight_mode(0, edit, &TX16S_MK3).unwrap();
+    assert_eq!(sent.flight_modes()[0].trims[5].value, -9);
+    // A T15 has only four, so it drops the last two.
+    let restored = |radio| {
+        let mut from_radio = model(RADIO);
+        from_radio.restore_lost_settings(&sent, radio);
+        from_radio.flight_modes()[0].trims[5].value
+    };
+    assert_eq!(restored(&T15), -9);
+    assert_eq!(restored(&TX16S_MK3), 0);
 }

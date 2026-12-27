@@ -1,6 +1,6 @@
 # TX Workshop
 
-TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and edits the radio's models, shows the radio's settings read-only, and runs the models in a simulated radio, starting with the Jumper T15. It runs on Windows, Linux and macOS, on x64 and arm64.
+TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and edits the radio's models, shows the radio's settings read-only, and runs the models in a simulated radio. It knows the Jumper T15 and the RadioMaster TX16S MK3. It runs on Windows, Linux and macOS, on x64 and arm64.
 
 **This is an independent project. It is not part of EdgeTX, and the EdgeTX project does not endorse or support it.** It is written from scratch and contains no code from EdgeTX, OpenTX or Companion.
 
@@ -8,7 +8,7 @@ TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and
 
 Development has just started. The app can already:
 
-- open the folder of a Jumper T15's SD card, or one of the last ten that you opened
+- open the folder of a Jumper T15's or RadioMaster TX16S MK3's SD card, or one of the last ten that you opened
 - show the mixes of any model on the card. Choosing one here doesn't change which one is selected on the radio
 - edit, add, move and delete mixes, and save them without touching any other setting in the file
 - ask which mixes to keep if the radio changed them too
@@ -20,7 +20,7 @@ It hasn't been tried with a real radio's card yet, so work on a copy of yours.
 
 ### The simulated radio
 
-The simulator runs EdgeTX's own simulator module, which the EdgeTX project makes and publishes under the GNU GPL, version 2. **It isn't part of TX Workshop.** Press **Simulator** in the app to download it from `sim.edgetx.org`, about 5 MB, or to choose a file that you have. Everything else works without it.
+The simulator runs EdgeTX's own simulator modules, one for each type of radio. The EdgeTX project makes them and publishes them under the GNU GPL, version 2. **They aren't part of TX Workshop.** Press **Simulator** in the app to download the one for your radio from `sim.edgetx.org`, 5 to 7 MB, or to choose a file that you have. **Simulators** on the first screen lists them all, to update or remove them. Everything else works without them.
 
 The simulated radio works on a temporary copy of your card. Nothing it does reaches the card, or the table, until you say so. It doesn't play the radio's sound yet.
 

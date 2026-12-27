@@ -305,7 +305,7 @@ impl List {
     }
 
     /// Gives back what the radio took from items that nobody changed there.
-    pub fn restore(&mut self, sent: &List, is_after_saving: fn(&Item, &Item) -> bool) {
+    pub fn restore(&mut self, sent: &List, is_after_saving: impl Fn(&Item, &Item) -> bool) {
         let mut sent: Vec<_> = sent.items.iter().collect();
         for item in &mut self.items {
             if let Some(index) = (sent.iter()).position(|sent| is_after_saving(sent, item)) {

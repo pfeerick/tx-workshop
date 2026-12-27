@@ -3,11 +3,14 @@
 use crate::error::Error;
 use crate::item::{check_name, normal_number};
 use crate::mix::{FLIGHT_MODES, shorten, switch_after_saving};
-use crate::names::Switch;
+use crate::names::{MOST_TRIMS, Switch};
+use crate::radios::RadioType;
 use crate::section::{Reader, Section, SectionKind, plain_number};
 
-/// Trims in a flight mode, in the order of [`Stick::ALL`](crate::Stick::ALL).
-pub const TRIMS: usize = 4;
+/// The most trims that a radio has. The first four are in the order of
+/// [`Stick::ALL`](crate::Stick::ALL), and the others are T5 and T6.
+/// [`RadioType::trims`] says how many of them a radio uses.
+pub const TRIMS: usize = MOST_TRIMS as usize;
 pub const MAX_FLIGHT_MODE_NAME_BYTES: usize = 10;
 /// The longest fade, in tenths of a second.
 pub const MAX_FADE: u32 = 250;
@@ -129,7 +132,7 @@ pub struct FlightMode {
     /// out or the new mode's fade in, whichever is longer.
     pub fade_in: i32,
     pub fade_out: i32,
-    /// In the order of [`Stick::ALL`](crate::Stick::ALL).
+    /// See [`TRIMS`] for their order.
     pub trims: [FlightModeTrim; TRIMS],
 }
 
@@ -163,8 +166,8 @@ impl FlightMode {
     }
 }
 
-/// One change to one setting of a flight mode. Trims are counted in the order of
-/// [`Stick::ALL`](crate::Stick::ALL).
+/// One change to one setting of a flight mode. Trims are counted from 0, in
+/// the order of [`TRIMS`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FlightModeEdit {
     /// Up to [`MAX_FLIGHT_MODE_NAME_BYTES`] letters.
@@ -188,6 +191,7 @@ impl FlightModeEdit {
         modes: &mut Section,
         number: u8,
         extended: bool,
+        radio: &RadioType,
     ) -> Result<(), Error> {
         let now = FlightMode::read(&modes.reader(), number);
         let entry = number.to_string();
@@ -199,7 +203,7 @@ impl FlightModeEdit {
             Ok((value.to_string(), same))
         };
         let trim = |trim: usize| {
-            let now = now.trims.get(trim);
+            let now = now.trims[..usize::from(radio.trims).min(TRIMS)].get(trim);
             now.ok_or(Error::BadValue("not a trim"))
         };
         let (key, (value, same)) = match self {
@@ -256,7 +260,12 @@ impl FlightModeEdit {
 
 /// Whether `saved` has what the radio makes of a flight mode of `sent` when it
 /// saves it without anyone having changed it.
-pub(crate) fn is_after_saving(sent: &Section, saved: &Section, number: u8) -> bool {
+pub(crate) fn is_after_saving(
+    sent: &Section,
+    saved: &Section,
+    number: u8,
+    radio: &RadioType,
+) -> bool {
     let mut given = FlightMode::read(&sent.reader(), number);
     let view = FlightMode::read(&saved.reader(), number);
     let variables = |section: &Section| {
@@ -264,10 +273,15 @@ pub(crate) fn is_after_saving(sent: &Section, saved: &Section, number: u8) -> bo
         meaning.retain(|path, _| path.starts_with("gvars."));
         meaning
     };
-    if !switch_after_saving(&given.switch, &view.switch) || variables(sent) != variables(saved) {
+    if !switch_after_saving(&given.switch, &view.switch, radio)
+        || variables(sent) != variables(saved)
+    {
         return false;
     }
     given.switch = view.switch.clone();
+    // The radio drops trims that it doesn't have.
+    let used = usize::from(radio.trims).min(TRIMS);
+    given.trims[used..].copy_from_slice(&view.trims[used..]);
     shorten(&mut given.name, MAX_FLIGHT_MODE_NAME_BYTES);
     given == view
 }

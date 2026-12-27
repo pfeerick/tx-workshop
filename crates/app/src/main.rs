@@ -17,6 +17,7 @@ mod session;
 mod settings_view;
 mod simulator_panel;
 mod simulator_view;
+mod simulators;
 #[cfg(test)]
 mod test_card;
 mod times;

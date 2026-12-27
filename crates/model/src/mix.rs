@@ -4,6 +4,7 @@ use crate::amount::{Amount, source_after_saving};
 use crate::error::Error;
 use crate::item::{Item, ListKind, check_name};
 use crate::names::{Source, Support, Switch};
+use crate::radios::RadioType;
 use crate::text::Style;
 
 pub const FLIGHT_MODES: usize = 9;
@@ -165,10 +166,15 @@ impl Mix {
         }
     }
 
-    /// Names in this mix of controls that the T15 doesn't have. The radio
-    /// replaces them with `NONE` when it saves the model.
-    pub fn missing_on_t15(&self) -> Vec<String> {
-        missing_names(&self.source, &[&self.weight, &self.offset], &self.switch)
+    /// Names in this mix of things that the radio doesn't have. It
+    /// replaces them when it saves the model.
+    pub fn missing_on(&self, radio: &RadioType) -> Vec<String> {
+        missing_names(
+            &self.source,
+            &[&self.weight, &self.offset],
+            &self.switch,
+            radio,
+        )
     }
 }
 
@@ -278,17 +284,17 @@ impl MixEdit {
 
 /// Whether `saved` is what the radio makes of the mix `sent` when it saves it
 /// without anyone having changed it.
-pub(crate) fn is_after_saving(sent: &Item, saved: &Item) -> bool {
+pub(crate) fn is_after_saving(sent: &Item, saved: &Item, radio: &RadioType) -> bool {
     let curve = |item: &Item| -> Vec<_> {
         (item.meaning().into_iter())
             .filter(|(key, _)| key == "curve" || key.starts_with("curve."))
             .collect()
     };
     let (mut given, view) = (Mix::read(sent), Mix::read(saved));
-    if !source_after_saving(&given.source, &view.source)
-        || !given.weight.is_after_saving(&view.weight)
-        || !given.offset.is_after_saving(&view.offset)
-        || !switch_after_saving(&given.switch, &view.switch)
+    if !source_after_saving(&given.source, &view.source, radio)
+        || !given.weight.is_after_saving(&view.weight, radio)
+        || !given.offset.is_after_saving(&view.offset, radio)
+        || !switch_after_saving(&given.switch, &view.switch, radio)
     {
         return false;
     }
@@ -305,8 +311,8 @@ pub(crate) fn is_after_saving(sent: &Item, saved: &Item) -> bool {
     given == view && curve(sent) == curve(saved)
 }
 
-pub(crate) fn switch_after_saving(given: &Switch, saved: &Switch) -> bool {
-    given == saved || (saved.is_none() && given.support() != Support::Available)
+pub(crate) fn switch_after_saving(given: &Switch, saved: &Switch, radio: &RadioType) -> bool {
+    given == saved || (saved.is_none() && given.support(radio) != Support::Available)
 }
 
 /// Cuts a name like the radio does.
@@ -326,12 +332,21 @@ pub(crate) fn flight_modes_code(modes: &[bool; FLIGHT_MODES]) -> String {
     modes.iter().map(|on| if *on { '0' } else { '1' }).collect()
 }
 
-/// The names of controls that the T15 doesn't have, each once.
-pub(crate) fn missing_names(source: &Source, amounts: &[&Amount], switch: &Switch) -> Vec<String> {
-    let missing = |support, name| (support == Support::MissingOnT15).then_some(name);
-    let all = (missing(source.support(), source.to_string()).into_iter())
-        .chain(amounts.iter().filter_map(|amount| amount.missing_source()))
-        .chain(missing(switch.support(), switch.to_string()));
+/// The names of things that the radio doesn't have, each once.
+pub(crate) fn missing_names(
+    source: &Source,
+    amounts: &[&Amount],
+    switch: &Switch,
+    radio: &RadioType,
+) -> Vec<String> {
+    let missing = |support, name| (support == Support::Missing).then_some(name);
+    let all = (missing(source.support(radio), source.to_string()).into_iter())
+        .chain(
+            amounts
+                .iter()
+                .filter_map(|amount| amount.missing_source(radio)),
+        )
+        .chain(missing(switch.support(radio), switch.to_string()));
     let mut names = Vec::new();
     for name in all {
         if !names.contains(&name) {

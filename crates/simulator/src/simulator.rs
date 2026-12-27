@@ -45,6 +45,7 @@ pub enum Command {
     Wake,
     Key(Key, bool),
     Switch(i32, i32),
+    Button(u8, bool),
     Scroll(i32),
     Touch(Option<(u16, u16)>),
     Stop(Sender<Result<()>>),
@@ -186,14 +187,12 @@ impl Simulator {
 
     pub fn set_switch(&self, switch: Switch, position: Position) -> Result<()> {
         self.controls.lock().unwrap().set_switch(switch, position);
-        self.send(Command::Switch(switch as i32, position as i32))
+        self.send(Command::Switch(i32::from(switch.0), position as i32))
     }
 
     /// Presses or releases one of the buttons SW1 to SW6, counted from 0.
     pub fn set_button(&self, button: u8, down: bool) -> Result<()> {
-        const FIRST_BUTTON: i32 = 6;
-        let position = if down { 1 } else { -1 };
-        self.send(Command::Switch(FIRST_BUTTON + i32::from(button), position))
+        self.send(Command::Button(button, down))
     }
 
     /// Turns the scroll wheel.
@@ -241,7 +240,8 @@ struct Radio {
     screen: Buffer,
     size: (u32, u32, u32),
     channels: Buffer,
-    button_count: i32,
+    /// The switch numbers of the buttons SW1 to SW6.
+    buttons: Vec<i32>,
 }
 
 /// Memory inside the module.
@@ -285,7 +285,7 @@ impl Radio {
                 address: 0,
                 length: 0,
             },
-            button_count: 0,
+            buttons: Vec::new(),
         };
         if radio.has("_initialize") {
             radio.call::<_, ()>("_initialize", ())?;
@@ -312,9 +312,18 @@ impl Radio {
                 options.utc_offset_seconds,
             ),
         )?;
-        if radio.has("simuGetNumCustomSwitches") && radio.has("simuGetCustomSwitchState") {
+        if [
+            "simuGetNumCustomSwitches",
+            "simuGetCustomSwitchIndex",
+            "simuGetCustomSwitchState",
+        ]
+        .into_iter()
+        .all(|name| radio.has(name))
+        {
             let count: i32 = radio.call("simuGetNumCustomSwitches", ())?;
-            radio.button_count = count.clamp(0, MOST_BUTTONS);
+            radio.buttons = (0..count.clamp(0, MOST_BUTTONS))
+                .map(|button| radio.call("simuGetCustomSwitchIndex", button))
+                .collect::<Result<_>>()?;
         }
         // Starting moves every switch up, so this has to come after it.
         for switch in options.controls.raw_switches() {
@@ -395,8 +404,12 @@ impl Radio {
     fn apply(&mut self, command: Command) -> Result<()> {
         match command {
             Command::Wake | Command::Stop(_) => Ok(()),
-            Command::Key(key, down) => self.call("simuSetKey", (key as i32, i32::from(down))),
+            Command::Key(key, down) => self.call("simuSetKey", (i32::from(key.0), i32::from(down))),
             Command::Switch(switch, position) => self.call("simuSetSwitch", (switch, position)),
+            Command::Button(button, down) => match self.buttons.get(usize::from(button)) {
+                Some(switch) => self.call("simuSetSwitch", (*switch, if down { 1 } else { -1 })),
+                None => Ok(()),
+            },
             Command::Scroll(steps) => self.call("simuRotaryEncoderEvent", steps),
             Command::Touch(Some((x, y))) => {
                 self.call("simuTouchDown", (i32::from(x), i32::from(y)))
@@ -426,7 +439,7 @@ impl Radio {
     }
 
     fn buttons(&mut self) -> Result<Vec<bool>> {
-        (0..self.button_count)
+        (0..self.buttons.len() as i32)
             .map(|button| Ok(self.call::<_, i32>("simuGetCustomSwitchState", button)? != 0))
             .collect()
     }

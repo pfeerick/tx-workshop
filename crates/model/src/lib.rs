@@ -28,6 +28,7 @@ mod names;
 mod output;
 mod part;
 mod radio;
+mod radios;
 mod section;
 mod special_function;
 mod storage;
@@ -42,8 +43,8 @@ pub use flight_mode::{
     MAX_FLIGHT_MODE_NAME_BYTES, MAX_TRIM, TRIMS, TrimUse,
 };
 pub use global_variable::{
-    GLOBAL_VARIABLES, GlobalValue, GlobalVariable, GlobalVariableEdit, MAX_GLOBAL_VALUE,
-    MAX_GLOBAL_VARIABLE_NAME_BYTES, MAX_GLOBAL_VARIABLES,
+    GlobalValue, GlobalVariable, GlobalVariableEdit, MAX_GLOBAL_VALUE,
+    MAX_GLOBAL_VARIABLE_NAME_BYTES,
 };
 pub use input::{
     INPUTS, InputEdit, InputLine, InputLineId, InputTrim, MAX_INPUT_LINES, MAX_INPUT_NAME_BYTES,
@@ -58,7 +59,7 @@ pub use mix::{
 };
 pub use model::{CHANNELS, DiskState, MAX_MIXES, Model, Overwrite, SaveOutcome};
 pub use names::{
-    Position, Reading, Source, SourceKind, SourceNames, Stick, Support, Switch, SwitchKind,
+    Knob, Position, Reading, Source, SourceKind, SourceNames, Stick, Support, Switch, SwitchKind,
     SwitchLetter, TrimButton,
 };
 pub use output::{
@@ -67,6 +68,7 @@ pub use output::{
 };
 pub use part::{Part, PartProblem, ProblemKind};
 pub use radio::{RadioSettings, Setting, SettingGroup};
+pub use radios::{Hardware, KnobPlace, RadioType, SwitchType, T15, TX16S_MK3};
 pub use special_function::{
     Action, Adjustment, MAX_FILE_NAME_BYTES, MAX_HAPTIC_PATTERN, MAX_LOG_INTERVAL, MAX_REPEAT,
     MAX_TIMER, Module, PlainAction, Repeat, ResetTarget, SPECIAL_FUNCTIONS, Sound, SpecialFunction,

@@ -8,35 +8,42 @@ use std::time::Duration;
 
 use crate::error::{AtPath, Error, Result};
 
-/// Where the T15's module can be downloaded. It is rebuilt every night.
-pub const DOWNLOAD_ADDRESS: &str = "https://sim.edgetx.org/edgetx-t15-simulator.wasm";
-
-/// Far above the 5 MB of a real module, to stop at if a server sends rubbish.
+/// Far above the 5 to 7 MB of a real module, to stop at if a server sends rubbish.
 const LARGEST_MODULE: u64 = 100 * 1024 * 1024;
 const DOWNLOAD_LIMIT: Duration = Duration::from_secs(300);
 
-/// The folder in which the app keeps the simulator module.
+/// The place in which the app keeps the simulator module of one type of radio.
 ///
 /// A new module first goes next to the one in use. Once it has started
 /// properly, [`accept`](Self::accept) puts it in the other's place; if it
 /// doesn't start, [`reject`](Self::reject) removes it.
 pub struct ModuleStore {
     folder: PathBuf,
+    name: String,
 }
 
 impl ModuleStore {
-    pub fn new(folder: impl Into<PathBuf>) -> Self {
+    /// The files' names start with `name`, so modules for several radios can
+    /// share a folder.
+    pub fn new(folder: impl Into<PathBuf>, name: impl Into<String>) -> Self {
         Self {
             folder: folder.into(),
+            name: name.into(),
         }
     }
 
     fn accepted_path(&self) -> PathBuf {
-        self.folder.join("simulator.wasm")
+        self.folder.join(format!("{}.wasm", self.name))
     }
 
     fn new_path(&self) -> PathBuf {
-        self.folder.join("simulator-new.wasm")
+        self.folder.join(format!("{}-new.wasm", self.name))
+    }
+
+    /// Removes the module in use.
+    pub fn remove(&self) -> Result<()> {
+        let path = self.accepted_path();
+        fs::remove_file(&path).at(path)
     }
 
     /// The module in use, if there is one.
@@ -117,7 +124,7 @@ mod tests {
     #[test]
     fn keeps_the_old_module_until_the_new_one_is_accepted() {
         let folder = tempfile::tempdir().unwrap();
-        let store = ModuleStore::new(folder.path().join("modules"));
+        let store = ModuleStore::new(folder.path().join("modules"), "simulator");
         assert_eq!(store.current(), None);
 
         let chosen = folder.path().join("chosen.wasm");
@@ -133,6 +140,9 @@ mod tests {
         }
         let current = store.current().unwrap();
         assert_eq!(fs::read_to_string(current).unwrap(), "\0asm one");
+
+        store.remove().unwrap();
+        assert_eq!(store.current(), None);
     }
 
     #[test]
@@ -140,7 +150,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let chosen = folder.path().join("page.html");
         fs::write(&chosen, "<html>").unwrap();
-        let store = ModuleStore::new(folder.path());
+        let store = ModuleStore::new(folder.path(), "simulator");
         assert!(matches!(store.import(&chosen), Err(Error::NotAModule(_))));
     }
 }

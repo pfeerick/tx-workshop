@@ -21,7 +21,7 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{
-    Card, DiskState, Error, Model, ModelEntry, Overwrite, RadioSettings, SaveOutcome,
+    Card, DiskState, Error, Model, ModelEntry, Overwrite, RadioSettings, RadioType, SaveOutcome,
 };
 
 use crate::app::APP_NAME;
@@ -33,6 +33,7 @@ use crate::recent::{self, Recent};
 use crate::session::Places;
 use crate::settings_view::SettingsView;
 use crate::simulator_panel::{PanelEvent, SimulatorPanel};
+use crate::simulators::{Simulators, SimulatorsView};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -129,6 +130,7 @@ pub struct MainWindow {
     screen: Screen,
     simulator: Entity<SimulatorPanel>,
     simulator_shown: bool,
+    simulators: Entity<Simulators>,
     loading: bool,
     saving: bool,
     /// Counts opened cards and saves, so that a slower read from before one of
@@ -146,7 +148,8 @@ pub struct MainWindow {
 
 impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> MainWindow {
-        let simulator = cx.new(|cx| SimulatorPanel::new(window, cx));
+        let simulators = cx.new(|cx| Simulators::new(cx));
+        let simulator = cx.new(|cx| SimulatorPanel::new(simulators.clone(), window, cx));
         let subscriptions = vec![
             cx.subscribe_in(&simulator, window, |this, _, event, window, cx| {
                 this.simulator_event(event.clone(), window, cx);
@@ -173,6 +176,7 @@ impl MainWindow {
             screen: Screen::Mixes,
             simulator,
             simulator_shown: false,
+            simulators,
             loading: false,
             saving: false,
             changes: 0,
@@ -433,7 +437,7 @@ impl MainWindow {
             chosen: contents.chosen,
             settings: cx.new(|_| SettingsView::new(contents.settings)),
             model: model.map(|model| {
-                let document = cx.new(|_| Document::new(model, settings.names().clone()));
+                let document = cx.new(|_| Document::new(model, &settings));
                 OpenModel {
                     table: cx.new(|cx| MixTable::new(document.clone(), cx)),
                     _observer: cx.observe_in(&document, window, |this, _, window, cx| {
@@ -548,7 +552,7 @@ impl MainWindow {
         let Some(open) = &self.open else { return };
         if let Ok(model) = &open.model {
             model.document.update(cx, |document, cx| {
-                document.set_radio_names(settings.names());
+                document.set_radio(&settings);
                 cx.notify();
             });
         }
@@ -772,11 +776,20 @@ impl MainWindow {
         });
     }
 
+    /// Shows the radios that can be simulated, with their modules.
+    fn show_simulators(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| SimulatorsView::new(self.simulators.clone(), cx));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog.title("Simulators").w(px(560.)).child(view.clone())
+        });
+    }
+
     fn simulator_event(&mut self, event: PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             PanelEvent::Send => self.send_to_radio(None, window, cx),
             PanelEvent::Use(model) => self.use_radio_mixes(model, window, cx),
             PanelEvent::Compare(model) => self.ask_about_radio(model, window, cx),
+            PanelEvent::ShowSimulators => self.show_simulators(window, cx),
         }
     }
 
@@ -1159,6 +1172,14 @@ impl MainWindow {
                         .children(recent),
                 )
             })
+            .child(
+                Button::new("simulators")
+                    .mt_4()
+                    .small()
+                    .ghost()
+                    .label("Simulators")
+                    .on_click(cx.listener(|this, _, window, cx| this.show_simulators(window, cx))),
+            )
     }
 }
 
@@ -1207,10 +1228,12 @@ fn recent_line(entry: &Recent, cx: &App) -> impl IntoElement + use<> {
 impl Render for MainWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let board = self.open.as_ref().and_then(|open| open.board.clone());
-        let other_radio = board.filter(|board| board != "t15").map(|board| {
+        let known: Vec<_> = RadioType::ALL.iter().map(|radio| radio.name).collect();
+        let other_radio = board.filter(|board| RadioType::for_board(board).is_none()).map(|board| {
             format!(
-                "This card is from another radio ({board}). The app only knows the Jumper T15 so \
-                 far, so some names and settings may be wrong."
+                "This card is from another radio ({board}). The app only knows the {} so far, so \
+                 some names and settings may be wrong.",
+                known.join(" and the ")
             )
         });
         let banners: Vec<SharedString> = [

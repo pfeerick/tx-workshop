@@ -3,7 +3,7 @@
 //! The file in this test was written by hand from the specification. It doesn't
 //! come from a radio or a simulator.
 
-use tx_workshop_model::{RadioSettings, Setting, Source, SwitchLetter};
+use tx_workshop_model::*;
 
 const RADIO: &str = r#"checksum: 12345
 semver: 3.1.0
@@ -156,10 +156,63 @@ fn names_switches_and_knobs() {
 #[test]
 fn knows_which_switches_spring_back() {
     let settings = read("switchConfig:\n  SE:\n    type: TOGGLE\n  SF:\n    type: 2POS\n");
-    assert!(settings.springs_back(SwitchLetter::E));
-    assert!(!settings.springs_back(SwitchLetter::F));
-    assert!(!settings.springs_back(SwitchLetter::A));
+    assert!(settings.hardware().springs_back(SwitchLetter::E));
+    assert!(!settings.hardware().springs_back(SwitchLetter::F));
+    assert!(!settings.hardware().springs_back(SwitchLetter::A));
     // Without the setting, the way the radio is built decides.
-    assert!(read("board: t15\n").springs_back(SwitchLetter::F));
-    assert!(!read("board: t15\n").springs_back(SwitchLetter::E));
+    assert!(
+        read("board: t15\n")
+            .hardware()
+            .springs_back(SwitchLetter::F)
+    );
+    assert!(
+        !read("board: t15\n")
+            .hardware()
+            .springs_back(SwitchLetter::E)
+    );
+}
+
+#[test]
+fn an_mk3_has_more_controls() {
+    let settings = read(
+        "board: tx16smk3\npotsConfig:\n  SL1:\n    type: slider\n    name: Vol\n  SL2:\n    \
+         type: NONE\n  EXT2:\n    type: pot\nswitchConfig:\n  SA:\n    type: 2POS\n  SH:\n    \
+         type: TOGGLE\n  SI:\n    type: 3POS\n  SG:\n    type: NONE\n",
+    );
+    assert_eq!(settings.radio(), Some(&TX16S_MK3));
+    let hardware = settings.hardware();
+    let knobs: Vec<_> = hardware.knobs().map(|(n, knob)| (n, knob.label)).collect();
+    // The numbers are the radio's own, so they don't move up.
+    assert_eq!(knobs, [(0, "S1"), (1, "S2"), (2, "LS"), (5, "EXT2")]);
+    let switches: Vec<_> = hardware.switches().map(|s| s.to_string()).collect();
+    assert_eq!(switches, ["SA", "SB", "SC", "SD", "SE", "SF", "SH", "SI"]);
+    assert_eq!(hardware.switch(SwitchLetter::A), SwitchType::TwoPositions);
+    assert_eq!(hardware.switch(SwitchLetter::B), SwitchType::ThreePositions);
+    assert!(hardware.springs_back(SwitchLetter::H));
+    let choices: Vec<_> = (hardware.switch_choices().iter())
+        .map(ToString::to_string)
+        .collect();
+    for offered in ["SA2", "SB1", "SI1", "TrimT5Down", "TrimT6Up"] {
+        assert!(choices.iter().any(|choice| choice == offered), "{offered}");
+    }
+    for left_out in ["SA1", "SG0", "SJ0"] {
+        assert!(
+            choices.iter().all(|choice| choice != left_out),
+            "{left_out}"
+        );
+    }
+
+    let label = |source| settings.names().label(&Source::parse(source));
+    assert_eq!(label("SL1"), "LS Vol");
+    assert_eq!(label("!SL2"), "-RS");
+    assert_eq!(label("T5"), "Trim T5");
+    let support = |source: &str| Source::parse(source).support(&TX16S_MK3);
+    for available in ["SL1", "EXT1", "SG", "SJ", "T6", "gv(14)"] {
+        assert_eq!(support(available), Support::Available, "{available}");
+        assert_eq!(Source::parse(available).to_string(), available);
+    }
+    assert_eq!(support("P3"), Support::Missing);
+
+    assert_eq!(read("board: other\n").radio(), None);
+    assert_eq!(read("stickMode: 1\n").radio(), Some(&T15));
 }

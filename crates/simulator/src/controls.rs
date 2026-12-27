@@ -1,74 +1,88 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Jumper T15's controls, with the numbers that its module uses.
+//! A radio's controls. The numbers are the module's own, and the ones after the
+//! sticks and the first keys differ from one type of radio to another.
 
-/// Sticks and knobs.
+/// Sticks, knobs and sliders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u8)]
 pub enum Analog {
-    LeftStickAcross = 0,
-    LeftStickUp = 1,
-    RightStickUp = 2,
-    RightStickAcross = 3,
-    S1 = 4,
-    S2 = 5,
+    LeftStickAcross,
+    LeftStickUp,
+    RightStickUp,
+    RightStickAcross,
+    /// A knob or slider, counted from 0.
+    Knob(u8),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(i32)]
-pub enum Key {
-    Exit = 1,
-    Enter = 2,
-    Page = 4,
-    Model = 11,
-    Telemetry = 12,
-    System = 13,
-}
+impl Analog {
+    const STICKS: usize = 4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(i32)]
-pub enum Switch {
-    SA = 0,
-    SB = 1,
-    SC = 2,
-    SD = 3,
-    SE = 4,
-    SF = 5,
-}
-
-/// Where the sticks, knobs and switches are. The default has the sticks and
-/// knobs in the middle and the switches up.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Controls {
-    analogs: [i16; 6],
-    switches: [Position; 6],
-}
-
-impl Default for Controls {
-    fn default() -> Self {
-        Self {
-            analogs: [0; 6],
-            switches: [Position::Up; 6],
+    fn index(self) -> usize {
+        match self {
+            Analog::LeftStickAcross => 0,
+            Analog::LeftStickUp => 1,
+            Analog::RightStickUp => 2,
+            Analog::RightStickAcross => 3,
+            Analog::Knob(number) => Self::STICKS + usize::from(number),
         }
     }
 }
 
+/// A key next to the screen, by the module's number for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Key(pub u8);
+
+impl Key {
+    /// Goes back. It is called EXIT or RTN.
+    pub const EXIT: Key = Key(1);
+    pub const ENTER: Key = Key(2);
+    pub const PREVIOUS_PAGE: Key = Key(3);
+    pub const NEXT_PAGE: Key = Key(4);
+    pub const SYSTEM: Key = Key(13);
+}
+
+/// A switch, counted from 0 for SA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Switch(pub u8);
+
+/// Where the sticks, knobs and switches are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Controls {
+    analogs: Vec<i16>,
+    switches: Vec<Position>,
+}
+
 impl Controls {
+    /// The sticks and knobs in the middle and the switches up. The numbers of
+    /// knobs and switches are those of the radio. Moving one that it doesn't
+    /// have does nothing.
+    pub fn new(knobs: usize, switches: usize) -> Self {
+        Self {
+            analogs: vec![0; Analog::STICKS + knobs],
+            switches: vec![Position::Up; switches],
+        }
+    }
+
     pub fn analog(&self, input: Analog) -> i16 {
-        self.analogs[input as usize]
+        self.analogs.get(input.index()).copied().unwrap_or(0)
     }
 
     /// `position` goes from -1024 to 1024.
     pub fn set_analog(&mut self, input: Analog, position: i16) {
-        self.analogs[input as usize] = position.clamp(-1024, 1024);
+        if let Some(analog) = self.analogs.get_mut(input.index()) {
+            *analog = position.clamp(-1024, 1024);
+        }
     }
 
     pub fn switch(&self, switch: Switch) -> Position {
-        self.switches[switch as usize]
+        let position = self.switches.get(usize::from(switch.0)).copied();
+        position.unwrap_or(Position::Up)
     }
 
     pub fn set_switch(&mut self, switch: Switch, position: Position) {
-        self.switches[switch as usize] = position;
+        if let Some(now) = self.switches.get_mut(usize::from(switch.0)) {
+            *now = position;
+        }
     }
 
     /// The positions as the module wants them, from 0 to 4096.
@@ -83,7 +97,7 @@ impl Controls {
     }
 }
 
-/// Where a switch is. SE and SF have no middle.
+/// Where a switch is. Some have no middle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum Position {

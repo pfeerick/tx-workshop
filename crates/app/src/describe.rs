@@ -35,7 +35,7 @@ pub fn lines(model: &Model, radio_names: &SourceNames) -> Vec<Line> {
         .into_iter()
         .map(|mix| Line {
             first: previous.replace(mix.channel) != Some(mix.channel),
-            source: mix.source.label(),
+            source: names.own_label(&mix.source),
             source_name: names.get(&mix.source.kind).map(str::to_owned),
             weight: amount(&mix.weight),
             offset: amount(&mix.offset),
