@@ -5,16 +5,18 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, Context, Entity, IntoElement, ParentElement, PathPromptOptions, PromptButton, PromptLevel,
-    Render, SharedString, Styled, Subscription, Window, div, prelude::*, px,
+    App, Context, Entity, Focusable, IntoElement, ParentElement, PathPromptOptions, PromptButton,
+    PromptLevel, Render, SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, Theme, WindowExt,
     button::{Button, ButtonGroup, ButtonVariants},
     dialog::DialogFooter,
     h_flex,
+    list::{List, ListState},
     menu::{DropdownMenu, PopupMenuItem},
     notification::Notification,
+    popover::Popover,
     scroll::ScrollableElement,
     v_flex,
 };
@@ -26,6 +28,7 @@ use crate::app::APP_NAME;
 use crate::describe;
 use crate::document::Document;
 use crate::mix_table::MixTable;
+use crate::model_picker::ModelList;
 use crate::recent::{self, Recent};
 use crate::session::Places;
 use crate::settings_view::SettingsView;
@@ -132,6 +135,8 @@ pub struct MainWindow {
     /// them can be told apart and dropped.
     changes: u64,
     error: Option<SharedString>,
+    /// The list of models, while it is open.
+    picker: Option<Entity<ListState<ModelList>>>,
     /// The cards that were opened last.
     recent: Vec<Recent>,
     /// Something changed on the card that will matter when saving.
@@ -172,6 +177,7 @@ impl MainWindow {
             saving: false,
             changes: 0,
             error: None,
+            picker: None,
             recent: Vec::new(),
             notice: None,
             _subscriptions: subscriptions,
@@ -1020,42 +1026,69 @@ impl MainWindow {
             (Some(file), true) => file.clone(),
             (None, true) => "Choose a model".into(),
         };
-        let models = open.models.clone();
-        let selected = open.selected.clone();
         let this = cx.entity().downgrade();
+        let picker = self.picker.clone();
         Some(
             div().flex_none().debug_selector(|| "models".into()).child(
-                Button::new("model")
-                    .small()
-                    .outline()
-                    .label(label)
-                    .accessibility_label("Choose a model")
-                    .dropdown_caret(true)
-                    .disabled(models.is_empty())
-                    .on_click(|_, _, _| {})
-                    .dropdown_menu(move |menu, _, _| {
-                        let mut menu = menu.min_w(px(280.)).scrollable(true);
-                        for entry in &models {
-                            let (this, file) = (this.clone(), entry.file.clone());
-                            let shown = entry.clone();
-                            let on_radio = selected.as_ref() == Some(&file);
-                            menu = menu.item(
-                                PopupMenuItem::element(move |_, cx| {
-                                    model_line(&shown, on_radio, cx)
-                                })
-                                .accessibility_label(format!("{} {}", entry.name, entry.file))
-                                .checked(current.as_ref() == Some(&file))
-                                .on_click(move |_, window, cx| {
-                                    let _ = this.update(cx, |this, cx| {
-                                        this.open_model(file.clone(), window, cx);
-                                    });
-                                }),
-                            );
-                        }
-                        menu
+                Popover::new("models")
+                    .p_0()
+                    .open(picker.is_some())
+                    .on_open_change(move |open, window, cx| {
+                        let _ = this.update(cx, |this, cx| this.show_picker(*open, window, cx));
+                    })
+                    .when_some(picker.as_ref(), |popover, picker| {
+                        popover.track_focus(&picker.focus_handle(cx))
+                    })
+                    .trigger(
+                        Button::new("model")
+                            .small()
+                            .outline()
+                            .label(label)
+                            .accessibility_label("Choose a model")
+                            .dropdown_caret(true)
+                            .disabled(open.models.is_empty())
+                            .on_click(|_, _, _| {}),
+                    )
+                    .content(move |_, _, _| {
+                        div().w(px(340.)).children(picker.as_ref().map(|picker| {
+                            List::new(picker)
+                                .search_placeholder("Search by name")
+                                .max_h(px(360.))
+                        }))
                     }),
             ),
         )
+    }
+
+    fn show_picker(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker = (self.open.as_ref()).filter(|_| shown).map(|open| {
+            let list = ModelList::new(
+                open.models.clone(),
+                open.file(cx),
+                open.selected.clone(),
+                cx.entity().downgrade(),
+            );
+            cx.new(|cx| {
+                let place = list.place();
+                let mut list = ListState::new(list, window, cx).searchable(true);
+                list.set_selected_index(place, window, cx);
+                list.scroll_to_selected_item(window, cx);
+                list
+            })
+        });
+        if let Some(picker) = self.picker.clone() {
+            // The popover takes the focus as it opens, so do this after it.
+            window.defer(cx, move |window, cx| {
+                picker.update(cx, |list, cx| list.focus(window, cx));
+            });
+        }
+        cx.notify();
+    }
+
+    /// Closes the list of models and opens the chosen one.
+    pub fn model_picked(&mut self, file: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_picker(false, window, cx);
+        self.open_model(file, window, cx);
     }
 
     fn banner(&self, text: SharedString, cx: &App) -> impl IntoElement {
@@ -1169,27 +1202,6 @@ fn recent_line(entry: &Recent, cx: &App) -> impl IntoElement + use<> {
                 .text_color(muted)
                 .child(place),
         )
-}
-
-fn model_line(entry: &ModelEntry, on_radio: bool, cx: &App) -> impl IntoElement + use<> {
-    let muted = cx.theme().muted_foreground;
-    let name = match entry.name.as_str() {
-        "" => "No name",
-        name => name,
-    };
-    h_flex()
-        .w_full()
-        .gap_2()
-        .child(name.to_owned())
-        .child(div().text_xs().text_color(muted).child(entry.file.clone()))
-        .when(on_radio, |line| {
-            line.child(div().flex_1()).child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child("Selected on the radio"),
-            )
-        })
 }
 
 impl Render for MainWindow {
@@ -1413,7 +1425,14 @@ pub(crate) mod tests {
         let button = cx.debug_bounds("models").expect("the list's button");
         cx.simulate_click(button.center(), Modifiers::none());
         cx.run_until_parked();
-        cx.simulate_keystrokes("down enter");
+        cx.simulate_input("model");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(open_file(&main, cx), "model12.yml", "files aren't searched");
+        cx.simulate_keystrokes("backspace backspace backspace backspace backspace");
+        cx.simulate_input("glid");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(open_file(&main, cx), "model1.yml");
         open_model(&main, "model12.yml", cx);

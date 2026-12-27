@@ -113,6 +113,8 @@ fn set_up_theme(cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.light_theme = light;
         theme.dark_theme = dark;
+        // The same colour for a highlighted line in lists as in menus.
+        theme.list.active_highlight = false;
     });
     Theme::sync_system_appearance(None, cx);
 }
