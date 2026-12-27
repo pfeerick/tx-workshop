@@ -22,6 +22,7 @@ use tx_workshop_model::{
     Amount, CURVES, CustomCurve, FLIGHT_MODES, MAX_NAME_BYTES, Model, PartProblem, RadioType,
     Source, SourceKind, SourceNames, Switch, SwitchKind,
 };
+use tx_workshop_model::{LabelLanguage, MAX_LABEL_BYTES};
 
 use crate::describe;
 use crate::document::{Document, Field};
@@ -250,6 +251,8 @@ pub enum Limit {
     Radio(usize),
     /// So many letters of any kind, for names that only the app uses.
     Letters(usize),
+    /// The name of a label, with the letters of the radio's language.
+    Label(LabelLanguage),
 }
 
 impl Limit {
@@ -257,6 +260,9 @@ impl Limit {
         match self {
             Limit::Radio(longest) => name(text, longest).is_ok(),
             Limit::Letters(longest) => text.chars().count() <= longest,
+            Limit::Label(_) => {
+                text.len() <= MAX_LABEL_BYTES && text.chars().all(|letter| self.has(letter))
+            }
         }
     }
 
@@ -265,7 +271,9 @@ impl Limit {
         let room = match self {
             Limit::Radio(longest) => longest.saturating_sub(rest.len()),
             Limit::Letters(longest) => longest.saturating_sub(rest.chars().count()),
+            Limit::Label(_) => MAX_LABEL_BYTES.saturating_sub(rest.len()),
         };
+        let mut taken = 0;
         let one_line = text
             .trim_matches(['\r', '\n'])
             .replace("\r\n", " ")
@@ -273,7 +281,14 @@ impl Limit {
         one_line
             .chars()
             .filter(|letter| self.has(*letter))
-            .take(room)
+            .take_while(|letter| {
+                taken += match self {
+                    Limit::Letters(_) => 1,
+                    // The radio counts bytes.
+                    Limit::Radio(_) | Limit::Label(_) => letter.len_utf8(),
+                };
+                taken <= room
+            })
             .collect()
     }
 
@@ -281,6 +296,7 @@ impl Limit {
         match self {
             Limit::Radio(_) => (' '..='~').contains(&letter),
             Limit::Letters(_) => !letter.is_control(),
+            Limit::Label(language) => language.shows(letter),
         }
     }
 }
@@ -898,6 +914,8 @@ mod tests {
     fn a_paste_is_cut_to_fit() {
         let radio = Limit::Radio(6);
         assert_eq!(radio.cut("Aileron", ""), "Ailero");
+        let label = Limit::Label(LabelLanguage::default());
+        assert_eq!(label.cut("Käse 收 éééééé", ""), "Käse  éééé");
         assert_eq!(radio.cut("Größe\n", "ab"), "Gre");
         assert_eq!(radio.cut("one\r\ntwo", ""), "one tw");
         assert_eq!(radio.cut("more", "Rudder"), "");
