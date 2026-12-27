@@ -377,6 +377,7 @@ fn rows(document: &Document) -> Vec<Row> {
                 ],
                 tags: Vec::new(),
                 warnings: warnings(special, model),
+                curve: None,
                 used: special.is_used() && (special.enabled || !known),
             }
         })
@@ -537,6 +538,7 @@ fn form(document: &Document, number: u8) -> Layout {
     Layout {
         rows,
         notes,
+        drawing: None,
         buttons: vec![entry_form::Action::new(
             "Clear",
             "Removes this function. The others keep their numbers.",

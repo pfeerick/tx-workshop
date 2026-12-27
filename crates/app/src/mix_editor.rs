@@ -11,10 +11,11 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, Sizable, checkbox::Checkbox, h_flex, select::Select};
 use tx_workshop_model::{
-    Amount, CHANNELS, MAX_PERCENT, Mix, MixEdit, MixId, Multiplex, Source, SourceKind, Switch,
-    SwitchKind,
+    Amount, CHANNELS, MAX_INPUT_PERCENT, MAX_PERCENT, Mix, MixEdit, MixId, Multiplex, Source,
+    SourceKind, Switch, SwitchKind,
 };
 
+use crate::curve_field::{CurveEvent, CurveField, with_amount};
 use crate::document::{Document, Field, Typing};
 use crate::form::{
     self, Action, Choice, Choices, Closed, Errors, Inputs, ValueEvent, ValueField, hint, labelled,
@@ -29,6 +30,7 @@ pub struct MixEditor {
     source: Choices<SourceKind>,
     weight: Entity<ValueField>,
     offset: Entity<ValueField>,
+    curve: Entity<CurveField>,
     switch: Choices<SwitchKind>,
     warning: Choices<i32>,
     inputs: Inputs,
@@ -103,6 +105,22 @@ impl MixEditor {
         let weight = value(Field::Weight, &mix.weight, 100, cx);
         let offset = value(Field::Offset, &mix.offset, 0, cx);
 
+        let id = mix.id;
+        let read = move |document: &Document| Some(document.line(id)?.mix.curve.clone());
+        let curve = CurveField::new(&document, &mix.curve, read, window, cx);
+        subscriptions.push(cx.subscribe(&curve, |this, curve, event, cx| {
+            match event {
+                CurveEvent::Typed(text) => this.type_in(Field::Curve, text, cx),
+                CurveEvent::Chosen(chosen) => {
+                    // The amount is gone or valid now.
+                    this.errors.clear(Field::Curve);
+                    this.set(cx, MixEdit::Curve(chosen.clone()));
+                }
+            }
+            let error = this.errors.has(Field::Curve);
+            curve.update(cx, |curve, cx| curve.set_error(error, cx));
+        }));
+
         let switch = select(switch_choices, current_switch, true, window, cx);
         subscriptions.push(on_choice(&switch, cx, |this: &mut Self, kind, cx| {
             if let Some(mix) = this.mix(cx) {
@@ -151,6 +169,7 @@ impl MixEditor {
             source,
             weight,
             offset,
+            curve,
             switch,
             warning,
             inputs,
@@ -364,6 +383,7 @@ impl Render for MixEditor {
                     .child(labelled("Weight", self.weight.clone(), cx))
                     .child(labelled("Offset", self.offset.clone(), cx)),
             )
+            .child(row().child(self.curve.clone()))
             .child(row().child(switch).child(modes))
             .child(
                 row()
@@ -375,12 +395,6 @@ impl Render for MixEditor {
                     )),
             )
             .child(row().child(name).child(warning).child(trim))
-            .when(mix.has_curve, |form| {
-                form.child(hint(
-                    "This mix has a curve. It is kept as it is, and can't be edited here yet.",
-                    cx,
-                ))
-            })
             .children(self.errors.list(cx))
             .child(actions)
     }
@@ -412,6 +426,12 @@ fn edits(field: Field, text: &str, mix: &Mix) -> Result<Vec<MixEdit>, String> {
             field,
             form::whole_percent(text, MAX_PERCENT)?,
         )]),
+        Field::Curve => {
+            let amount = form::whole_percent(text, MAX_INPUT_PERCENT)?;
+            let curve = with_amount(&mix.curve, amount);
+            let curve = curve.ok_or("This curve has no amount")?;
+            Ok(vec![MixEdit::Curve(curve)])
+        }
         Field::Name => Ok(vec![MixEdit::Name(form::line_name(text)?)]),
         Field::DelayUp => time(
             mix.delay_down,

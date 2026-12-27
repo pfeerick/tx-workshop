@@ -3,23 +3,26 @@
 //! The parts of a model in words.
 
 use tx_workshop_model::{
-    Amount, Curve, CurveFunction, DEFAULT_CENTER, FlightMode, GlobalVariable, Hardware, InputLine,
-    InputTrim, Limit, LogicalSwitch, Mix, Model, Multiplex, Output, Part, RadioType, Side, Source,
-    SourceKind, SourceNames, SpecialFunction, Support, Switch, TimeUnit,
+    Amount, Curve, CurveFunction, CustomCurve, DEFAULT_CENTER, FlightMode, GlobalVariable,
+    Hardware, InputLine, InputTrim, Limit, LogicalSwitch, Mix, Model, Multiplex, Output, Part,
+    RadioType, Side, Source, SourceKind, SourceNames, SpecialFunction, Support, Switch, TimeUnit,
 };
 
 use crate::parts;
 use crate::percent;
 use crate::times::seconds;
-use crate::{flight_modes, global_variables, logical_switches, special_functions};
+use crate::{curves, flight_modes, global_variables, logical_switches, special_functions};
 
 /// Everything that the app shows of a model.
+#[cfg_attr(test, derive(Clone))]
 pub struct Described {
     pub names: SourceNames,
     pub mixes: Vec<Line>,
     pub inputs: Vec<InputRow>,
     pub outputs: Vec<OutputRow>,
     pub extended_limits: bool,
+    /// The model's own ones.
+    pub curves: Vec<CustomCurve>,
     pub flight_modes: Vec<FlightMode>,
     pub extended_trims: bool,
     pub variables: Vec<GlobalVariable>,
@@ -36,10 +39,12 @@ impl Described {
     pub fn new(model: &Model, radio_names: &SourceNames, hardware: &Hardware) -> Described {
         let radio = hardware.radio;
         let names = model.source_names(radio_names);
-        let mixes = lines(model, &names);
+        let curves = model.custom_curves();
+        let mixes = lines(model, &names, &curves);
         Described {
-            inputs: input_rows(model, &names),
-            outputs: output_rows(model, &names, &mixes),
+            inputs: input_rows(model, &names, &curves),
+            outputs: output_rows(model, &names, &mixes, &curves),
+            curves,
             mixes,
             names,
             extended_limits: model.extended_limits(),
@@ -66,6 +71,8 @@ pub struct Line {
     pub source_name: Option<String>,
     pub weight: String,
     pub offset: String,
+    /// `None` if the line is straight.
+    pub curve: Option<String>,
     /// The condition. `None` if the mix is always on.
     pub switch: Option<String>,
 }
@@ -90,7 +97,7 @@ fn amount_text(amount: &Amount, names: &SourceNames) -> String {
     }
 }
 
-fn lines(model: &Model, names: &SourceNames) -> Vec<Line> {
+fn lines(model: &Model, names: &SourceNames, curves: &[CustomCurve]) -> Vec<Line> {
     let amount = |amount: &Amount| amount_text(amount, names);
     let mut previous = None;
     model
@@ -102,6 +109,7 @@ fn lines(model: &Model, names: &SourceNames) -> Vec<Line> {
             source_name: names.get(&mix.source.kind).map(str::to_owned),
             weight: amount(&mix.weight),
             offset: amount(&mix.offset),
+            curve: (!mix.curve.is_none()).then(|| curve(&mix.curve, names, curves)),
             switch: (!mix.switch.is_none()).then(|| names.switch_label(&mix.switch)),
             mix,
         })
@@ -126,7 +134,7 @@ pub struct InputRow {
     pub never_reached: bool,
 }
 
-fn input_rows(model: &Model, names: &SourceNames) -> Vec<InputRow> {
+fn input_rows(model: &Model, names: &SourceNames, curves: &[CustomCurve]) -> Vec<InputRow> {
     let mut rows: Vec<InputRow> = Vec::new();
     for line in model.input_lines() {
         let never_reached =
@@ -136,7 +144,7 @@ fn input_rows(model: &Model, names: &SourceNames) -> Vec<InputRow> {
             source_name: names.get(&line.source.kind).map(str::to_owned),
             weight: amount_text(&line.weight, names),
             offset: amount_text(&line.offset, names),
-            curve: (!line.curve.is_none()).then(|| curve(&line.curve, names)),
+            curve: (!line.curve.is_none()).then(|| curve(&line.curve, names, curves)),
             switch: (!line.switch.is_none()).then(|| names.switch_label(&line.switch)),
             trim: match line.trim {
                 InputTrim::OwnStick => None,
@@ -165,16 +173,35 @@ pub fn trim(number: u8, names: &SourceNames) -> String {
     names.own_label(&SourceKind::Trim(number).into())
 }
 
-/// The name that the radio shows for one of the model's own curves.
-pub fn custom_curve(number: i32) -> String {
+/// One of the model's own curves by the name that the radio shows, and the
+/// one that the person gave it.
+pub fn custom_curve(number: i32, curves: &[CustomCurve]) -> String {
+    let place = number.unsigned_abs();
+    let given = (curves.iter())
+        .find(|curve| u32::from(curve.number) == place)
+        .map(|curve| curve.name.trim())
+        .filter(|name| !name.is_empty());
+    let label = with_name(&format!("CV{place}"), given);
     match number {
         0 => "None".into(),
-        1.. => format!("CV{number}"),
-        _ => format!("CV{} from right to left", number.unsigned_abs()),
+        1.. => label,
+        _ => format!("{label} from right to left"),
     }
 }
 
+/// The name that the radio shows.
 pub fn function(function: CurveFunction) -> &'static str {
+    match function {
+        CurveFunction::PositiveOnly => "x>0",
+        CurveFunction::NegativeOnly => "x<0",
+        CurveFunction::Absolute => "|x|",
+        CurveFunction::FullAbove => "f>0",
+        CurveFunction::FullBelow => "f<0",
+        CurveFunction::FullEitherSide => "|f|",
+    }
+}
+
+pub fn function_help(function: CurveFunction) -> &'static str {
     match function {
         CurveFunction::PositiveOnly => "x above 0, otherwise 0",
         CurveFunction::NegativeOnly => "x below 0, otherwise 0",
@@ -185,12 +212,12 @@ pub fn function(function: CurveFunction) -> &'static str {
     }
 }
 
-fn curve(curve: &Curve, names: &SourceNames) -> String {
+fn curve(curve: &Curve, names: &SourceNames, curves: &[CustomCurve]) -> String {
     match curve {
-        Curve::Differential(amount) => format!("Differential {}", amount_text(amount, names)),
+        Curve::Differential(amount) => format!("Diff {}", amount_text(amount, names)),
         Curve::Expo(amount) => format!("Expo {}", amount_text(amount, names)),
-        Curve::Function(which) => function(*which).into(),
-        Curve::Custom(number) => format!("Curve {}", custom_curve(*number)),
+        Curve::Function(which) => format!("Curve {}", function(*which)),
+        Curve::Custom(number) => format!("Curve {}", custom_curve(*number, curves)),
         Curve::Unknown { kind, value } => format!("Curve {kind} {value}"),
     }
 }
@@ -260,11 +287,18 @@ pub struct OutputRow {
     pub min: String,
     pub max: String,
     pub subtrim: String,
+    /// `None` if it has no curve.
+    pub curve: Option<String>,
     /// Whether a mix sets the channel.
     pub used: bool,
 }
 
-fn output_rows(model: &Model, names: &SourceNames, mixes: &[Line]) -> Vec<OutputRow> {
+fn output_rows(
+    model: &Model,
+    names: &SourceNames,
+    mixes: &[Line],
+    curves: &[CustomCurve],
+) -> Vec<OutputRow> {
     let limit = |limit: &Limit| match limit {
         Limit::Tenths(tenths) => format!("{}%", percent::from_tenths(*tenths)),
         Limit::Source(source) => names.label(source),
@@ -274,6 +308,8 @@ fn output_rows(model: &Model, names: &SourceNames, mixes: &[Line]) -> Vec<Output
             min: limit(&output.min),
             max: limit(&output.max),
             subtrim: limit(&output.subtrim),
+            curve: (output.curve != 0)
+                .then(|| format!("Curve {}", custom_curve(output.curve, curves))),
             used: (mixes.iter()).any(|line| line.mix.channel == Some(output.channel)),
             output,
         })
@@ -281,14 +317,13 @@ fn output_rows(model: &Model, names: &SourceNames, mixes: &[Line]) -> Vec<Output
 }
 
 /// The settings that most outputs leave alone, except for the reverse.
-pub fn output_extras(output: &Output) -> Vec<String> {
+pub fn output_extras(row: &OutputRow) -> Vec<String> {
+    let output = &row.output;
     let mut extras = Vec::new();
     if output.symmetrical {
         extras.push("Subtrim keeps the slope".into());
     }
-    if output.curve != 0 {
-        extras.push(format!("Curve {}", custom_curve(output.curve)));
-    }
+    extras.extend(row.curve.clone());
     if output.center != DEFAULT_CENTER {
         extras.push(format!("Centre {} µs", output.center));
     }
@@ -304,7 +339,7 @@ pub fn output_summary(row: &OutputRow) -> String {
     if output.reversed {
         parts.push("reversed".into());
     }
-    parts.extend(output_extras(output));
+    parts.extend(output_extras(row));
     if !output.name.is_empty() {
         parts.push(format!("“{}”", output.name));
     }
@@ -331,8 +366,10 @@ pub fn combine(line: &Line) -> String {
 }
 
 /// The settings that most mixes leave alone, one text for each that is used.
-pub fn extras(mix: &Mix) -> Vec<String> {
+pub fn extras(line: &Line) -> Vec<String> {
+    let mix = &line.mix;
     let mut extras = Vec::new();
+    extras.extend(line.curve.clone());
     extras.extend(flight_modes(&mix.flight_modes));
     let pair = |name, up, down, unit: TimeUnit| {
         let part = |label, time| (time != 0).then(|| format!("{label} {} s", seconds(time, unit)));
@@ -349,9 +386,6 @@ pub fn extras(mix: &Mix) -> Vec<String> {
     }
     if mix.warning != 0 {
         extras.push(format!("Warning sound {}", mix.warning));
-    }
-    if mix.has_curve {
-        extras.push("Curve".into());
     }
     extras
 }
@@ -387,7 +421,7 @@ pub fn summary(line: &Line) -> String {
     if let Some(switch) = &line.switch {
         parts.push(format!("when {switch}"));
     }
-    parts.extend(extras(mix));
+    parts.extend(extras(line));
     if !mix.name.is_empty() {
         parts.push(format!("“{}”", mix.name));
     }
@@ -405,7 +439,7 @@ pub struct Difference {
 }
 
 /// What differs in these parts. A part has none if the only difference is in
-/// something the app doesn't show, such as the curve of a mix.
+/// something the app doesn't show.
 pub fn differences(mine: &Described, theirs: &Described, parts: &[Part]) -> Vec<Difference> {
     let mut differences = Vec::new();
     for part in parts {
@@ -472,6 +506,12 @@ fn texts(model: &Described, part: Part) -> Vec<Text> {
             });
             std::iter::once(limits).chain(outputs).collect()
         }
+        Part::Curves => (model.curves.iter())
+            .map(|curve| {
+                let text = curves::summary(curve);
+                (curve.number.into(), format!("CV{}", curve.number), text)
+            })
+            .collect(),
         Part::FlightModes => {
             let furthest = if model.extended_trims { 512 } else { 128 };
             let trims = (0, "Trims".into(), format!("Up to {furthest}"));

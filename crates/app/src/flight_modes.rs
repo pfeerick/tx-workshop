@@ -154,6 +154,7 @@ fn rows(document: &Document) -> Vec<Row> {
                 ],
                 tags: trims(mode, model),
                 warnings: form::missing(&missing, model.radio).into_iter().collect(),
+                curve: None,
                 used: mode.number == 0 || !mode.switch.is_none(),
                 summary: format!("FM{}: {}", mode.number, summary(mode, model)),
             }
@@ -225,6 +226,7 @@ fn form(document: &Document, number: u8) -> Layout {
              whichever is longer."
                 .into(),
         ],
+        drawing: None,
         buttons: Vec::new(),
     }
 }

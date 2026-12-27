@@ -282,6 +282,7 @@ fn rows(document: &Document) -> Vec<Row> {
                     false => Vec::new(),
                 },
                 warnings: warnings(logical, model),
+                curve: None,
                 used: logical.is_used(),
             }
         })
@@ -601,6 +602,7 @@ fn form(document: &Document, number: u8) -> Layout {
     Layout {
         rows,
         notes,
+        drawing: None,
         buttons: vec![Action::new(
             "Clear",
             "Removes everything about this switch. The others keep their numbers.",

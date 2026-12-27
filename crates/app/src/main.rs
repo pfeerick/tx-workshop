@@ -7,6 +7,9 @@
 )]
 
 mod app;
+mod curve_drawing;
+mod curve_field;
+mod curves;
 mod describe;
 mod document;
 mod entry_form;

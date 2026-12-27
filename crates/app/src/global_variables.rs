@@ -115,6 +115,7 @@ fn rows(document: &Document) -> Vec<Row> {
                 ],
                 tags: Vec::new(),
                 warnings: warnings.into_iter().collect(),
+                curve: None,
                 used: is_used(variable),
             }
         })
@@ -196,6 +197,7 @@ fn form(document: &Document, number: u8) -> Layout {
         return Layout {
             rows,
             notes,
+            drawing: None,
             buttons: Vec::new(),
         };
     }
@@ -260,6 +262,7 @@ fn form(document: &Document, number: u8) -> Layout {
     Layout {
         rows,
         notes,
+        drawing: None,
         buttons,
     }
 }
