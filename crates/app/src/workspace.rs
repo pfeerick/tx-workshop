@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, IntoElement, ParentElement,
-    PathPromptOptions, Pixels, PromptButton, PromptLevel, Render, SharedString, Styled,
-    Subscription, Window, WindowHandle, div, prelude::*, px,
+    PathPromptOptions, Pixels, PromptButton, PromptLevel, Render, ScrollHandle, SharedString,
+    Styled, Subscription, Window, WindowHandle, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Root, Selectable, Sizable, WindowExt,
@@ -111,14 +111,12 @@ enum Screen {
 /// radio's order.
 const SCREENS: [(&str, &[(&str, Screen)]); 4] = [
     (
-        "Radio",
+        "Model",
         &[
-            ("Models", Screen::Models),
-            ("Radio settings", Screen::Settings),
-            ("SD card", Screen::Card),
+            ("Manage models", Screen::Models),
+            ("Model setup", Screen::Setup),
         ],
     ),
-    ("Model", &[("Model setup", Screen::Setup)]),
     (
         "Controls",
         &[
@@ -139,6 +137,13 @@ const SCREENS: [(&str, &[(&str, Screen)]); 4] = [
             ("Telemetry", Screen::Telemetry),
             ("Main screens", Screen::MainScreens),
             ("Telemetry screens", Screen::TelemetryScreens),
+        ],
+    ),
+    (
+        "Radio",
+        &[
+            ("Radio settings", Screen::Settings),
+            ("SD card", Screen::Card),
         ],
     ),
 ];
@@ -250,7 +255,7 @@ struct Open {
     settings_page: Entity<SectionPage>,
     saving: Entity<RadioSaving>,
     _saving_observer: Subscription,
-    /// The settings of the radio's list of models, for the Models screen.
+    /// The settings of the radio's list of models, for the Manage models screen.
     list_settings: Entity<RadioGroup>,
     /// What EdgeTX's packs can add to the card.
     packs_page: Entity<PacksView>,
@@ -316,6 +321,8 @@ impl Contents {
 pub struct MainWindow {
     open: Option<Open>,
     screen: Screen,
+    /// Where the list of screens at the side is scrolled to.
+    side_scroll: ScrollHandle,
     simulator: Entity<SimulatorPanel>,
     simulator_shown: bool,
     /// The simulator's own window, while it has one.
@@ -343,7 +350,7 @@ pub struct MainWindow {
     model_form: Option<Subscription>,
     /// The form for the name of a label, while it is open.
     label_form: Option<Subscription>,
-    /// The labels that are ticked on the Models screen.
+    /// The labels that are ticked on the Manage models screen.
     ticked_labels: Vec<String>,
     /// Something changed on the card that will matter when saving.
     notice: Option<SharedString>,
@@ -378,6 +385,7 @@ impl MainWindow {
         let mut this = MainWindow {
             open: None,
             screen: Screen::Mixes,
+            side_scroll: ScrollHandle::new(),
             simulator,
             simulator_shown: false,
             simulator_window: None,
@@ -713,7 +721,7 @@ impl MainWindow {
         }
     }
 
-    /// Does what the person asks for on the Models screen.
+    /// Does what the person asks for on the Manage models screen.
     pub fn model_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             Action::New => self.make_model(None, window, cx),
@@ -1781,6 +1789,14 @@ impl MainWindow {
 
     fn show_screen(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = screen;
+        // A long page adds its sections to the list, which can put them out of
+        // view.
+        let group = SCREENS
+            .iter()
+            .position(|(_, screens)| screens.iter().any(|(_, other)| *other == screen));
+        if let Some(group) = group {
+            self.side_scroll.scroll_to_item(group);
+        }
         // Its form can show names and limits that were changed on another
         // screen. A field with an error keeps what was typed.
         let screens = self.model().map(|open| open.screens.clone());
@@ -1927,6 +1943,7 @@ impl MainWindow {
             .flex_none()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&self.side_scroll)
             .gap_4()
             .p_2()
             .border_r_1()
@@ -3401,7 +3418,7 @@ pub(crate) mod tests {
                 crate::radio_document::names(&radio.file().changes())
             })
         };
-        // A list that the Models screen shares with the settings.
+        // A list that the Manage models screen shares with the settings.
         show(&main, Screen::Models, cx);
         assert!(cx.debug_bounds("radio-labelMultiMode").is_some());
         assert!(cx.debug_bounds("radio-currModelFilename").is_none());
@@ -4262,6 +4279,8 @@ pub(crate) mod tests {
         assert_eq!(main.read_with(cx, |main, _| main.screen), Screen::Setup);
         assert!(cx.debug_bounds("field-Start").is_some());
 
+        // The list scrolls to the sections that come up below the last screens.
+        click("screen-Mixes", cx);
         click("screen-Radio settings", cx);
         click("jump-General", cx);
         assert!(cx.debug_bounds("section-General").is_some());

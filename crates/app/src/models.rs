@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Models screen: the models on a card, to create, copy and delete them, and
+//! The Manage models screen: the models on a card, to create, copy and delete them, and
 //! the deleted ones, to bring them back.
 
 use gpui::{
