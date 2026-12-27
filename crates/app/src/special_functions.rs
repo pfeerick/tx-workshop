@@ -30,6 +30,7 @@ pub static PAGE: Page = Page {
     heading,
     rows,
     form,
+    add: None,
 };
 
 /// The names are the ones that the radio shows.
@@ -157,7 +158,7 @@ fn variable(number: u8, model: &Described) -> String {
 }
 
 fn format_of(number: u8, model: &Described) -> Format {
-    Format::of_source(&SourceKind::GlobalVariable(number).into(), &model.variables)
+    Format::of_source(&SourceKind::GlobalVariable(number).into(), model)
 }
 
 fn repeat(repeat: Repeat) -> String {

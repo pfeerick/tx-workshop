@@ -28,6 +28,7 @@ pub static PAGE: Page = Page {
     heading,
     rows,
     form,
+    add: None,
 };
 
 fn source(source: &Source, model: &Described) -> String {
@@ -120,7 +121,7 @@ pub fn condition(condition: &Condition, model: &Described) -> String {
             source: from,
             number,
         } => {
-            let format = Format::of_source(from, &model.variables);
+            let format = Format::of_source(from, model);
             let from = source(from);
             let to = format.with_unit(*number);
             match comparison {
@@ -393,20 +394,13 @@ fn form(document: &Document, number: u8) -> Layout {
             source,
             number,
         } => {
-            let format = Format::of_source(&source, &model.variables);
+            let format = Format::of_source(&source, model);
             let range = document.model().comparison_range(comparison, &source);
             notes.push(format!(
                 "The number can go from {} to {}.",
                 format.with_unit(*range.start()),
                 format.with_unit(*range.end())
             ));
-            if matches!(source.kind, SourceKind::Telemetry { .. }) {
-                notes.push(
-                    "Type a sensor's number without its decimal point. If the radio shows 12.3, \
-                     that is 123."
-                        .into(),
-                );
-            }
             if matches!(source.kind, SourceKind::Trim(_)) {
                 notes.push("A trim counts in steps, and 128 steps are 100%.".into());
             }

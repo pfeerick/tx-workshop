@@ -25,6 +25,7 @@ pub static PAGE: Page = Page {
     heading,
     rows,
     form,
+    add: None,
 };
 
 /// The titles of a point's controls. They are named as on the radio.

@@ -9,13 +9,13 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, Focusable, HitboxBehavior, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, SharedString,
-    Styled, Subscription, Window, canvas, div, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, Focusable, HitboxBehavior, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render,
+    SharedString, Styled, Subscription, Window, canvas, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Sizable,
-    button::Button,
+    button::{Button, ButtonVariants},
     checkbox::Checkbox,
     h_flex,
     input::{InputEvent, InputState},
@@ -27,7 +27,7 @@ use tx_workshop_model::{CustomCurve, Error, Model, Source, SourceKind, Switch, S
 use crate::curve_drawing;
 use crate::document::{Document, Typing};
 use crate::entry_table::Page;
-use crate::form::{self, Choice, Choices, Closed, Limit, hint, labelled, row};
+use crate::form::{self, Choice, Choices, Limit, hint, labelled, row};
 
 /// A change to the model.
 pub type Change = Box<dyn FnOnce(&mut Model) -> Result<(), Error>>;
@@ -41,6 +41,12 @@ const NARROW: Pixels = px(56.);
 type Parse = Rc<dyn Fn(&str) -> Result<Change, String>>;
 type Pick = Rc<dyn Fn(usize) -> Change>;
 type Toggle = Rc<dyn Fn(bool) -> Change>;
+
+pub enum FormEvent {
+    Closed,
+    /// There is a new entry with this number, to show instead.
+    Added(u8),
+}
 
 /// Everything in a form.
 #[derive(Default)]
@@ -79,6 +85,8 @@ pub struct Action {
     pub label: &'static str,
     pub help: &'static str,
     pub disabled: bool,
+    /// Whether it removes something.
+    deletes: bool,
     change: Rc<dyn Fn() -> Change>,
 }
 
@@ -96,8 +104,14 @@ impl Action {
             label,
             help,
             disabled,
+            deletes: false,
             change: Rc::new(move || boxed(change())),
         }
+    }
+
+    pub fn deleting(mut self) -> Action {
+        self.deletes = true;
+        self
     }
 }
 
@@ -239,7 +253,7 @@ impl Control {
         Control::new(title, kind)
     }
 
-    fn with_check<C>(
+    pub fn with_check<C>(
         mut self,
         label: &'static str,
         on: bool,
@@ -379,7 +393,7 @@ pub struct EntryForm {
     subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<Closed> for EntryForm {}
+impl EventEmitter<FormEvent> for EntryForm {}
 
 impl EntryForm {
     pub fn new(
@@ -594,6 +608,23 @@ impl EntryForm {
         }
     }
 
+    /// Makes the change of a button, which can remove the entry or add another.
+    fn act(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.page;
+        let numbers = |this: &Self, cx: &App| -> Vec<u8> {
+            let rows = (page.rows)(this.document.read(cx));
+            rows.iter().map(|row| row.number).collect()
+        };
+        let before = numbers(self, cx);
+        self.change("", change, window, cx);
+        let after = numbers(self, cx);
+        if let Some(new) = after.iter().find(|number| !before.contains(number)) {
+            cx.emit(FormEvent::Added(*new));
+        } else if !after.contains(&self.number) {
+            cx.emit(FormEvent::Closed);
+        }
+    }
+
     fn checkbox(&self, title: &'static str, check: &Check, cx: &mut Context<Self>) -> Checkbox {
         let toggle = check.toggle.clone();
         Checkbox::new(SharedString::from(format!("{}-{title}", check.label)))
@@ -662,12 +693,16 @@ impl Render for EntryForm {
             let change = action.change.clone();
             let button = Button::new(action.label)
                 .small()
-                .outline()
+                .map(|button| match action.deletes {
+                    true => button.danger(),
+                    false => button.outline(),
+                })
+                .debug_selector(|| format!("action-{}", action.label))
                 .label(action.label)
                 .tooltip(action.help)
                 .disabled(action.disabled)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.change("", change(), window, cx);
+                    this.act(change(), window, cx);
                 }));
             buttons.push(button);
         }
@@ -697,7 +732,7 @@ impl Render for EntryForm {
                         Button::new("done")
                             .small()
                             .label("Done")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Closed))),
                     ),
             )
     }
@@ -711,7 +746,7 @@ mod tests {
     use crate::test_card::TestCard;
     use crate::{
         buttons, checks, curves, flight_modes, global_variables, logical_switches, model_settings,
-        special_functions, timers,
+        special_functions, telemetry, timers,
     };
 
     fn layout(document: &Document, page: &Page, number: u8) -> Layout {
@@ -767,7 +802,10 @@ mod tests {
     }
 
     fn check_offered_for(page: &Page, number: u8) {
-        let card = TestCard::new();
+        check_offered_on(&TestCard::new(), page, number);
+    }
+
+    fn check_offered_on(card: &TestCard, page: &Page, number: u8) {
         // Between them, these offer everything.
         for board in ["t15", "tx16smk3\nkeyLockEnabled: 1", "nb4p", "pl18"] {
             let settings = RadioSettings::from_bytes(format!("board: {board}\n").as_bytes());
@@ -831,6 +869,15 @@ mod tests {
     fn everything_offered_for_buttons_can_be_chosen() {
         for number in buttons::NUMBERS {
             check_offered_for(&buttons::PAGE, number);
+        }
+    }
+
+    #[test]
+    fn everything_offered_for_telemetry_can_be_chosen() {
+        let card = TestCard::new();
+        card.write(&format!("{}{}", card.read(), telemetry::TEST_SENSORS));
+        for number in telemetry::NUMBERS {
+            check_offered_on(&card, &telemetry::PAGE, number);
         }
     }
 

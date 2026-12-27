@@ -362,10 +362,8 @@ impl Render for InputEditor {
     }
 }
 
-/// Whether the source is a telemetry sensor. The library doesn't have those by
-/// name yet.
 fn is_sensor(source: &Source) -> bool {
-    matches!(&source.kind, SourceKind::Unknown(name) if name.starts_with("tele("))
+    matches!(source.kind, SourceKind::Telemetry { .. })
 }
 
 fn amount_edit(field: Field, amount: Amount, line: &InputLine) -> Option<InputEdit> {

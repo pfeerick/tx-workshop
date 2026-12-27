@@ -8,14 +8,15 @@ use gpui::{
     SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Sizable, h_flex, scroll::ScrollableElement, tag::Tag, v_flex,
+    ActiveTheme, Disableable, Icon, IconName, Sizable, button::Button, h_flex,
+    scroll::ScrollableElement, tag::Tag, v_flex,
 };
-use tx_workshop_model::{CustomCurve, Part};
+use tx_workshop_model::{CustomCurve, Error, Model, Part, RadioType};
 
 use crate::curve_drawing;
 use crate::document::Document;
-use crate::entry_form::{EntryForm, Layout};
-use crate::form::{self, Closed};
+use crate::entry_form::{EntryForm, FormEvent, Layout};
+use crate::form;
 
 /// What sets one of these tables apart from the others.
 pub struct Page {
@@ -28,6 +29,15 @@ pub struct Page {
     pub heading: fn(&Document) -> String,
     pub rows: fn(&Document) -> Vec<Row>,
     pub form: fn(&Document, u8) -> Layout,
+    pub add: Option<Add>,
+}
+
+/// A button that adds an entry.
+pub struct Add {
+    pub label: &'static str,
+    pub is_full: fn(&Document) -> bool,
+    /// Returns the number of the new one.
+    pub add: fn(&mut Model, &RadioType) -> Result<u8, Error>,
 }
 
 pub struct Row {
@@ -96,18 +106,50 @@ impl EntryTable {
     fn open(&mut self, number: u8, window: &mut Window, cx: &mut Context<Self>) {
         let (document, page) = (self.document.clone(), self.page);
         let form = cx.new(|cx| EntryForm::new(document, page, number, window, cx));
-        let closed = cx.subscribe(&form, |this, _, _: &Closed, cx| {
-            this.form = None;
-            cx.notify();
+        let events = cx.subscribe_in(&form, window, |this, _, event, window, cx| match event {
+            FormEvent::Closed => {
+                this.form = None;
+                cx.notify();
+            }
+            FormEvent::Added(number) => this.open_new(*number, window, cx),
         });
-        self.form = Some((form, closed));
+        self.form = Some((form, events));
         cx.notify();
+    }
+
+    /// Opens an entry that wasn't there before, and brings it into view.
+    fn open_new(&mut self, number: u8, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(number, window, cx);
+        let rows = (self.page.rows)(self.document.read(cx));
+        if let Some(place) = rows.iter().position(|row| row.number == number) {
+            self.scroll.scroll_to_item(place);
+        }
+    }
+
+    fn add(&mut self, add: &Add, window: &mut Window, cx: &mut Context<Self>) {
+        let added = self.document.update(cx, |document, cx| {
+            cx.notify();
+            let radio = document.hardware().radio;
+            document.edit(|model| (add.add)(model, radio))
+        });
+        match added {
+            Ok(number) => self.open_new(number, window, cx),
+            // The button is disabled when the model is full.
+            Err(error) => eprintln!("Could not add an entry: {error}"),
+        }
     }
 
     /// Fills the open form again after the model changed outside it.
     pub fn refresh_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(number) = self.open_number(cx) {
+        let Some(number) = self.open_number(cx) else {
+            return;
+        };
+        let rows = (self.page.rows)(self.document.read(cx));
+        if rows.iter().any(|row| row.number == number) {
             self.open(number, window, cx);
+        } else {
+            self.form = None;
+            cx.notify();
         }
     }
 
@@ -209,6 +251,17 @@ impl Render for EntryTable {
         }
         let heading = (self.page.heading)(document);
         let rows = (self.page.rows)(document);
+        let add = self.page.add.as_ref().map(|add| {
+            Button::new("add")
+                .small()
+                .outline()
+                .flex_none()
+                .icon(IconName::Plus)
+                .label(add.label)
+                .debug_selector(|| "add-entry".into())
+                .disabled((add.is_full)(document))
+                .on_click(cx.listener(|this, _, window, cx| this.add(add, window, cx)))
+        });
         let muted = cx.theme().muted_foreground;
         let rows: Vec<_> = rows.into_iter().map(|row| self.row(row, cx)).collect();
         let titles = (self.page.columns.iter().enumerate()).map(|(index, (title, width))| {
@@ -225,12 +278,13 @@ impl Render for EntryTable {
             .size_full()
             .min_w_0()
             .child(
-                div()
+                h_flex()
                     .px_3()
                     .py_2()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(heading),
+                    .gap_3()
+                    .justify_between()
+                    .child(div().text_sm().text_color(muted).child(heading))
+                    .children(add),
             )
             .child(
                 h_flex()

@@ -26,6 +26,7 @@ pub static PAGE: Page = Page {
     heading: |_| "A timer with a start time counts down from it. Without one, it counts up.".into(),
     rows,
     form,
+    add: None,
 };
 
 fn mode(mode: TimerMode) -> &'static str {

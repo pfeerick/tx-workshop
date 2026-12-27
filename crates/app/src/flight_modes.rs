@@ -27,6 +27,7 @@ pub static PAGE: Page = Page {
     heading,
     rows,
     form,
+    add: None,
 };
 
 /// The trims as the titles of their controls, and of their values.
