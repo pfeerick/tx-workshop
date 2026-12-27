@@ -308,6 +308,21 @@ pub(crate) struct OtherSettings {
     pub bluetooth_mode: Option<String>,
 }
 
+/// Conditions that are no control, and don't belong to a model either.
+pub(crate) const AWAY_FROM_CONTROLS: [SwitchKind; 3] = [
+    SwitchKind::Telemetry,
+    SwitchKind::Activity,
+    SwitchKind::Trainer,
+];
+
+/// Adds what only functions can use, after "ON" as the radio does.
+pub(crate) fn with_once(mut choices: Vec<Switch>) -> Vec<Switch> {
+    let on = (choices.iter()).position(|switch| switch.kind == SwitchKind::On);
+    let place = on.map_or(choices.len(), |on| on + 1);
+    choices.insert(place, SwitchKind::Once.into());
+    choices
+}
+
 impl Hardware {
     /// `setting` gives a setting of a control, by the name of the list, that
     /// of the control and that of the setting, if the file has it.
@@ -474,13 +489,9 @@ impl Hardware {
     /// The conditions that the radio offers for its global functions: those that
     /// don't belong to a model.
     pub fn global_switch_choices(&self) -> Vec<Switch> {
-        let mut choices = self.switch_choices();
-        choices.retain(|switch| {
-            !matches!(
-                switch.kind,
-                SwitchKind::Button { .. } | SwitchKind::Logical(_) | SwitchKind::FlightMode(_)
-            )
-        });
+        let mut choices = with_once(self.switch_choices());
+        choices.extend(AWAY_FROM_CONTROLS.map(Switch::from));
+        choices.retain(|switch| !switch.kind.is_of_a_model());
         choices
     }
 }

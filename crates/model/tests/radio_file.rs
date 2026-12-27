@@ -10,8 +10,9 @@ use std::path::PathBuf;
 use tx_workshop_model::*;
 
 /// Has every setting that this library knows, whichever radio has it.
+/// Its checksum is wrong, but how this version makes it isn't known.
 const RADIO: &str = r#"checksum: 12345
-semver: 3.1.0
+semver: 2.11.0
 board: t15
 # Kept as it is
 ownerRegistrationID: "EXAMPLE1"
@@ -51,6 +52,7 @@ wavVolume: 2
 backgroundVolume: 2
 varioVolume: 2
 beepLength: 2
+PPM_Multiplier: 0
 hapticLength: 2
 hapticStrength: 2
 speakerPitch: 0
@@ -358,7 +360,8 @@ fn choices_follow_the_radio() {
     assert_eq!(number(&t15, "backlightBright"), (100, 50..=100));
     assert_eq!(number(&t15, "blOffBright"), (50, 1..=100));
     assert_eq!(number(&on("h17"), "blOffBright"), (50, 35..=100));
-    assert_eq!(number(&on("c14"), "backlightBright"), (100, 51..=99));
+    // The C14 goes up to 99.
+    assert_eq!(number(&on("c14"), "backlightBright"), (99, 50..=99));
     let dimmed = RADIO.replace("backlightBright: 0", "backlightBright: 40");
     assert_eq!(number(&read(&dimmed), "blOffBright"), (50, 1..=60));
     let dimmed = read(&dimmed.replace("board: t15", "board: c14"));
@@ -387,6 +390,27 @@ fn choices_follow_the_radio() {
     assert_eq!(sources[..3], ["---", "S1", "SA Flp"], "{sources:?}");
     let sources = labels(&on("tx16smk3"), "volumeSrc");
     assert!(sources.iter().any(|label| label == "Ambient light"));
+
+    // In tenths. On the radio's trainer page it is the last one.
+    assert_eq!(number(&t15, "PPM_Multiplier"), (10, 0..=50));
+
+    // Only the newer processor can read a normal SBUS receiver.
+    let normal = |board: &str| {
+        let file = on(board);
+        ["serialPort.AUX1.mode", "serialPort.AUX2.mode"]
+            .into_iter()
+            .filter(|port| control(&file, port).is_some())
+            .flat_map(|port| labels(&file, port))
+            .any(|label| label.starts_with("SBUS Trainer ("))
+    };
+    let newer = RadioType::ALL.iter().map(|radio| radio.board);
+    let mut newer: Vec<_> = newer.filter(|board| normal(board)).collect();
+    newer.sort_unstable();
+    // Seven more have it, but no port to use it on.
+    let expected = [
+        "gx10", "gx15", "h17", "t15h7", "tx15", "tx16smk3", "v12", "v15",
+    ];
+    assert_eq!(newer, expected);
 
     let usb = labels(&t15, "serialPort.VCP.mode");
     assert_eq!(usb, ["Telem Mirror", "LUA", "CLI"]);
@@ -421,6 +445,35 @@ fn choices_follow_the_radio() {
     assert_eq!(control(&on("gx12"), "modelGVDisabled"), None);
     assert!(control(&on("gx12"), "modelLSDisabled").is_some());
     assert!(control(&on("x9d+2019"), "modelGVDisabled").is_some());
+
+    let hides = read(&RADIO.replace("modelGVDisabled: 0", "modelGVDisabled: 1")).settings();
+    assert!(hides.hides(Page::GlobalVariables));
+    let small = RADIO.replace("modelGVDisabled: 0", "modelGVDisabled: 1");
+    let small = read(&small.replace("board: t15", "board: gx12")).settings();
+    assert!(!small.hides(Page::GlobalVariables));
+    assert_eq!(small.setting(&["modelGVDisabled"]).unwrap().value, "On");
+
+    // A key that isn't in the file has its usual page, which no other can have.
+    let codes = |file: &RadioFile, path: &str| match control(file, path) {
+        Some(RadioControl::Choices { choices, .. }) => {
+            choices.into_iter().map(|choice| choice.code).collect()
+        }
+        _ => Vec::new(),
+    };
+    let mdl = codes(&t15, "keyShortcuts.0.shortcut");
+    assert!(mdl.contains(&"MODEL_SETUP".to_owned()) && !mdl.contains(&"TOOLS_APPS".to_owned()));
+    // The number of its only key is another one.
+    let pa01 = on("pa01");
+    assert!(codes(&pa01, "keyShortcuts.0.shortcut").is_empty());
+    assert!(!codes(&pa01, "keyShortcuts.1.shortcut").is_empty());
+    let favourites = "board: t15\nqmFavorites:\n   0:\n      shortcut: NONE\n";
+    assert_eq!(
+        codes(&read(favourites), "qmFavorites.1.shortcut")[0],
+        "NONE"
+    );
+
+    let sources = labels(&on("t22"), "volumeSrc");
+    assert_eq!(sources.iter().filter(|label| *label == "SL").count(), 1);
 
     let car = on("mt12");
     assert_eq!(control(&car, "stickMode"), None);
@@ -460,6 +513,14 @@ fn settings_that_depend_on_each_other() {
         |file: &RadioFile, key: &str| file.settings().setting(&[key]).unwrap().value.clone();
     assert_eq!(value(&file, "timezone"), "UTC-0:30");
 
+    // The radio raises the brightness when on, and keeps that.
+    let dark = RADIO.replace("backlightBright: 0", "backlightBright: 90");
+    let mut dark = read(&dark);
+    assert_eq!(value(&dark, "backlightBright"), "50%");
+    dark.set(&["blOffBright"], &RadioValue::Number(20)).unwrap();
+    assert_eq!(value(&dark, "backlightBright"), "50%");
+    assert!(text(&dark).contains("backlightBright: 50\nblOffBright: 20\n"));
+
     // An older file has only whole hours.
     let mut older = read("board: t15\ntimezone: 1\n");
     assert_eq!(labels(&older, "timezone").len(), 27);
@@ -475,6 +536,23 @@ fn settings_that_depend_on_each_other() {
         .unwrap();
     assert_eq!(value(&file, "varioRange"), "2500 Hz");
     assert!(text(&file).contains("varioPitch: 400\nvarioRange: 400\n"));
+
+    // Without colour it goes as far above and below, whatever the pitch at zero is.
+    let mut file = on("gx12");
+    file.set(&["varioRange"], &RadioValue::Number(2500))
+        .unwrap();
+    assert!(
+        file.set(&["varioRange"], &RadioValue::Number(2510))
+            .is_err()
+    );
+    file.set(&["varioPitch"], &RadioValue::Number(1100))
+        .unwrap();
+    assert_eq!(value(&file, "varioRange"), "2900 Hz");
+    file.set(&["varioRange"], &RadioValue::Number(1300))
+        .unwrap();
+    file.set(&["varioPitch"], &RadioValue::Number(300)).unwrap();
+    assert_eq!(value(&file, "varioRange"), "500 Hz");
+    assert!(text(&file).contains("varioPitch: -400\nvarioRange: -800\n"));
 }
 
 #[test]
@@ -492,14 +570,14 @@ fn adds_what_a_list_lacks() {
         .unwrap();
     file.set(&["qmFavorites", "0", "shortcut"], &choice("NONE"))
         .unwrap();
-    file.set(&["keyShortcuts", "3", "shortcut"], &choice("MANAGE_MODELS"))
+    file.set(&["keyShortcuts", "3", "shortcut"], &choice("MODEL_MIXES"))
         .unwrap();
     let text = text(&file);
     for part in [
         "         b: 255\n   SC:\n      name: \"Arm\"\n      type: 3POS\npotsConfig:\n",
         "   P2:\n      type: without_detent\n      inv: 0\n      name: \"\"\ntrainer:\n",
         "   mix:\n      0:\n         srcChn: 0\n         mode: ADD\n         studWeight: 100\n      2:\n",
-        "   0:\n      shortcut: MODEL_SETUP\n   3:\n      shortcut: MANAGE_MODELS\nselectedTheme",
+        "   0:\n      shortcut: MODEL_SETUP\n   3:\n      shortcut: MODEL_MIXES\nselectedTheme",
         "\nserialPort:\n   AUX1:\n      mode: LUA\n      power: 0\nsticksConfig:\n   1:\n      inv: 1\n      name: \"\"\n",
     ] {
         assert!(text.contains(part), "{part}\n\n{text}");
@@ -528,6 +606,9 @@ fn leaves_unclear_files_alone() {
     for text in [
         "board: other\nstickMode: 1\n",
         "stickMode: 1\n",
+        // Cut short while the radio wrote it, or partly empty.
+        "checksum: 1\nboard: t15\nstickMode: 1\nimper",
+        "board: t15\nstickMode: 1\n\0\0\0\0",
         "board: t15\nstickMode: 1\nstickMode: 2\n",
         "board: t15\nswitchConfig:\n\tSA:\n\t\ttype: 2POS\nstickMode: 1\n",
         "board: t15\nstickMode:\n   a: 1\n",
@@ -540,6 +621,9 @@ fn leaves_unclear_files_alone() {
     assert!(can_edit(uneven, "stickMode"));
     assert!(!can_edit(uneven, "switchConfig.SA.type"));
 }
+
+const AWAY_FROM_CONTROLS: [&str; 3] =
+    ["TELEMETRY_STREAMING", "RADIO_ACTIVITY", "TRAINER_CONNECTED"];
 
 #[test]
 fn global_functions_have_no_part_of_a_model() {
@@ -568,7 +652,14 @@ fn global_functions_have_no_part_of_a_model() {
     let names: Vec<_> = changes.iter().map(|c| c.name.as_deref().unwrap()).collect();
     assert_eq!(names, ["GF1", "GF2", "GF4"]);
 
+    for trigger in ["ONE", "RADIO_ACTIVITY", "!TRAINER_CONNECTED"] {
+        file.edit_global_function(5, switch(trigger)).unwrap();
+        assert_eq!(file.global_functions()[4].switch.to_string(), trigger);
+    }
+
     for edit in [
+        switch("!ON"),
+        switch("!ONE"),
         switch("L1"),
         switch("FM1"),
         switch("SW12"),
@@ -587,7 +678,11 @@ fn global_functions_have_no_part_of_a_model() {
     let settings = file.settings();
     let choices = settings.hardware().global_switch_choices();
     let names: Vec<_> = choices.iter().map(ToString::to_string).collect();
-    assert!(names.contains(&"SA0".to_owned()) && names.contains(&"ON".to_owned()));
+    let count = names.len();
+    assert_eq!(names[count - 3..], AWAY_FROM_CONTROLS);
+    let on = names.iter().position(|name| name == "ON").unwrap();
+    assert_eq!(names[on + 1], "ONE");
+    assert!(names.contains(&"SA0".to_owned()));
     assert!(
         !names
             .iter()
@@ -713,6 +808,333 @@ fn saving_keeps_a_copy_and_what_the_radio_changed() {
 }
 
 #[test]
+fn a_damaged_file_stays_until_a_copy_is_put_back() {
+    let card = TestCard::new("radio-damaged");
+    let backups = card.backups();
+    let mut file = card.open();
+    file.set(&["imperial"], &choice("1")).unwrap();
+    let outcome = file.save(Overwrite::Ask, &backups).unwrap();
+    assert_eq!(outcome, RadioSaveOutcome::Saved);
+    let good = backups.all().unwrap().remove(0);
+
+    // The radio loses power while it writes: inside a line, and after one.
+    let path = card.0.join("RADIO/radio.yml");
+    for end in ["2.11.0\n", "board: t1", "pwrOnSp", "pwrOnSpeed: 0\n"] {
+        let end = RADIO.find(end).unwrap() + end.len();
+        fs::write(&path, contents(&RADIO[..end])).unwrap();
+        file.set(&["ppmunit"], &choice("1")).unwrap();
+        let error = file.check_disk().unwrap_err();
+        assert!(matches!(error, Error::Damaged(_)), "{error:?}");
+        for overwrite in [Overwrite::Ask, Overwrite::ChangedParts] {
+            let error = file.save(overwrite, &backups).unwrap_err();
+            assert!(matches!(error, Error::Damaged(_)), "{error:?}");
+        }
+        assert_eq!(card.text(), RADIO[..end]);
+        assert!(file.has_changes());
+    }
+    // This one is whole, but of another card.
+    fs::write(&path, "board: tx16s\nstickMode: 1\n").unwrap();
+    let errors = [
+        file.check_disk().unwrap_err(),
+        file.save(Overwrite::Ask, &backups).unwrap_err(),
+    ];
+    assert!(errors.iter().all(|e| matches!(e, Error::BadValue(_))));
+
+    let empty = || RadioFile::from_bytes(&path, Vec::new());
+    for damaged in [
+        "checksum: 1\nmanually",
+        "checksum: 1\nboard: t1",
+        "\0\0\0\0",
+        "",
+    ] {
+        fs::write(&path, damaged).unwrap();
+        empty().restore(&good, &backups).unwrap();
+        assert_eq!(card.text(), RADIO, "{damaged:?}");
+    }
+    fs::remove_file(&path).unwrap();
+    empty().restore(&good, &backups).unwrap();
+    assert_eq!(card.text(), RADIO);
+
+    // A copy of a damaged file is no use.
+    let bad = RadioBackup {
+        path: card.0.join("bad.yml"),
+        ..good.clone()
+    };
+    for end in ["wrOnSp", "pwrOnSpeed"] {
+        fs::write(&bad.path, &RADIO[..RADIO.find(end).unwrap()]).unwrap();
+        let error = file.restore(&bad, &backups).unwrap_err();
+        assert!(matches!(error, Error::Damaged(_)), "{error:?}");
+    }
+    // One of another version can have fewer settings.
+    fs::write(&bad.path, "semver: 2.10.0\nboard: t15\nstickMode: 1\n").unwrap();
+    file.restore(&bad, &backups).unwrap();
+}
+
+#[test]
+fn the_checksum_shows_what_is_missing() {
+    let whole = |version: &str, checksum: u16| {
+        format!("checksum: {checksum}\nsemver: {version}\nboard: t15\nstickMode: 1\nimperial: 0\n")
+    };
+    let is_damaged = |text: &str| read(text).is_damaged();
+    let (new, old) = (whole("3.1.0", 17030), whole("2.11.0", 14936));
+    assert!(!is_damaged(&new) && !is_damaged(&old));
+    let cut = |text: &str| text.replace("imperial: 0\n", "");
+    assert!(is_damaged(&cut(&new)) && !is_damaged(&cut(&old)));
+    assert!(control(&read(&cut(&new)), "stickMode").is_none());
+    // The radio accepts these.
+    assert!(!is_damaged(&cut(&new).replace("checksum: 17030\n", "")));
+    let by_hand = cut(&new).replace("board", "manuallyEdited: 1\nboard");
+    assert!(!is_damaged(&by_hand));
+
+    // A file that was right before shows how this version does it.
+    let card = TestCard::new("radio-checksum");
+    card.write(&old);
+    let mut file = card.open();
+    file.set(&["stickMode"], &choice("0")).unwrap();
+    card.write(&old.replace("imperial: 0", "imperial: ?"));
+    let error = file.save(Overwrite::Ask, &card.backups()).unwrap_err();
+    assert!(matches!(error, Error::Damaged(_)), "{error:?}");
+}
+
+#[test]
+fn a_copy_stays_if_putting_it_back_fails() {
+    let card = TestCard::new("radio-restore-fails");
+    let backups = card.backups();
+    let mut file = card.open();
+    for number in 0..21 {
+        let on = RadioValue::OnOff(number % 2 == 0);
+        file.set(&["alarmsFlash"], &on).unwrap();
+        let name = name(&number.to_string());
+        file.set(&["switchConfig", "SA", "name"], &name).unwrap();
+        let outcome = file.save(Overwrite::Ask, &backups).unwrap();
+        assert_eq!(outcome, RadioSaveOutcome::Saved);
+    }
+    let all = backups.all().unwrap();
+    assert_eq!(all.len(), 20);
+    let oldest = all.last().unwrap();
+    // The new file has no room.
+    let in_the_way = card.0.join("RADIO/radio.yml.tmp");
+    fs::create_dir(&in_the_way).unwrap();
+    assert!(file.restore(oldest, &backups).is_err());
+    fs::remove_dir(&in_the_way).unwrap();
+    let contents = fs::read(&oldest.path).unwrap();
+    file.restore(oldest, &backups).unwrap();
+    assert_eq!(file.to_bytes(), contents);
+}
+
+#[test]
+fn merging_keeps_what_belongs_together() {
+    let card = TestCard::new("radio-merge");
+    let backups = card.backups();
+    let on_card = RADIO
+        .replace("board: t15", "board: tx16s")
+        .replace("TYPE_CROSSFIRE", "TYPE_MULTIMODULE")
+        + "serialPort:\n   AUX1:\n      mode: NONE\n      power: 0\n   AUX2:\n      mode: NONE\n      \
+           power: 0\n";
+    let later = on_card.replace("globalTimer: 3725", "globalTimer: 4000");
+
+    // The speed counts only with this module.
+    card.write(&on_card);
+    let mut file = card.open();
+    file.set(&["internalModule"], &choice("TYPE_CROSSFIRE"))
+        .unwrap();
+    let speeds = match control(&file, "internalModuleBaudrate") {
+        Some(RadioControl::Choices { choices, .. }) => choices,
+        other => panic!("{other:?}"),
+    };
+    let speed = choice(&speeds.last().unwrap().code);
+    file.set(&["internalModuleBaudrate"], &speed).unwrap();
+    let changes = file.changes();
+    let changed: Vec<_> = (changes.iter().flat_map(|change| &change.differences))
+        .map(|difference| &*difference.label)
+        .collect();
+    assert_eq!(changed, ["Type", "Baudrate"]);
+    let expected = text(&file).replace("globalTimer: 3725", "globalTimer: 4000");
+    // The USB port means something else with the new module, but nobody changed it.
+    let usb = "   VCP:\n      mode: LUA\n      power: 0\n";
+    card.write(&(later.clone() + usb));
+    let outcome = file.save(Overwrite::Ask, &backups).unwrap();
+    assert_eq!(outcome, RadioSaveOutcome::Saved);
+    assert_eq!(card.text(), expected + usb);
+
+    // Two ports can't do the same.
+    let lua = |port: &str, text: &str| {
+        let off = format!("   {port}:\n      mode: NONE");
+        text.replace(&off, &off.replace("NONE", "LUA"))
+    };
+    for overwrite in [Overwrite::Ask, Overwrite::ChangedParts] {
+        card.write(&on_card);
+        let mut file = card.open();
+        file.set(&at("serialPort.AUX1.mode"), &choice("LUA"))
+            .unwrap();
+        let sent = read(&on_card);
+        let simulated = read(&lua("AUX2", &on_card));
+        let changes = file.changes_in_simulator(&sent, &simulated);
+        let names: Vec<_> = changes.iter().map(|c| c.name.as_deref().unwrap()).collect();
+        assert_eq!(names, ["AUX1", "AUX2"]);
+        assert!(changes.iter().all(|change| change.is_conflict));
+        assert!(file.clone().take_over(&changes[1..], &simulated).is_err());
+        let mut other = file.clone();
+        other.take_over(&changes, &simulated).unwrap();
+        let ports = text(&other);
+        assert!(
+            ports.contains("AUX1:\n      mode: NONE") && ports.contains("AUX2:\n      mode: LUA")
+        );
+
+        card.write(&lua("AUX2", &later));
+        match file.save(overwrite, &backups).unwrap() {
+            RadioSaveOutcome::ChangedOnDisk(conflicts) => {
+                assert_eq!((overwrite, conflicts.len()), (Overwrite::Ask, 2));
+            }
+            outcome => {
+                assert_eq!(outcome, RadioSaveOutcome::Saved);
+                let expected = lua("AUX1", &later).replace("checksum: 12345\n", "");
+                assert_eq!(card.text(), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn merging_keeps_a_usb_port_that_was_chosen() {
+    let card = TestCard::new("radio-merge-usb");
+    let on_card = RADIO.replace("board: t15", "board: tx16s");
+    card.write(&on_card);
+    let mut file = card.open();
+    let usb = at("serialPort.VCP.mode");
+    let module = choice("TYPE_MULTIMODULE");
+    file.set(&["internalModule"], &module).unwrap();
+    assert_eq!(file.changes().len(), 1);
+    file.set(&usb, &choice("CLI")).unwrap();
+    let changes = file.changes();
+    let port = &changes.last().unwrap().differences[0];
+    assert_eq!((&*port.before, &*port.after), ("OFF", "CLI"));
+
+    let mut simulated = read(&on_card);
+    simulated.take_over(&changes, &file).unwrap();
+    assert_eq!(text(&simulated), text(&file));
+    card.write(&on_card.replace("globalTimer: 3725", "globalTimer: 4000"));
+    let outcome = file.save(Overwrite::Ask, &card.backups()).unwrap();
+    assert_eq!(outcome, RadioSaveOutcome::Saved);
+    assert!(card.text().contains("   VCP:\n      mode: CLI\n"));
+}
+
+#[test]
+fn two_keys_can_open_the_same_page_already() {
+    // The radio does this when a key without a page gets its usual one back.
+    let keys = |key: &str, page: &str| {
+        let new = format!("shortcut: TOOLS_APPS\n   {key}:\n      shortcut: {page}\n");
+        RADIO.replace("shortcut: MODEL_SETUP\n", &new)
+    };
+    let both = RADIO.replace("shortcut: MODEL_SETUP", "shortcut: TOOLS_APPS");
+    let shown = read(&both).settings();
+    let shown = shown.setting(&at("keyShortcuts.4.shortcut")).unwrap();
+    assert_eq!(shown.value, "Tools - Apps");
+
+    let sent = read(RADIO);
+    let simulated = read(&both.replace("imperial: 0", "imperial: 1"));
+    let changes = sent.changes_in_simulator(&sent, &simulated);
+    assert_eq!(changes.len(), 2);
+    assert!(changes.iter().all(|change| !change.is_conflict));
+    let mut file = sent.clone();
+    file.take_over(&changes, &simulated).unwrap();
+    assert_eq!(file.changes_in_simulator(&sent, &simulated), []);
+
+    // Another pair is new, also if this one goes away.
+    let card = TestCard::new("radio-merge-keys");
+    let set = |key: &str| {
+        card.write(&both);
+        let mut file = card.open();
+        let path = ["keyShortcuts", key, "shortcut"];
+        file.set(&path, &choice("MODEL_MIXES")).unwrap();
+        file
+    };
+    for (here, there) in [("4", "5"), ("5", "4")] {
+        let mut file = set(here);
+        card.write(&keys(there, "MODEL_MIXES"));
+        let outcome = file.save(Overwrite::Ask, &card.backups()).unwrap();
+        let RadioSaveOutcome::ChangedOnDisk(conflicts) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(conflicts.len(), 2);
+        let expected = labels_of_keys(&file);
+        let outcome = file.save(Overwrite::ChangedParts, &card.backups());
+        assert_eq!(outcome.unwrap(), RadioSaveOutcome::Saved);
+        assert_eq!(labels_of_keys(&file), expected);
+    }
+}
+
+fn labels_of_keys(file: &RadioFile) -> Vec<String> {
+    let settings = file.settings();
+    let page = |key| settings.setting(&["keyShortcuts", key, "shortcut"]);
+    let pages = ["0", "1", "2", "3", "4", "5"].into_iter().map(page);
+    pages.map(|page| page.unwrap().value.clone()).collect()
+}
+
+#[test]
+fn a_cut_simulated_file_changes_nothing() {
+    let (sent, mut file) = (read(RADIO), read(RADIO));
+    let cut = read(&RADIO[..RADIO.find("wrOnSp").unwrap()]);
+    assert_eq!(file.changes_in_simulator(&sent, &cut), []);
+    let changes =
+        file.changes_in_simulator(&sent, &read(&RADIO.replace("ppmunit: 0", "ppmunit: 1")));
+    let error = file.take_over(&changes, &cut).unwrap_err();
+    assert!(matches!(error, Error::Damaged(_)), "{error:?}");
+}
+
+#[test]
+fn merging_leaves_other_bytes_alone() {
+    let card = TestCard::new("radio-merge-bytes");
+    let path = card.0.join("RADIO/radio.yml");
+    let with_name = |text: &str| {
+        let bytes = contents(text);
+        let at = bytes.windows(3).position(|part| part == b"Flp").unwrap();
+        [&bytes[..at], b"a\xC3", &bytes[at + 3..]].concat()
+    };
+    fs::write(&path, with_name(RADIO)).unwrap();
+    let mut file = card.open();
+    file.set(&at("switchConfig.SA.type"), &choice("2POS"))
+        .unwrap();
+    let later = RADIO.replace("globalTimer: 3725", "globalTimer: 4000");
+    fs::write(&path, with_name(&later)).unwrap();
+    let outcome = file.save(Overwrite::Ask, &card.backups()).unwrap();
+    assert_eq!(outcome, RadioSaveOutcome::Saved);
+    let expected = later
+        .replace("checksum: 12345\n", "")
+        .replace("type: 3POS", "type: 2POS");
+    assert_eq!(fs::read(&path).unwrap(), with_name(&expected));
+
+    // A name that counts as changed.
+    fs::write(&path, with_name(RADIO)).unwrap();
+    let mut file = card.open();
+    file.set(&at("switchConfig.SA.type"), &choice("2POS"))
+        .unwrap();
+    fs::write(&path, contents(&later)).unwrap();
+    let outcome = file.save(Overwrite::ChangedParts, &card.backups()).unwrap();
+    assert_eq!(outcome, RadioSaveOutcome::Saved);
+    // Written in the way of the radio.
+    assert_eq!(card.text(), expected.replace("Flp", "a\\xC3"));
+
+    // The radio cuts a name of three characters that need four bytes.
+    let given = |text: &str| read(&text.replace("Flp", "abÄ"));
+    let cut = contents(&RADIO.replace("type: 3POS", "type: 2POS"));
+    let name = cut.windows(3).position(|part| part == b"Flp").unwrap();
+    let cut = [&cut[..name], b"ab\xC3", &cut[name + 3..]].concat();
+    let simulated = RadioFile::from_bytes("radio.yml", cut);
+    let sent = given(RADIO);
+    let mut file = sent.clone();
+    let changes = file.changes_in_simulator(&sent, &simulated);
+    let differences = &changes[0].differences;
+    assert_eq!((changes.len(), differences.len()), (1, 1));
+    file.take_over(&changes, &simulated).unwrap();
+    let expected = given(&RADIO.replace("type: 3POS", "type: 2POS"));
+    assert_eq!(
+        text(&file),
+        text(&expected).replace("checksum: 12345\n", "")
+    );
+}
+
+#[test]
 fn a_copy_can_be_put_back() {
     let card = TestCard::new("radio-restore");
     let backups = card.backups();
@@ -737,6 +1159,10 @@ fn a_copy_can_be_put_back() {
     let expected = RADIO
         .replace("checksum: 12345\n", "")
         .replace("model1.yml", "model2.yml");
+    assert_eq!(card.text(), expected);
+    // The card's file no longer says which it was, but it was read before.
+    card.write("semver: 2.11.0\n");
+    file.restore(&backup, &backups).unwrap();
     assert_eq!(card.text(), expected);
 
     card.write("board: tx16s\n");
@@ -767,6 +1193,11 @@ fn takes_over_what_the_simulated_radio_changed() {
         + "serialPort:\n   VCP:\n      mode: CLI\n      power: 0\n";
     card.write(&own);
     let simulated = temporary.radio_file().unwrap();
+    assert_eq!(file.changes_in_simulator(&sent, &simulated), []);
+
+    // A key that has nothing gets its usual page back.
+    let without = own.replace("keyShortcuts:\n   0:\n      shortcut: MODEL_SETUP\n", "");
+    let simulated = read(&without);
     assert_eq!(file.changes_in_simulator(&sent, &simulated), []);
 
     // Someone changes settings on the radio, and others here.

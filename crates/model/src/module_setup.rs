@@ -869,11 +869,17 @@ pub(crate) fn edit(
     Ok(false)
 }
 
-/// Being on all the time would arm the model at once.
+/// The ones left out come on by themselves, and would arm the model at once.
 pub(crate) fn is_arming_switch(switch: &Switch, radio: &RadioType) -> bool {
-    !matches!(switch.kind, SwitchKind::On | SwitchKind::Telemetry)
-        && switch.support(radio) == Support::Available
-        && switch.is_writable()
+    let comes_on_alone = matches!(
+        switch.kind,
+        SwitchKind::On
+            | SwitchKind::Once
+            | SwitchKind::Telemetry
+            | SwitchKind::Activity
+            | SwitchKind::Trainer
+    );
+    !comes_on_alone && switch.support(radio) == Support::Available && switch.is_writable()
 }
 
 fn create(modules: &mut Section, entry: &str, module: ModuleType) {

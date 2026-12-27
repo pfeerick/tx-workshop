@@ -352,9 +352,16 @@ impl Source {
             SourceKind::None => "---".to_owned(),
             SourceKind::Input(n) => format!("I{:02}", n + 1),
             SourceKind::Stick(stick) => stick.code().to_owned(),
-            SourceKind::Knob(knob) => (radio.knob(*knob))
-                .map_or(knob.code(), |place| place.label)
-                .to_owned(),
+            SourceKind::Knob(knob) => {
+                let label = (radio.knob(*knob)).map_or(knob.code(), |place| place.label);
+                // The radio tells them apart by a small picture.
+                let is_a_switch_too = (SwitchLetter::ALL.into_iter())
+                    .any(|letter| radio.has_switch(letter) && letter.to_string() == label);
+                match is_a_switch_too {
+                    true => format!("{label} (slider)"),
+                    false => label.to_owned(),
+                }
+            }
             SourceKind::Trainer(n) => format!("TR{}", n + 1),
             SourceKind::ButtonGroup => "GR1".to_owned(),
             SourceKind::Trim(n) => match trimmed_stick(radio.sticks, *n) {
@@ -703,8 +710,16 @@ pub enum SwitchKind {
     /// Counted from 0.
     FlightMode(u8),
     Trim(TrimButton),
+    /// For a moment, each time a model starts and after a flight reset. The radio
+    /// offers it only for special and global functions.
+    Once,
     /// While telemetry comes in.
     Telemetry,
+    /// While the radio is in use: until a second or two after the last key, stick,
+    /// switch or touch.
+    Activity,
+    /// While a trainer signal comes in.
+    Trainer,
     /// Until a telemetry sensor, counted from 1, is lost. It is also on before
     /// any value has come in.
     Sensor(u8),
@@ -804,7 +819,11 @@ impl Switch {
             }
             SwitchKind::Trim(trim) => trim.label(radio.sticks),
             SwitchKind::Logical(n) => format!("L{n:02}"),
+            // The radio's own words, with what they mean.
+            SwitchKind::Once => "One (at start)".to_owned(),
             SwitchKind::Telemetry => "Telemetry".to_owned(),
+            SwitchKind::Activity => "Act (radio in use)".to_owned(),
+            SwitchKind::Trainer => "Trn (trainer signal)".to_owned(),
             SwitchKind::Sensor(n) => format!("Sensor {n}"),
             kind => kind.to_string(),
         };
@@ -822,11 +841,31 @@ impl Switch {
 }
 
 impl SwitchKind {
+    /// Whether the radio offers the opposite of it. If not, turn "not" off when a
+    /// person chooses this.
+    pub fn has_opposite(&self) -> bool {
+        !matches!(self, SwitchKind::None | SwitchKind::On | SwitchKind::Once)
+    }
+
+    /// Whether it follows whichever model is selected.
+    pub(crate) fn is_of_a_model(&self) -> bool {
+        matches!(
+            self,
+            SwitchKind::Button { .. }
+                | SwitchKind::Logical(_)
+                | SwitchKind::FlightMode(_)
+                | SwitchKind::Sensor(_)
+        )
+    }
+
     fn parse(name: &str) -> SwitchKind {
         match name {
             "NONE" => return SwitchKind::None,
             "ON" => return SwitchKind::On,
+            "ONE" => return SwitchKind::Once,
             "TELEMETRY_STREAMING" => return SwitchKind::Telemetry,
+            "RADIO_ACTIVITY" => return SwitchKind::Activity,
+            "TRAINER_CONNECTED" => return SwitchKind::Trainer,
             _ => {}
         }
         if let Some(trim) = TrimButton::parse(name) {
@@ -900,7 +939,10 @@ impl fmt::Display for SwitchKind {
             SwitchKind::Logical(n) => write!(f, "L{n}"),
             SwitchKind::FlightMode(n) => write!(f, "FM{n}"),
             SwitchKind::Trim(button) => button.fmt(f),
+            SwitchKind::Once => f.write_str("ONE"),
             SwitchKind::Telemetry => f.write_str("TELEMETRY_STREAMING"),
+            SwitchKind::Activity => f.write_str("RADIO_ACTIVITY"),
+            SwitchKind::Trainer => f.write_str("TRAINER_CONNECTED"),
             SwitchKind::Sensor(n) => write!(f, "T{n}"),
             SwitchKind::Unknown(name) => f.write_str(name),
         }

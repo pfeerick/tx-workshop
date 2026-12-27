@@ -48,7 +48,7 @@ use crate::preflight::{
     CheckEdit, KNOB_CHECK_MODE, KNOB_PLACES, KnobChecks, OLDER_SWITCH_CHECKS, PreflightChecks,
     SWITCH_CHECKS,
 };
-use crate::radios::{Hardware, RadioType};
+use crate::radios::{AWAY_FROM_CONTROLS, Hardware, RadioType, with_once};
 use crate::screen_layout::ScreenLayout;
 use crate::script_file::ScriptFile;
 use crate::section::{Section, SectionKind, is_even};
@@ -453,15 +453,21 @@ impl Model {
         choices
     }
 
-    /// Every condition worth offering: those of the radio, and the model's
-    /// telemetry.
+    /// Every condition worth offering: those of the radio and the trainer, and the
+    /// model's telemetry. See [`function_switch_choices`](Self::function_switch_choices)
+    /// for those of special functions.
     pub fn switch_choices(&self, hardware: &Hardware) -> Vec<Switch> {
         let sensors = self.sensors().into_iter();
         let sensors = sensors.map(|sensor| SwitchKind::Sensor(sensor.number));
         (hardware.switch_choices().into_iter())
-            .chain([SwitchKind::Telemetry.into()])
+            .chain(AWAY_FROM_CONTROLS.map(Switch::from))
             .chain(sensors.map(Switch::from))
             .collect()
+    }
+
+    /// The same for a special function, which can also run once.
+    pub fn function_switch_choices(&self, hardware: &Hardware) -> Vec<Switch> {
+        with_once(self.switch_choices(hardware))
     }
 
     /// The names that the person gave to sources in this model, and those in

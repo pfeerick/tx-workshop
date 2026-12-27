@@ -36,8 +36,13 @@ impl File<'_> {
         (rest.iter()).try_fold(find(self.nodes, first)?, |node, key| node.child(key))
     }
 
-    fn text(&self, path: &[&str]) -> Option<String> {
+    pub fn text(&self, path: &[&str]) -> Option<String> {
         self.at(path).map(|node| node.text(self.lines))
+    }
+
+    /// Exactly as it is in the file.
+    pub fn raw(&self, path: &[&str]) -> Option<Vec<u8>> {
+        self.at(path).map(|node| node.raw(self.lines).to_vec())
     }
 
     fn number(&self, key: &str) -> Option<i32> {
@@ -79,6 +84,15 @@ fn usual_form(file: &File, path: &[&str], raw: &str) -> String {
         (["backlightMode"], "backlight_mode_off") => "backlight_mode_keys",
         // And shows 0 as the first step.
         (["lightAutoOff"], "0") if file.radio.has_colour_screen => "1",
+        (["modelGVDisabled"], "1") if !file.radio.can_hide_variables() => "0",
+        // The radio raises it to at least the other one.
+        (["backlightBright"], _) => match (raw.parse::<i32>(), file.radio.screen_brightness()) {
+            (Ok(below), Screen::Colour(_, highest)) => {
+                let off = file.number("blOffBright").unwrap_or(0).clamp(0, highest);
+                return below.min(highest - off).to_string();
+            }
+            _ => raw,
+        },
         // It rounds down.
         (["speakerPitch"], _) => match raw.parse::<i32>() {
             Ok(pitch) => return (pitch / 15 * 15).to_string(),
@@ -122,8 +136,11 @@ impl Kind {
                     Some(quarters) => quarters.parse().ok(),
                     None => Some(0),
                 };
-                let hours = raw.parse::<i32>().ok().filter(|hours| hours.abs() < 100);
-                let now = hours.zip(quarters.filter(|q: &i32| q.abs() < 100));
+                let hours = raw
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|hours| hours.unsigned_abs() < 100);
+                let now = hours.zip(quarters.filter(|q: &i32| q.unsigned_abs() < 100));
                 let now = now.map(|(hours, quarters)| hours * 4 + quarters);
                 let choices = time_zones(file);
                 RadioControl::Choices {
@@ -161,12 +178,23 @@ impl Kind {
             }
             (Number(scale), RadioValue::Number(shown)) => {
                 let stored = scale(file).stored(*shown)?;
-                // The highest pitch moves along, but has limits of its own.
+                // The highest pitch moves along, but has limits of its own on
+                // colour radios.
                 if path == ["varioPitch"]
+                    && file.radio.has_colour_screen
                     && let Some(range) = file.number("varioRange")
                 {
                     let range = range.clamp(-800 - stored, 800 - stored);
                     others.push((at(&["varioRange"]), range.to_string()));
+                }
+                // Keeps the other one as the radio has raised it.
+                if path == ["blOffBright"]
+                    && let Some(on) = file.get("backlightBright")
+                {
+                    let raised = usual_form(file, &["backlightBright"], &on);
+                    if raised != on {
+                        others.push((at(&["backlightBright"]), raised));
+                    }
                 }
                 stored.to_string()
             }
@@ -390,12 +418,18 @@ const GROUPS: &[(&str, &str, Contents)] = &[
                 "varioRange",
                 "Pitch max",
                 Number(|file| {
-                    // From 900 to 2500 Hz, whatever the pitch at zero is.
                     let pitch = file.number("varioPitch").unwrap_or(0).clamp(-400, 400);
+                    // Colour radios go from 900 to 2500 Hz, whatever the pitch at
+                    // zero is.
+                    let moved = if file.radio.has_colour_screen {
+                        pitch
+                    } else {
+                        0
+                    };
                     Scale {
                         step: 10,
                         add: 1700 + pitch,
-                        ..Scale::plain(-800 - pitch, 800 - pitch, RadioUnit::Hertz)
+                        ..Scale::plain(-800 - moved, 800 - moved, RadioUnit::Hertz)
                     }
                 }),
             ),
@@ -470,18 +504,16 @@ const GROUPS: &[(&str, &str, Contents)] = &[
                 "ON brightness",
                 Number(|file| {
                     let (lowest, highest) = match file.radio.screen_brightness() {
-                        // The radio raises it to at least the other one.
                         Screen::Colour(lowest, highest) => {
                             let off = file.number("blOffBright").unwrap_or(lowest);
-                            let least = off.saturating_add(file.radio.brightness_gap());
-                            (least.clamp(lowest, highest), highest)
+                            (off.clamp(lowest, highest), highest)
                         }
                         _ => (0, 100),
                     };
                     Scale {
-                        add: 100,
+                        add: highest,
                         times: -1,
-                        ..Scale::plain(100 - highest, 100 - lowest, RadioUnit::Percent)
+                        ..Scale::plain(0, highest - lowest, RadioUnit::Percent)
                     }
                 }),
             ),
@@ -490,9 +522,10 @@ const GROUPS: &[(&str, &str, Contents)] = &[
                 "OFF brightness",
                 Number(|file| match file.radio.screen_brightness() {
                     Screen::Colour(lowest, highest) => {
-                        let on = 100 - file.number("backlightBright").unwrap_or(0).clamp(0, 100);
-                        let most = (on - file.radio.brightness_gap()).clamp(lowest, highest);
-                        Scale::plain(lowest, most, RadioUnit::Percent)
+                        let on = file.get("backlightBright").unwrap_or_default();
+                        let on = usual_form(file, &["backlightBright"], &on);
+                        let on = highest - on.parse().unwrap_or(0).clamp(0, 100);
+                        Scale::plain(lowest, on.clamp(lowest, highest), RadioUnit::Percent)
                     }
                     _ => Scale::plain(0, 100, RadioUnit::Percent),
                 }),
@@ -746,6 +779,19 @@ const GROUPS: &[(&str, &str, Contents)] = &[
     (RADIO_SETUP, "Global functions", Inside(&["customFn"], any)),
     (RADIO_SETUP, "Trainer", Inside(&["trainer", "mix"], any)),
     (
+        RADIO_SETUP,
+        "Trainer",
+        // The radio shows it only with the teacher's radio on a cable.
+        Settings(&[(
+            "PPM_Multiplier",
+            "Multiplier",
+            Number(|_| Scale {
+                add: 10,
+                ..Scale::plain(-10, 40, RadioUnit::Tenths)
+            }),
+        )]),
+    ),
+    (
         HARDWARE,
         "Battery and filter",
         Settings(&[
@@ -961,8 +1007,7 @@ fn is_offered(file: &File, key: &str) -> bool {
         // All four mean the same with a wheel.
         "stickMode" => !radio.is_for_cars(),
         "modelHeliDisabled" => radio.has_helicopter,
-        // The small screens always show it again after a restart.
-        "modelGVDisabled" => radio.screen.0 > 128,
+        "modelGVDisabled" => radio.can_hide_variables(),
         _ => true,
     }
 }
@@ -990,7 +1035,8 @@ fn caution(path: &[&str]) -> Option<&'static str> {
             "It must match the hardware, and it counts for every model."
         }
         ["serialPort", _, "mode" | "power"] => {
-            "It must match what is connected to the port. The AUX ports take no more than 3.3 V."
+            "It must match what is connected to the port, and the AUX ports take no more than 3.3 V. \
+             Switch the radio off and on afterwards."
         }
         [key] => {
             let page = Page::ALL
@@ -1045,18 +1091,65 @@ const PAGES: [(&str, &str); 38] = [
     ("TOOLS_STATS", "Tools - Statistics"),
     ("TOOLS_DEBUG", "Tools - Debug"),
 ];
+/// What the key shortcuts open in a new radio, and again after one was taken away.
+const USUAL_PAGES: [&str; 6] = [
+    "MODEL_SETUP",
+    "OPEN_QUICK_MENU",
+    "UI_SCREEN1",
+    "MANAGE_MODELS",
+    "TOOLS_APPS",
+    "TOOLS_CHAN_MON",
+];
 /// What a favourite has that opens nothing. The file then has no entry for it.
 pub(crate) const NO_PAGE: &str = "NONE";
 
+/// The lists where no two entries can have the same, and the setting that says
+/// what they have.
+pub(crate) const NO_TWO_ALIKE: [(&str, &str); 4] = [
+    ("serialPort", "mode"),
+    ("keyShortcuts", "shortcut"),
+    ("qmFavorites", "shortcut"),
+    ("flexSwitches", "channel"),
+];
+
+/// What each entry of such a list has, without those that are off.
+pub(crate) fn in_use(file: &File, list: &str) -> Vec<(String, String)> {
+    let setting = NO_TWO_ALIKE.iter().find(|(other, _)| *other == list);
+    let Some((_, key)) = setting else {
+        return Vec::new();
+    };
+    let entries: Vec<_> = match list {
+        // The radio counts those of keys that it doesn't have too.
+        "keyShortcuts" => (0..USUAL_PAGES.len()).map(|n| n.to_string()).collect(),
+        _ => entries(file.radio, &[list]),
+    };
+    let used = entries.into_iter().map(|entry| {
+        let path = [list, &entry, key];
+        let value = usual_form(file, &path, &text_or_usual(file, path));
+        (entry, value)
+    });
+    used.filter(|(_, value)| value != NO_PAGE).collect()
+}
+
+/// What the other entries of such a list have.
+fn taken(file: &File, path: &[&str]) -> Vec<String> {
+    let used = in_use(file, path[0]).into_iter();
+    used.filter(|(entry, _)| entry != path[1])
+        .map(|(_, value)| value)
+        .collect()
+}
+
+fn text_or_usual(file: &File, path: [&str; 3]) -> String {
+    let text = file.text(&path);
+    text.unwrap_or_else(|| usual(file, path[0], path[1], path[2]))
+}
+
 fn pages(file: &File, path: &[&str]) -> Vec<RadioChoice> {
     let is_key = path[0] == "keyShortcuts";
-    let own = file.text(path);
+    let own = text_or_usual(file, [path[0], path[1], path[2]]);
     // The radio leaves out what another key or favourite already opens.
-    let others = file.at(&path[..1]).map_or(&[][..], |list| &list.children);
-    let taken: Vec<_> = (others.iter())
-        .filter_map(|entry| entry.child_text(file.lines, "shortcut"))
-        .filter(|page| Some(page) != own.as_ref())
-        .collect();
+    let mut taken = taken(file, path);
+    taken.retain(|page| *page != own);
     let mut pages = Vec::new();
     // A key without a page gets its usual one back when the radio starts.
     pages.push(match is_key {
@@ -1117,11 +1210,8 @@ fn knob_types(file: &File, _: &[&str]) -> Vec<RadioChoice> {
 /// one.
 fn flex_channels(file: &File, path: &[&str]) -> Vec<RadioChoice> {
     let own = file.text(path);
-    let others = file.at(&path[..1]).map_or(&[][..], |list| &list.children);
-    let taken: Vec<_> = (others.iter())
-        .filter_map(|entry| entry.child_text(file.lines, "channel"))
-        .filter(|knob| Some(knob) != own.as_ref())
-        .collect();
+    let mut taken = taken(file, path);
+    taken.retain(|knob| Some(knob) != own.as_ref());
     let mut knobs = vec![choice(NO_PAGE, "None")];
     for place in file.radio.knobs {
         let code = place.knob.code();
@@ -1135,7 +1225,7 @@ fn flex_channels(file: &File, path: &[&str]) -> Vec<RadioChoice> {
 }
 
 /// What the radio makes of a serial port that is off or isn't in the file.
-fn unused_port(file: &File, port: &str) -> &'static str {
+pub(crate) fn unused_port(file: &File, port: &str) -> &'static str {
     let module = file.get("internalModule");
     let module = module.and_then(|name| ModuleType::parse(&name));
     match port {
@@ -1145,30 +1235,36 @@ fn unused_port(file: &File, port: &str) -> &'static str {
     }
 }
 
+const PORT_MODES: [(&str, &str); 10] = [
+    ("NONE", "OFF"),
+    ("TELEMETRY_MIRROR", "Telem Mirror"),
+    ("TELEMETRY_IN", "Telemetry In"),
+    // The names in the file are the other way round. A normal receiver sends
+    // an inverted signal, and only the second one turns it back.
+    ("SBUS_TRAINER", "SBUS Trainer Inv. (already turned round)"),
+    ("SBUS_TRAINER_INV", "SBUS Trainer (normal receiver)"),
+    ("LUA", "LUA"),
+    ("GPS", "GPS"),
+    ("EXT_MODULE", "External module"),
+    ("CLI", "CLI"),
+    // Only named if the file has it: the simulated radios don't offer it.
+    ("SPACEMOUSE", "SpaceMouse"),
+];
+
+/// The name of what a serial port does.
+pub(crate) fn port_mode(code: &str) -> &str {
+    let mut modes = PORT_MODES.into_iter();
+    let mode = modes.find(|(other, _)| *other == code);
+    mode.map_or(code, |(_, label)| label)
+}
+
 /// What a serial port can do, without what another port already does.
 fn port_modes(file: &File, path: &[&str]) -> Vec<RadioChoice> {
-    const MODES: [(&str, &str); 9] = [
-        ("NONE", "OFF"),
-        ("TELEMETRY_MIRROR", "Telem Mirror"),
-        ("TELEMETRY_IN", "Telemetry In"),
-        ("SBUS_TRAINER", "SBUS Trainer Inv."),
-        ("SBUS_TRAINER_INV", "SBUS Trainer"),
-        ("LUA", "LUA"),
-        ("GPS", "GPS"),
-        ("EXT_MODULE", "External module"),
-        ("CLI", "CLI"),
-    ];
     let port = path[1];
-    let mode_of = |port: &str| {
-        let path = ["serialPort", port, "mode"];
-        let raw = file.text(&path).unwrap_or_else(|| "NONE".to_owned());
-        usual_form(file, &path, &raw)
-    };
-    let own = mode_of(port);
-    let others = file.radio.serial_ports().iter();
-    let others = others.filter(|other| **other != port);
-    let taken: Vec<_> = others.map(|other| mode_of(other)).collect();
-    let modes = MODES.into_iter().filter(|(mode, _)| {
+    let own = file.text(path).unwrap_or_else(|| "NONE".to_owned());
+    let own = usual_form(file, path, &own);
+    let taken = taken(file, path);
+    let modes = PORT_MODES.into_iter().filter(|(mode, _)| {
         let is_free = match *mode {
             "NONE" => unused_port(file, port) == "NONE",
             _ => !taken.iter().any(|other| other == mode),
@@ -1198,12 +1294,9 @@ fn entries(radio: &RadioType, list: &[&str]) -> Vec<String> {
         ["serialPort"] => (radio.serial_ports().iter())
             .map(|port| (*port).to_owned())
             .collect(),
-        ["keyShortcuts"] => {
-            let keys = radio.shortcut_keys().map(|(number, _)| number);
-            let (short, long): (Vec<_>, Vec<_>) = keys.map(|key| (key, key + 3)).unzip();
-            let all = short.into_iter().chain(long);
-            all.map(|number| number.to_string()).collect()
-        }
+        ["keyShortcuts"] => (radio.shortcuts().iter())
+            .map(|(number, _)| (*number).to_owned())
+            .collect(),
         ["qmFavorites"] if radio.has_colour_screen => numbers(FAVOURITES),
         ["sticksConfig"] | ["trainer", "mix"] => numbers(radio.sticks.len()),
         _ => Vec::new(),
@@ -1275,6 +1368,13 @@ pub(crate) fn usual(file: &File, list: &str, entry: &str, setting: &str) -> Stri
         ("serialPort", "mode") => unused_port(file, entry),
         ("flexSwitches", "channel") => "NONE",
         ("qmFavorites", "shortcut") => NO_PAGE,
+        ("keyShortcuts", "shortcut") => {
+            let page = entry
+                .parse()
+                .ok()
+                .and_then(|key: usize| USUAL_PAGES.get(key));
+            page.copied().unwrap_or_default()
+        }
         ("trainer", "srcChn") => return entry.to_owned(),
         ("trainer", "mode") => "OFF",
         ("trainer", "studWeight") => "100",
@@ -1310,15 +1410,16 @@ fn entry_label(radio: &RadioType, list: &[&str], entry: &str) -> Option<String> 
         }
         ["trainer"] if entry == "mix" => Some("Controls".to_owned()),
         ["serialPort"] if entry == "VCP" => Some("USB-VCP".to_owned()),
-        ["customFn"] => Some(format!("GF{}", number? + 1)),
-        ["qmFavorites"] => Some(format!("#{}", number? + 1)),
+        ["customFn"] => Some(format!("GF{}", number?.checked_add(1)?)),
+        ["qmFavorites"] => Some(format!("#{}", number?.checked_add(1)?)),
         ["keyShortcuts"] => {
-            let key = ["MDL", "SYS", "TELE"].get(number? % 3)?;
-            match number? {
-                0..3 => Some(format!("{key}, short press")),
-                3..6 => Some(format!("{key}, long press")),
-                _ => None,
-            }
+            let mut shortcuts = radio.shortcuts().iter();
+            let label = shortcuts.find(|(number, _)| *number == entry);
+            // The file has these for keys that the radio lacks too.
+            Some(match label {
+                Some((_, label)) => (*label).to_owned(),
+                None => format!("{entry} (no such key)"),
+            })
         }
         _ => None,
     }

@@ -48,6 +48,10 @@ pub enum Error {
     },
     /// Reading a file back gave something else than was written to it.
     NotAsWritten(PathBuf),
+    /// Part of the radio's settings is missing, for example because the radio lost
+    /// power while it wrote them, or their checksum is wrong. Changing the rest
+    /// would make the radio accept it.
+    Damaged(PathBuf),
 }
 
 impl Error {
@@ -104,6 +108,12 @@ impl fmt::Display for Error {
             Error::NotAsWritten(path) => write!(
                 f,
                 "{} isn't what was written to it. The card may be damaged",
+                path.display()
+            ),
+            Error::Damaged(path) => write!(
+                f,
+                "{} is damaged: a part of it is missing, or it was changed without a new checksum. \
+                 Restore a backup, or open the card again if the radio has other firmware now",
                 path.display()
             ),
         }

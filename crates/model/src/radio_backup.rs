@@ -61,12 +61,14 @@ impl RadioBackups {
             .collect())
     }
 
-    /// Keeps a copy, unless the latest one is the same.
-    pub(crate) fn keep(&self, bytes: &[u8], now: SystemTime) -> Result<(), Error> {
+    /// Keeps a copy, unless the latest one is the same. Returns the one that has
+    /// it.
+    pub(crate) fn keep(&self, bytes: &[u8], now: SystemTime) -> Result<PathBuf, Error> {
         fs::create_dir_all(&self.folder).map_err(|e| Error::io(&self.folder, e))?;
-        let latest = self.all()?.into_iter().next();
-        if latest.is_some_and(|latest| fs::read(latest.path).is_ok_and(|other| other == bytes)) {
-            return Ok(());
+        if let Some(latest) = self.all()?.into_iter().next()
+            && fs::read(&latest.path).is_ok_and(|other| other == bytes)
+        {
+            return Ok(latest.path);
         }
         let mut number = 1;
         let path = loop {
@@ -81,11 +83,22 @@ impl RadioBackups {
         if read != bytes {
             return Err(Error::NotAsWritten(path));
         }
-        for old in self.all()?.into_iter().skip(MOST_BACKUPS) {
+        Ok(path)
+    }
+
+    /// Removes the oldest ones. Do this only once the card has its new file, as
+    /// that can come from one of them. `kept` was made last, so those with a later
+    /// time are from before the computer's clock was set back.
+    pub(crate) fn remove_oldest(&self, kept: &Path) {
+        let mut all = self.all().unwrap_or_default();
+        let Some(place) = all.iter().position(|backup| backup.path == kept) else {
+            return;
+        };
+        all.rotate_left(place);
+        for old in all.into_iter().skip(MOST_BACKUPS) {
             // Too many is no reason to stop.
             let _ = fs::remove_file(old.path);
         }
-        Ok(())
     }
 }
 
@@ -118,6 +131,10 @@ fn parse_name(name: &str) -> Option<(SystemTime, u32)> {
         Some(number) => number.parse().ok()?,
         None => 1,
     };
+    // Anything more is a name that a person gave it.
+    if parts.next().is_some() {
+        return None;
+    }
     let days = days_until(date / 10_000, date / 100 % 100, date % 100)?;
     let seconds = days * DAY + time / 10_000 * 3600 + time / 100 % 100 * 60 + time % 100;
     Some((UNIX_EPOCH + Duration::from_secs(seconds), number))
@@ -186,6 +203,7 @@ mod tests {
             "radio.yml",
             "radio-20260230-000000.yml",
             "radio-2026-000000.yml",
+            "radio-20260101-000000-2-good.yml",
         ] {
             assert_eq!(parse_name(other), None, "{other}");
         }
@@ -199,15 +217,30 @@ mod tests {
         assert_eq!(backups.all().unwrap(), []);
         let time = |n: u64| UNIX_EPOCH + Duration::from_secs(1_800_000_000 + n / 2);
         for n in 0..30 {
-            backups.keep(n.to_string().as_bytes(), time(n)).unwrap();
+            let kept = backups.keep(n.to_string().as_bytes(), time(n)).unwrap();
             // The same again makes no other copy.
-            backups.keep(n.to_string().as_bytes(), time(40)).unwrap();
+            let again = backups.keep(n.to_string().as_bytes(), time(40)).unwrap();
+            assert_eq!(again, kept);
+            backups.remove_oldest(&kept);
         }
         let all = backups.all().unwrap();
         assert_eq!(all.len(), MOST_BACKUPS);
         assert_eq!(fs::read(&all[0].path).unwrap(), b"29");
         assert_eq!(fs::read(&all[19].path).unwrap(), b"10");
         assert_eq!(all[0].made_at, time(29));
+
+        // With the clock set back, the new copies stay all the same.
+        for n in 0..5 {
+            let time = UNIX_EPOCH + Duration::from_secs(n);
+            let kept = backups.keep(format!("early {n}").as_bytes(), time);
+            backups.remove_oldest(&kept.unwrap());
+        }
+        let all = backups.all().unwrap();
+        let texts = all.iter().map(|backup| fs::read(&backup.path).unwrap());
+        let expected = (15..30).rev().map(|n| n.to_string());
+        let early = (0..5).rev().map(|n| format!("early {n}"));
+        let expected: Vec<_> = expected.chain(early).map(String::into_bytes).collect();
+        assert_eq!(texts.collect::<Vec<_>>(), expected);
         fs::remove_dir_all(&folder).unwrap();
     }
 }

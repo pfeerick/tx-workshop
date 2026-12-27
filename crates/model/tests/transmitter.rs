@@ -345,11 +345,13 @@ fn arms_with_a_switch() {
     let has = |name| choices.contains(&Switch::parse(name));
     assert!(has("NONE") && has("SA2") && has("SW12") && has("TrimThrUp"));
     assert!(!has("ON") && !has("L1") && !has("FM1") && !has("TELEMETRY_STREAMING"));
+    assert!(!has("RADIO_ACTIVITY") && !has("TRAINER_CONNECTED"));
     let mut arm = |name| {
         let edit = ModuleEdit::ArmingSwitch(Switch::parse(name));
         model.edit_module(IN, edit, &hardware)
     };
     assert!(arm("ON").is_err() && arm("!ON").is_err() && arm("SI0").is_err());
+    assert!(arm("ONE").is_err() && arm("!TRAINER_CONNECTED").is_err());
     arm("!SB1").unwrap();
     assert_eq!(text(&model), with(&[("\"SA2\"", "\"!SB1\"")]));
     // The bay has another type.
@@ -432,6 +434,8 @@ fn offers_the_trainers_that_the_radio_offers() {
     let serial = "board: t15\nserialPort:\n   AUX1:\n      mode: SBUS_TRAINER\n";
     let expected = [&cable[..], &bay, &[TeacherBySerialPort]].concat();
     assert_eq!(modes(&empty, serial), expected);
+    let serial = "board: tx15\nserialPort:\n   AUX1:\n      mode: SBUS_TRAINER_INV\n";
+    assert!(modes(&empty, serial).contains(&TeacherBySerialPort));
     let expected = [&cable[..], &[TeacherByMulti, TeacherByCrossfire]].concat();
     assert_eq!(modes(&model(MODEL), "board: t15\n"), expected);
     let crossfire = external(ModuleType::Crossfire);

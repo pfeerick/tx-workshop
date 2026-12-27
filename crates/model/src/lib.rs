@@ -22,6 +22,7 @@ mod amount;
 mod button;
 mod card;
 mod card_models;
+mod checksum;
 mod codes;
 mod colour;
 mod curve;

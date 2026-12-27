@@ -7,27 +7,33 @@
 //! sticks. The `checksum` goes when anything changes: a radio refuses the whole
 //! file if it doesn't match, but does without one.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::slice;
 use std::time::SystemTime;
 
+use crate::checksum;
 use crate::error::Error;
 use crate::item::{aligned, normal_number};
 use crate::model::{Model, Overwrite};
-use crate::names::SwitchKind;
+use crate::names::{Switch, SwitchKind};
 use crate::radio::{RadioSettings, Setting, given_names, with_selected_model};
 use crate::radio_backup::{RadioBackup, RadioBackups};
-use crate::radio_control::RadioValue;
-use crate::radio_fields::{File, NO_PAGE, Which, kind_of, settings_of, usual};
+use crate::radio_control::{RadioControl, RadioValue};
+use crate::radio_fields::{
+    File, Kind, NO_PAGE, NO_TWO_ALIKE, Which, in_use, kind_of, port_mode, settings_of, unused_port,
+    usual,
+};
 use crate::radios::RadioType;
 use crate::script_file::ScriptFile;
 use crate::section::{Layout, Section, SectionKind, plain_number};
 use crate::special_function::{
     self, Limits, SPECIAL_FUNCTION_DATA, SPECIAL_FUNCTIONS, SpecialFunction, SpecialFunctionEdit,
 };
-use crate::storage::{read_settled, replace};
+use crate::storage::{read_all_settled, read_settled, replace};
 use crate::text::{Line, Node, Style, encode, find, insert_lines, join_lines, parse, split_lines};
 
 const GLOBAL_FUNCTIONS: &str = SPECIAL_FUNCTION_DATA.key;
@@ -87,10 +93,12 @@ fn belonging(key: &str) -> &'static [&'static str] {
     const BATTERY: &[&str] = &["vBatMin", "vBatMax"];
     const VARIO: &[&str] = &["varioPitch", "varioRange"];
     const BRIGHTNESS: &[&str] = &["backlightBright", "blOffBright"];
+    const MODULE: &[&str] = &["internalModule", "internalModuleBaudrate"];
     match key {
         "vBatMin" | "vBatMax" => BATTERY,
         "varioPitch" | "varioRange" => VARIO,
         "backlightBright" | "blOffBright" => BRIGHTNESS,
+        "internalModule" | "internalModuleBaudrate" => MODULE,
         _ => &[],
     }
 }
@@ -112,6 +120,19 @@ struct Fact {
     label: String,
     text: String,
     /// Two copies have the same if this is the same.
+    meaning: RadioValue,
+    /// Whether it can be changed, as the other settings are now.
+    is_offered: bool,
+    /// Exactly what the file has for it, if anything.
+    written: Vec<Option<Vec<u8>>>,
+    port: Option<Port>,
+}
+
+/// What a serial port does if the file leaves that to the radio, which depends on
+/// other settings.
+struct Port {
+    is_left_to_radio: bool,
+    text: String,
     meaning: RadioValue,
 }
 
@@ -141,9 +162,17 @@ pub struct RadioChange {
     /// What they are about, such as `SA`, if they are of one entry in a list.
     pub name: Option<String>,
     pub differences: Vec<RadioDifference>,
-    /// Whether they were also changed here, in another way.
+    /// Whether they were also changed here, in another way, or can't go together
+    /// with a change here, such as the same use for two serial ports.
     pub is_conflict: bool,
     unit: Unit,
+}
+
+impl RadioChange {
+    /// Whether it is of an entry in one of these lists.
+    fn is_in(&self, lists: &[&str]) -> bool {
+        self.unit.len() > 1 && lists.contains(&self.unit[0].as_str())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,7 +182,8 @@ pub enum RadioSaveOutcome {
     /// Nothing was changed, so the file was left alone.
     NothingToSave,
     /// Nothing was written, because these were changed both here and in the
-    /// file. `before` is what they are here, and `after` in the file.
+    /// file, or can't go together. `before` is what they are here, and `after` in
+    /// the file.
     ChangedOnDisk(Vec<RadioChange>),
 }
 
@@ -222,8 +252,9 @@ impl RadioFile {
     pub fn settings(&self) -> RadioSettings {
         let nodes = parse(&self.lines);
         let is_clear = self.is_clear(&nodes);
+        let is_good = |key: &str| find(&nodes, key).is_none() || can_edit(&nodes, key);
         let mut settings = RadioSettings::read(&self.lines, Which::All, &|key| {
-            is_clear && can_edit(&nodes, key)
+            is_clear && can_edit(&nodes, key) && changed_with(key).is_none_or(is_good)
         });
         settings.set_script_files(self.script_files.clone());
         settings
@@ -244,9 +275,11 @@ impl RadioFile {
         }
         let changes = self.with_file(|file| kind.stored(file, &path, value));
         let changes = changes.ok_or(Error::BadValue("not a value for this setting"))?;
+        let mut new = self.clone();
         for (path, text) in changes {
-            self.put(&path, &text)?;
+            new.put(&path, text.as_bytes())?;
         }
+        *self = new;
         Ok(())
     }
 
@@ -289,14 +322,11 @@ impl RadioFile {
         let settings = self.settings();
         let is_offered = match &edit {
             SpecialFunctionEdit::Action(action) => settings.hardware().offers_globally(action),
-            SpecialFunctionEdit::Switch(switch) => !matches!(
-                switch.kind,
-                SwitchKind::Button { .. }
-                    | SwitchKind::Logical(_)
-                    | SwitchKind::FlightMode(_)
-                    | SwitchKind::Sensor(_)
-                    | SwitchKind::Unknown(_)
-            ),
+            SpecialFunctionEdit::Switch(Switch { inverted, kind }) => {
+                !matches!(kind, SwitchKind::Unknown(_))
+                    && !kind.is_of_a_model()
+                    && (!inverted || kind.has_opposite())
+            }
             SpecialFunctionEdit::Enabled(_) => true,
         };
         let functions = self.global_functions();
@@ -362,7 +392,9 @@ impl RadioFile {
         if bytes == self.disk {
             return Ok(RadioDiskState::Same);
         }
-        let conflicts = self.conflicts(&RadioFile::from_bytes(&self.path, bytes));
+        let on_disk = self.with_bytes(bytes);
+        on_disk.check_follows(self)?;
+        let conflicts = self.conflicts(&on_disk);
         Ok(match conflicts.is_empty() {
             true => RadioDiskState::Changed,
             false => RadioDiskState::Conflict(conflicts),
@@ -384,20 +416,19 @@ impl RadioFile {
         let on_disk = read_settled(&self.path)?;
         let mut new = self.clone();
         if on_disk != self.disk {
-            new = RadioFile::from_bytes(&self.path, on_disk.clone());
-            if new.board() != self.board() {
-                return Err(Error::BadValue(
-                    "the card now has the settings of another radio",
-                ));
-            }
+            new = self.with_bytes(on_disk.clone());
+            new.check_follows(self)?;
             let conflicts = self.conflicts(&new);
             if overwrite == Overwrite::Ask && !conflicts.is_empty() {
                 return Ok(RadioSaveOutcome::ChangedOnDisk(conflicts));
             }
-            new.take_over(&self.changes(), self)?;
+            let mut changes = self.changes();
+            let more = conflicts.into_iter();
+            changes.extend(more.filter(|change| !has_unit(&self.changes(), &change.unit)));
+            new.take_over(&changes, self)?;
         }
         let bytes = new.to_bytes();
-        self.replace_file(&on_disk, bytes, backups)?;
+        self.replace_file(Some(&on_disk), bytes, backups)?;
         Ok(RadioSaveOutcome::Saved)
     }
 
@@ -406,36 +437,67 @@ impl RadioFile {
     ///
     /// The radio keeps its selected model if the one that was selected at that
     /// time is no longer on the card.
+    ///
+    /// This works for a damaged, empty or missing file too. If it can't be opened,
+    /// start from [`from_bytes`](Self::from_bytes) with its path and no contents.
     pub fn restore(&mut self, backup: &RadioBackup, backups: &RadioBackups) -> Result<(), Error> {
-        let on_disk = read_settled(&self.path)?;
+        let on_disk = match read_all_settled(slice::from_ref(&self.path)) {
+            Ok(mut files) => files.pop(),
+            Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
         let mut bytes = fs::read(&backup.path).map_err(|e| Error::io(&backup.path, e))?;
-        let old = RadioSettings::from_bytes(&bytes);
-        let now = RadioSettings::from_bytes(&on_disk);
-        if old.board().is_none() || old.board() != now.board() {
+        let copy = RadioFile::from_bytes(&backup.path, bytes.clone());
+        // A damaged file may no longer say which radio it is of, or not in full.
+        let there = self.with_bytes(on_disk.clone().unwrap_or_default());
+        let board = |file: &RadioFile| file.board().filter(|_| !file.is_damaged());
+        let board = board(&there).or_else(|| board(self));
+        if copy.is_damaged() || copy.board().is_none() {
+            return Err(Error::Damaged(copy.path));
+        }
+        if board.is_some() && copy.board() != board {
             return Err(Error::BadValue("this copy is of another radio"));
         }
+        // What this library saved has no checksum, and is whole. Another version
+        // of the radio's software can have fewer settings.
+        let is_from_radio = checksum::fits(&copy.disk).is_some();
+        let is_cut = [&there, self].into_iter().any(|other| {
+            let is_alike = copy.board() == other.board() && copy.version() == other.version();
+            is_alike && copy.has_lost_its_end(other)
+        });
+        if is_from_radio && is_cut {
+            return Err(Error::Damaged(copy.path));
+        }
+        let old = RadioSettings::from_bytes(&bytes);
         let models = self.path.ancestors().nth(2).map(|card| card.join("MODELS"));
         let is_there = |model: &str| {
             let models = models.as_ref();
             models.is_some_and(|models| models.join(model).is_file())
         };
+        let now = [&there.disk, &self.disk].map(|file| RadioSettings::from_bytes(file));
+        let mut now = now.iter().filter_map(|settings| settings.selected_model());
         if !old.selected_model().is_some_and(is_there)
-            && let Some(model) = now.selected_model()
-            && is_there(model)
+            && let Some(model) = now.find(|model| is_there(model))
         {
             bytes = with_selected_model(&bytes, model).unwrap_or(bytes);
         }
-        self.replace_file(&on_disk, bytes, backups)
+        self.replace_file(on_disk.as_deref(), bytes, backups)
     }
 
     /// What a simulated radio changed: `sent` is what it was given, and
     /// `simulated` what it has now. `before` is what the setting is here, and
     /// `after` in the simulated radio.
+    ///
+    /// Nothing counts if the simulated file [is damaged](Self::is_damaged), for
+    /// example because the simulator stopped while it wrote it.
     pub fn changes_in_simulator(
         &self,
         sent: &RadioFile,
         simulated: &RadioFile,
     ) -> Vec<RadioChange> {
+        if simulated.is_damaged() {
+            return Vec::new();
+        }
         let (sent_facts, theirs) = (sent.facts(), simulated.facts());
         let mut changed = differences(&sent_facts, &theirs);
         if let Some(radio) = sent.radio() {
@@ -452,17 +514,34 @@ impl RadioFile {
         let ours = self.facts();
         let own = differences(&sent_facts, &ours);
         let mut here = differences(&ours, &theirs);
-        here.retain(|change| has_unit(&changed, &change.unit));
+        let is_changed = |change: &RadioChange| has_unit(&changed, &change.unit);
+        let taken: Vec<_> = here.iter().filter(|c| is_changed(c)).cloned().collect();
+        let clashes = self.clashes_after(&taken, simulated);
+        here.retain(|change| is_changed(change) || change.is_in(&clashes));
         for change in &mut here {
-            change.is_conflict = has_unit(&own, &change.unit);
+            change.is_conflict = has_unit(&own, &change.unit) || change.is_in(&clashes);
         }
         here
     }
 
-    /// Makes these changes here too. `other` is the copy that has them.
+    /// Makes these changes here too. `other` is the copy that has them. Nothing
+    /// changes if one of them isn't possible.
     pub fn take_over(&mut self, changes: &[RadioChange], other: &RadioFile) -> Result<(), Error> {
+        if other.is_damaged() {
+            return Err(Error::Damaged(other.path.clone()));
+        }
+        let new = self.with_changes(changes, other)?;
+        if !new.clashes([self, other]).is_empty() {
+            return Err(Error::BadValue(
+                "two ports, keys, favourites or switches would then have the same",
+            ));
+        }
+        *self = new;
+        Ok(())
+    }
+
+    fn with_changes(&self, changes: &[RadioChange], other: &RadioFile) -> Result<RadioFile, Error> {
         let facts = other.facts();
-        // Nothing changes if one of them isn't possible.
         let mut new = self.clone();
         for change in changes {
             if let [list, entry] = change.unit.as_slice()
@@ -481,18 +560,69 @@ impl RadioFile {
             }
             let theirs = facts.iter().find(|facts| facts.unit == change.unit);
             let theirs = theirs.ok_or(NOT_THERE)?;
-            for fact in &theirs.settings {
-                for (path, text) in other.texts(&fact.path) {
+            for fact in theirs.settings.iter().filter(|fact| fact.is_offered) {
+                // A name can be the same without having the same bytes.
+                let is_name = matches!(fact.meaning, RadioValue::Text(_));
+                if is_name && new.meaning(&fact.path).as_ref() == Some(&fact.meaning) {
+                    continue;
+                }
+                let texts = other.texts(&fact.path);
+                // Leaves alone what is the same, down to the last byte.
+                if new.texts(&fact.path) == texts {
+                    continue;
+                }
+                for (path, text) in texts {
                     new.put(&path, &text)?;
                 }
             }
         }
-        *self = new;
-        Ok(())
+        Ok(new)
+    }
+
+    /// The lists where two entries have the same though they can't, unless those
+    /// two have the same in one of the copies that this was made from. The radio
+    /// can make such a file itself: a key without a page gets its usual one back,
+    /// also if another key opens that now.
+    fn clashes(&self, copies: [&RadioFile; 2]) -> Vec<&'static str> {
+        let alike = |file: &RadioFile, list: &str| {
+            let used = file.with_file(|file| in_use(file, list));
+            let mut pairs = Vec::new();
+            for (index, (entry, value)) in used.iter().enumerate() {
+                let others = used[..index].iter().filter(|(_, other)| other == value);
+                pairs.extend(others.map(|(other, _)| (other.clone(), entry.clone())));
+            }
+            pairs
+        };
+        let lists = NO_TWO_ALIKE.into_iter().map(|(list, _)| list);
+        lists
+            .filter(|list| {
+                let known = copies.map(|copy| alike(copy, list)).concat();
+                alike(self, list).iter().any(|pair| !known.contains(pair))
+            })
+            .collect()
+    }
+
+    /// What a setting that can be changed is now.
+    fn meaning(&self, path: &[String]) -> Option<RadioValue> {
+        let settings = self.settings();
+        settings.setting(path)?.control.as_ref()?.meaning()
+    }
+
+    fn clashes_after(&self, changes: &[RadioChange], other: &RadioFile) -> Vec<&'static str> {
+        let new = self.with_changes(changes, other);
+        new.map_or_else(|_| Vec::new(), |new| new.clashes([self, other]))
     }
 
     fn on_disk(&self) -> RadioFile {
-        RadioFile::from_bytes(&self.path, self.disk.clone())
+        self.with_bytes(self.disk.clone())
+    }
+
+    /// The same file with something else in it.
+    fn with_bytes(&self, bytes: Vec<u8>) -> RadioFile {
+        RadioFile {
+            script_files: self.script_files.clone(),
+            ..RadioFile::from_bytes(&self.path, bytes)
+        }
     }
 
     fn board(&self) -> Option<String> {
@@ -509,6 +639,70 @@ impl RadioFile {
         radio.ok_or(Error::BadValue("the global functions can't be changed"))
     }
 
+    /// Whether a part of the file is clearly missing, for example because the
+    /// radio lost power while it wrote it, or its checksum is wrong. Nothing in it
+    /// can be changed then: that would take away the checksum, which makes the
+    /// radio reject the file.
+    /// [`restore`](Self::restore) puts a copy back.
+    pub fn is_damaged(&self) -> bool {
+        // Seen with this version of the radio's software only. Others may make
+        // their checksum in another way.
+        let is_known = || self.version().is_some_and(|v| v.starts_with("3.1."));
+        self.disk.contains(&0)
+            || (self.has_wrong_checksum() && (!self.disk.ends_with(b"\n") || is_known()))
+    }
+
+    /// Whether a radio of the known version would reject the file.
+    fn has_wrong_checksum(&self) -> bool {
+        // With this, the radio accepts any.
+        let is_accepted =
+            || self.with_file(|file| file.get("manuallyEdited")).as_deref() == Some("1");
+        checksum::fits(&self.disk) == Some(false) && !is_accepted()
+    }
+
+    /// Whether this can be what the radio made of `before`.
+    fn check_follows(&self, before: &RadioFile) -> Result<(), Error> {
+        let (board, old) = (self.board(), before.board());
+        let damaged = || Err(Error::Damaged(self.path.clone()));
+        if self.is_damaged() || (board.is_none() && old.is_some()) {
+            return damaged();
+        }
+        if board != old {
+            return Err(Error::BadValue(
+                "the card now has the settings of another radio",
+            ));
+        }
+        match self.has_lost_its_end(before) {
+            true => damaged(),
+            false => Ok(()),
+        }
+    }
+
+    /// Whether it was cut short at the end of a line, seen from another file of
+    /// the same radio.
+    fn has_lost_its_end(&self, other: &RadioFile) -> bool {
+        if checksum::fits(&self.disk) == Some(true) {
+            return false;
+        }
+        // This shows that the radio makes its checksum in the known way.
+        if checksum::fits(&other.disk) == Some(true) && self.has_wrong_checksum() {
+            return true;
+        }
+        let other = other.on_disk();
+        let (nodes, theirs) = (parse(&self.lines), parse(&other.lines));
+        // The radio leaves out lists that are empty, but its keys usually have
+        // pages.
+        let is_setting =
+            |key: &&str| *key == "keyShortcuts" || (list_kind(key).is_none() && *key != "checksum");
+        let mut keys = theirs.iter().rev().filter_map(|node| node.key.as_deref());
+        let last = keys.find(is_setting);
+        last.is_some_and(|last| find(&nodes, last).is_none())
+    }
+
+    fn version(&self) -> Option<String> {
+        self.with_file(|file| file.get("semver"))
+    }
+
     /// Whether it is clear what belongs to what, and what the radio has.
     fn is_clear(&self, nodes: &[Node]) -> bool {
         let has_tab = |line: &Line| {
@@ -517,6 +711,7 @@ impl RadioFile {
         };
         let mut all = nodes.iter();
         self.radio().is_some()
+            && !self.is_damaged()
             && aligned(nodes)
             && all.all(|node| !node.is_item())
             && !self.lines.iter().any(has_tab)
@@ -546,17 +741,18 @@ impl RadioFile {
     }
 
     /// What the file has for a setting, or what it stands for if it is missing.
-    fn texts(&self, path: &[String]) -> Vec<(Vec<String>, String)> {
+    fn texts(&self, path: &[String]) -> Vec<(Vec<String>, Vec<u8>)> {
         self.with_file(|file| {
             let keys: Vec<_> = path.iter().map(String::as_str).collect();
             let text = match (file.at(&keys), keys.as_slice()) {
-                (Some(node), _) => node.text(file.lines),
-                (None, [list, .., entry, key]) => usual(file, list, entry, key),
+                (Some(node), _) => node.bytes(file.lines),
+                (None, [list, .., entry, key]) => usual(file, list, entry, key).into_bytes(),
                 (None, _) => return Vec::new(),
             };
             let quarters = file.get("timezoneMinutes");
             let quarters = quarters.filter(|_| keys == ["timezone"]);
-            let quarters = quarters.map(|text| (vec!["timezoneMinutes".to_owned()], text));
+            let quarters =
+                quarters.map(|text| (vec!["timezoneMinutes".to_owned()], text.into_bytes()));
             [(path.to_vec(), text)]
                 .into_iter()
                 .chain(quarters)
@@ -565,9 +761,9 @@ impl RadioFile {
     }
 
     /// Writes the text of a setting.
-    fn put(&mut self, path: &[String], text: &str) -> Result<(), Error> {
+    fn put(&mut self, path: &[String], text: &[u8]) -> Result<(), Error> {
         let path: Vec<_> = path.iter().map(String::as_str).collect();
-        let [list, inside @ .., key] = path.as_slice() else {
+        let [list, inside @ .., _] = path.as_slice() else {
             return self.put_at_top(path.first().ok_or(NOT_THERE)?, text);
         };
         let kind = list_kind(list).ok_or(NOT_THERE)?;
@@ -576,7 +772,7 @@ impl RadioFile {
             return Err(NOT_THERE);
         }
         let entry = inside.last().ok_or(NOT_THERE)?;
-        if *list == "qmFavorites" && text == NO_PAGE {
+        if *list == "qmFavorites" && text == NO_PAGE.as_bytes() {
             return self.edit_list(kind, |section| {
                 section.remove_entry(entry);
                 Ok(())
@@ -592,15 +788,14 @@ impl RadioFile {
         });
         self.edit_list(kind, |section| {
             for (own, usual) in missing {
-                let text = if own == *key { text } else { &usual };
-                section.set(&[inside, &[own]].concat(), text);
+                section.set(&[inside, &[own]].concat(), &usual);
             }
-            section.set(&path[1..], text);
+            section.set_bytes(&path[1..], text);
             Ok(())
         })
     }
 
-    fn put_at_top(&mut self, key: &str, text: &str) -> Result<(), Error> {
+    fn put_at_top(&mut self, key: &str, text: &[u8]) -> Result<(), Error> {
         let nodes = parse(&self.lines);
         let is_good = self.is_clear(&nodes) && can_edit(&nodes, key);
         let node = find(&nodes, key).filter(|_| is_good).ok_or(NOT_THERE)?;
@@ -652,20 +847,46 @@ impl RadioFile {
 
     /// The settings that can be changed, in the order of the radio's menus.
     fn facts(&self) -> Vec<Facts> {
-        fn visit(setting: &Setting, name: Option<&str>, group: &'static str, all: &mut Vec<Facts>) {
+        fn visit(
+            file: &File,
+            setting: &Setting,
+            name: Option<&str>,
+            group: &'static str,
+            all: &mut Vec<Facts>,
+        ) {
             for child in &setting.children {
-                visit(child, Some(&setting.label), group, all);
+                visit(file, child, Some(&setting.label), group, all);
             }
-            let Some(control) = &setting.control else {
+            let path: Vec<_> = setting.path.iter().map(String::as_str).collect();
+            if !kind_of(&path).is_some_and(|kind| !matches!(kind, Kind::Shown(_))) {
                 return;
-            };
+            }
             let unit = unit_of(&setting.path);
-            let text = || RadioValue::Text(setting.value.clone());
+            let meaning = setting.control.as_ref().and_then(RadioControl::meaning);
+            let mut written = vec![file.raw(&path)];
+            if path == ["timezone"] {
+                written.push(file.raw(&["timezoneMinutes"]));
+            }
+            let port = match path.as_slice() {
+                ["serialPort", port, "mode"] => {
+                    let code = unused_port(file, port);
+                    let mode = file.text(&path);
+                    Some(Port {
+                        is_left_to_radio: mode.is_none_or(|mode| mode == "NONE"),
+                        text: port_mode(code).to_owned(),
+                        meaning: RadioValue::Choice(code.to_owned()),
+                    })
+                }
+                _ => None,
+            };
             let fact = Fact {
-                path: setting.path.clone(),
                 label: setting.label.clone(),
                 text: setting.value.clone(),
-                meaning: control.meaning().unwrap_or_else(text),
+                meaning: meaning.unwrap_or_else(|| RadioValue::Text(setting.value.clone())),
+                is_offered: setting.control.is_some(),
+                written,
+                port,
+                path: setting.path.clone(),
             };
             match all.iter_mut().find(|facts| facts.unit == unit) {
                 Some(facts) => facts.settings.push(fact),
@@ -678,11 +899,14 @@ impl RadioFile {
             }
         }
         let mut all = Vec::new();
-        for group in self.settings().groups() {
-            for setting in &group.settings {
-                visit(setting, None, group.title, &mut all);
+        let settings = self.settings();
+        self.with_file(|file| {
+            for group in settings.groups() {
+                for setting in &group.settings {
+                    visit(file, setting, None, group.title, &mut all);
+                }
             }
-        }
+        });
         let functions = self.section(&SPECIAL_FUNCTION_DATA);
         for entry in functions.entries() {
             let names = [("swtch", "Switch"), ("func", "Function"), ("def", "Value")];
@@ -693,6 +917,9 @@ impl RadioFile {
                 Fact {
                     path: [GLOBAL_FUNCTIONS, &entry, key].map(str::to_owned).to_vec(),
                     label: label.to_owned(),
+                    is_offered: true,
+                    written: vec![Some(text.clone().into_bytes())],
+                    port: None,
                     text,
                     meaning: RadioValue::Text(String::from_utf8_lossy(&normal).into_owned()),
                 }
@@ -708,13 +935,18 @@ impl RadioFile {
         all
     }
 
-    /// What was changed here and also, in another way, in the file.
+    /// What was changed here and also, in another way, in the file, or what can't
+    /// go together.
     fn conflicts(&self, on_disk: &RadioFile) -> Vec<RadioChange> {
         let (old, theirs) = (self.on_disk().facts(), on_disk.facts());
         let own = differences(&old, &self.facts());
         let others = differences(&old, &theirs);
         let mut both = differences(&self.facts(), &theirs);
-        both.retain(|change| has_unit(&own, &change.unit) && has_unit(&others, &change.unit));
+        let clashes = on_disk.clashes_after(&own, self);
+        both.retain(|change| {
+            let is_in_both = has_unit(&own, &change.unit) && has_unit(&others, &change.unit);
+            is_in_both || change.is_in(&clashes)
+        });
         for change in &mut both {
             change.is_conflict = true;
         }
@@ -724,22 +956,25 @@ impl RadioFile {
     /// Writes the file in one step, so that it is always whole.
     fn replace_file(
         &mut self,
-        old: &[u8],
+        old: Option<&[u8]>,
         new: Vec<u8>,
         backups: &RadioBackups,
     ) -> Result<(), Error> {
-        if new != old {
-            backups.keep(old, SystemTime::now())?;
-            replace(&self.path, &new, Some(old))?;
+        if old != Some(&new) {
+            let copy = match old.filter(|old| !old.is_empty()) {
+                Some(old) => Some(backups.keep(old, SystemTime::now())?),
+                None => None,
+            };
+            replace(&self.path, &new, old)?;
             let written = fs::read(&self.path).map_err(|e| Error::io(&self.path, e))?;
             if written != new {
                 return Err(Error::NotAsWritten(self.path.clone()));
             }
+            if let Some(copy) = copy {
+                backups.remove_oldest(&copy);
+            }
         }
-        *self = RadioFile {
-            script_files: self.script_files.take(),
-            ..RadioFile::from_bytes(&self.path, new)
-        };
+        *self = self.with_bytes(new);
         Ok(())
     }
 
@@ -785,7 +1020,18 @@ fn has_unit(changes: &[RadioChange], unit: &Unit) -> bool {
     changes.iter().any(|change| change.unit == *unit)
 }
 
-/// What is different in `new`. Leaves out what only one of them can have.
+/// The setting that [`Kind::stored`] may change together with this one.
+fn changed_with(key: &str) -> Option<&'static str> {
+    match key {
+        "timezone" => Some("timezoneMinutes"),
+        "varioPitch" => Some("varioRange"),
+        "blOffBright" => Some("backlightBright"),
+        _ => None,
+    }
+}
+
+/// What is different in `new`. Leaves out what only one of them can have, and
+/// what only means something else because of another setting.
 fn differences(old: &[Facts], new: &[Facts]) -> Vec<RadioChange> {
     let find = |all: &'_ [Facts], unit: &Unit| all.iter().position(|facts| facts.unit == *unit);
     let removed = old.iter().filter(|facts| find(new, &facts.unit).is_none());
@@ -794,18 +1040,44 @@ fn differences(old: &[Facts], new: &[Facts]) -> Vec<RadioChange> {
         let before = find(old, &facts.unit).map(|index| &old[index]);
         let after = find(new, &facts.unit).map(|index| &new[index]);
         let is_function = facts.unit[0] == GLOBAL_FUNCTIONS;
+        let is_written_alike = before.zip(after).is_some_and(|(before, after)| {
+            let written = |facts: &Facts| -> HashMap<_, _> {
+                let settings = facts.settings.iter();
+                settings
+                    .map(|fact| (fact.path.clone(), fact.written.clone()))
+                    .collect()
+            };
+            written(before) == written(after)
+        });
+        if is_written_alike {
+            continue;
+        }
         let mut differences = Vec::new();
         for fact in &facts.settings {
-            let same = |facts: Option<&'_ Facts>| {
-                let settings = facts?.settings.iter();
-                let mut same = settings.filter(|other| other.path == fact.path);
-                same.next()
-                    .map(|fact| (fact.text.clone(), fact.meaning.clone()))
-            };
-            let (before, after) = match (same(before), same(after)) {
-                (Some(before), Some(after)) if before.1 != after.1 => (before.0, after.0),
-                (Some(before), None) if is_function => (before.0, String::new()),
-                (None, Some(after)) if is_function => (String::new(), after.0),
+            fn same<'a>(facts: Option<&'a Facts>, path: &[String]) -> Option<&'a Fact> {
+                facts?.settings.iter().find(|other| other.path == path)
+            }
+            let text = |fact: &Fact| fact.text.clone();
+            let (before, after) = match (same(before, &fact.path), same(after, &fact.path)) {
+                (Some(before), Some(after)) => {
+                    // What the port does with the other settings of the new copy.
+                    let is_left = |port: &Port| port.is_left_to_radio;
+                    let is_left = before.port.as_ref().is_some_and(is_left);
+                    let (old, meaning) = match &after.port {
+                        Some(port) if is_left => (&port.text, &port.meaning),
+                        _ => (&before.text, &before.meaning),
+                    };
+                    let is_same = match before.is_offered {
+                        true => *meaning == after.meaning,
+                        false => *old == after.text,
+                    };
+                    if is_same || !after.is_offered {
+                        continue;
+                    }
+                    (old.clone(), text(after))
+                }
+                (Some(before), None) if is_function => (text(before), String::new()),
+                (None, Some(after)) if is_function => (String::new(), text(after)),
                 _ => continue,
             };
             differences.push(RadioDifference {

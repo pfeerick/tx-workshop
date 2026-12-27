@@ -9,7 +9,15 @@ use crate::names::SwitchLetter;
 use crate::radios::{RadioType, SwitchType};
 
 /// The keys that can open a page, in the order of the file.
-const SHORTCUT_KEYS: [&str; 3] = ["MDL", "SYS", "TELE"];
+/// The numbers of the key shortcuts in the file, and what opens each.
+const SHORTCUTS: [(&str, &str); 6] = [
+    ("0", "MDL, short press"),
+    ("1", "SYS, short press"),
+    ("2", "TELE, short press"),
+    ("3", "MDL, long press"),
+    ("4", "SYS, long press"),
+    ("5", "TELE, long press"),
+];
 
 /// What the brightness of a radio's screen depends on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,16 +115,24 @@ impl RadioType {
         self.board != "c14"
     }
 
-    /// The keys whose shortcuts can be set, with their numbers in the file.
-    pub(crate) fn shortcut_keys(&self) -> impl Iterator<Item = (usize, &'static str)> {
-        let count = match self.board {
-            "nb4p" | "pl18u" | "st16" => 0,
-            "pa01" => 1,
-            "c14" => 2,
-            _ if !self.has_colour_screen => 0,
-            _ => SHORTCUT_KEYS.len(),
-        };
-        SHORTCUT_KEYS.into_iter().enumerate().take(count)
+    /// The key shortcuts that can be set, with their numbers in the file.
+    pub(crate) fn shortcuts(&self) -> &'static [(&'static str, &'static str)] {
+        const TWO_KEYS: [(&str, &str); 4] =
+            [SHORTCUTS[0], SHORTCUTS[1], SHORTCUTS[3], SHORTCUTS[4]];
+        match self.board {
+            "nb4p" | "pl18u" | "st16" => &[],
+            // Its only key has the number of another one.
+            "pa01" => &[("1", "MDL, short press"), ("3", "MDL, long press")],
+            "c14" => &TWO_KEYS,
+            _ if !self.has_colour_screen => &[],
+            _ => &SHORTCUTS,
+        }
+    }
+
+    /// Whether hiding the global variables lasts. The small screens show them
+    /// again after a restart.
+    pub(crate) fn can_hide_variables(&self) -> bool {
+        self.screen.0 > 128
     }
 
     pub(crate) fn has_bluetooth(&self) -> bool {
@@ -153,11 +169,6 @@ impl RadioType {
             _ if self.is_one_of(&ONE) => &["AUX1", "VCP"],
             _ => &["VCP"],
         }
-    }
-
-    /// How far the screen's brightness must stay above that of the dimmed screen.
-    pub(crate) fn brightness_gap(&self) -> i32 {
-        (self.board == "c14").into()
     }
 
     /// Whether the radio itself uses this port, for the GPS inside it. It
@@ -202,7 +213,7 @@ impl RadioType {
             "TELEMETRY_MIRROR" | "LUA" => true,
             "CLI" => is_usb,
             "TELEMETRY_IN" | "SBUS_TRAINER" => !is_usb,
-            // These have the newer processor, which can turn the signal around.
+            // Only the newer processor can turn a receiver's signal round.
             "SBUS_TRAINER_INV" => !is_usb && self.global_variables > 9,
             "GPS" => !is_usb && !self.is_one_of(&["gx10", "t15h7", "v12", "v15"]),
             "EXT_MODULE" => port == "AUX1" && self.modules.access == Access::ThroughAuxPort,
