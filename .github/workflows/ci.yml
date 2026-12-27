@@ -17,7 +17,7 @@ env:
   CARGO_TERM_COLOR: always
   LINUX_PACKAGES: >-
     build-essential pkg-config libfontconfig-dev libwayland-dev
-    libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1
+    libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1 libasound2-dev
 
 jobs:
   checks:

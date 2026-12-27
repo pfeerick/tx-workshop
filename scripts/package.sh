@@ -44,6 +44,12 @@ cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" \
 
 case $os in
     macos)
+        # A program that uses this doesn't start before macOS 14.2. crates/sound has
+        # a stand-in for it, which must keep working when cpal is updated.
+        if nm -u "$built/tx-workshop" | grep ProcessTap; then
+            echo "The app would need macOS 14.2" >&2
+            exit 1
+        fi
         app="dist/$name/TX Workshop.app"
         mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
         cp "$built/tx-workshop" "$app/Contents/MacOS/"

@@ -47,14 +47,15 @@ On Ubuntu or Debian:
 
 ```sh
 sudo apt install build-essential pkg-config libfontconfig-dev libwayland-dev \
-    libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1
+    libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1 libasound2-dev
 ```
 
 On Fedora:
 
 ```sh
 sudo dnf install gcc pkgconf-pkg-config fontconfig-devel wayland-devel \
-    libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel vulkan-loader
+    libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel vulkan-loader \
+    alsa-lib-devel
 ```
 
 You also need a graphics driver with Vulkan or OpenGL. Most desktop systems already have one.
@@ -86,6 +87,12 @@ It saves the radio's screen as `screen.ppm`. If you change `crates/simulator`, a
 
 ```sh
 cargo test --release -p tx-workshop-simulator --test real_module -- --ignored
+```
+
+The tests for sound don't need speakers and don't make any noise. If you change `crates/sound`, also listen to it on a computer with speakers. It should be smooth, without gaps or clicks:
+
+```sh
+cargo run -p tx-workshop-sound --example try_sound
 ```
 
 To make the same ready-to-run app that GitHub Actions builds, run `scripts/package.sh`. It puts the app for your computer in `dist/`, with the licences of the libraries inside it. It needs Python 3. On Windows, run it from Git Bash.
@@ -120,6 +127,7 @@ cargo deny check licenses bans sources
 | `crates/app` | The app itself, package `tx-workshop` |
 | `crates/model` | Reads and edits model files, and reads the radio's settings. No user interface. |
 | `crates/simulator` | Loads and runs the simulator module, without a user interface |
+| `crates/sound` | Plays the simulated radio's sound on the computer's speakers |
 | `packaging` | Files that go into the ready-to-run apps |
 | `scripts` | Scripts to pack the app, collect its libraries' licences and check that it starts |
 
