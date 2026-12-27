@@ -78,6 +78,7 @@ pub struct RadioSettings {
     numbers_models: bool,
     board: Option<String>,
     version: Option<String>,
+    voice_language: Option<String>,
     stick_mode: Option<u8>,
     channel_order: Option<u8>,
     hidden_pages: Vec<Page>,
@@ -174,6 +175,7 @@ impl RadioSettings {
             numbers_models: text("currModelFilename").is_none() && text(MODEL_NUMBER).is_some(),
             board: text("board"),
             version: text("semver"),
+            voice_language: text("ttsLanguage"),
             stick_mode: text("stickMode")
                 .and_then(|mode| mode.parse().ok())
                 .filter(|mode| *mode < 4),
@@ -253,6 +255,12 @@ impl RadioSettings {
     /// The version of the firmware that wrote the file.
     pub fn version(&self) -> Option<&str> {
         self.version.as_deref()
+    }
+
+    /// The value of `ttsLanguage`, such as `en`. The radio speaks English if there
+    /// is none, or if it doesn't know it.
+    pub fn voice_language(&self) -> Option<&str> {
+        self.voice_language.as_deref()
     }
 
     /// What the sticks control, from 0 for mode 1 to 3 for mode 4.
@@ -1007,6 +1015,9 @@ mod tests {
         for other in ["model3.yml", "model256.yml", "other.yml"] {
             assert_eq!(with_selected_model(bytes, other), None);
         }
+        assert_eq!(settings.voice_language(), None);
+        let german = RadioSettings::from_bytes(b"ttsLanguage: \"de\"\n");
+        assert_eq!(german.voice_language(), Some("de"));
         let by_name = with_selected_model(b"board: t15\n", "model3.yml").unwrap();
         assert_eq!(by_name, b"board: t15\ncurrModelFilename: \"model3.yml\"\n");
     }
