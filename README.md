@@ -16,6 +16,7 @@ Development has just started. The app can already:
 - draw curves by dragging their points, and use them in mixes, input lines and outputs
 - name the model, and set its timers, trims, throttle, pre-start checks and customizable switches
 - edit flight modes with their trims, global variables, logical switches and special functions, with a warning where the radio would do something unexpected
+- set up the internal and external transmitter module, the failsafe and the trainer
 - set up telemetry sensors, also calculated ones, and the signal alarms and climb tones
 - ask which version to keep if the radio changed the same part of the model too
 - show the radio's own settings, read-only

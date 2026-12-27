@@ -153,6 +153,18 @@ impl EntryTable {
         }
     }
 
+    /// Fills the form as the screen comes into view. If the page has only one
+    /// entry, there is nothing to choose, so its form opens.
+    pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_editor(window, cx);
+        if self.form.is_none() && self.page.add.is_none() {
+            let rows = (self.page.rows)(self.document.read(cx));
+            if let [row] = rows.as_slice() {
+                self.open(row.number, window, cx);
+            }
+        }
+    }
+
     fn row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let number = row.number;
         let id = self.page.id;
