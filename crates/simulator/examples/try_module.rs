@@ -63,7 +63,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         match event {
             Event::Trace(text) => println!("radio: {}", text.trim_end()),
             Event::Crashed(reason) => println!("crashed: {reason}"),
-            Event::Screen | Event::Audio(_) => {}
+            Event::Screen => {}
         }
     }
     Ok(result?)

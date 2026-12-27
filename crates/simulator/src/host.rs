@@ -13,6 +13,7 @@ use wasmtime::{Caller, Engine, InstancePre, Linker, Store, UpdateDeadline};
 use crate::controls::{Controls, Key};
 use crate::memory::GuestMemory;
 use crate::simulator::{Command, Event};
+use crate::sound::Sound;
 use crate::wasi::Wasi;
 
 /// Enough native stack for the firmware's deepest calls, on every thread.
@@ -38,6 +39,7 @@ pub struct Shared {
     pub wasi: Wasi,
     pub commands: Sender<Command>,
     pub events: Sender<Event>,
+    pub sound: Sound,
     pub instance: OnceLock<InstancePre<ThreadState>>,
     pub screen_changed: AtomicBool,
     analogs: [AtomicU16; ANALOG_COUNT],
@@ -65,6 +67,7 @@ impl Shared {
             wasi,
             commands,
             events,
+            sound: Sound::new(),
             instance: OnceLock::new(),
             screen_changed: AtomicBool::new(false),
             analogs: [const { AtomicU16::new(ANALOG_CENTRE) }; ANALOG_COUNT],
@@ -83,8 +86,10 @@ impl Shared {
         }
     }
 
-    /// Has the radio leave a screen that it shows when it is switched off.
+    /// Silences the radio, and has it leave a screen that it shows when it is
+    /// switched off.
     pub fn start_stopping(&self) {
+        self.sound.end();
         let _ = self.stopping.set(Instant::now());
     }
 
@@ -129,6 +134,7 @@ impl Shared {
     /// Makes every thread leave the module at its next check.
     pub fn end(&self) {
         self.ending.store(true, Ordering::SeqCst);
+        self.sound.end();
         self.engine.increment_epoch();
         let _ = self.commands.send(Command::Wake);
     }
@@ -298,13 +304,13 @@ pub fn add_to_linker(linker: &mut Linker<ThreadState>) -> wasmtime::Result<()> {
         |caller: Call<'_>, data: u32, length: u32| -> wasmtime::Result<()> {
             let shared = &caller.data().shared;
             let bytes = shared.memory.read(data, length as usize)?;
-            let samples = bytes
+            let samples: Vec<i16> = bytes
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .map(|sample| i16::from_le_bytes(*sample))
                 .collect();
-            let _ = shared.events.send(Event::Audio(samples));
+            shared.sound.push(&samples);
             Ok(())
         },
     )?;
