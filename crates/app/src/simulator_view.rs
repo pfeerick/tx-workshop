@@ -54,20 +54,22 @@ impl Render for SimulatorPanel {
         let wide = window.viewport_size().width >= WIDE_WINDOW;
         let width = if wide { WIDTH } else { NARROW_WIDTH };
         let error = self.error.clone().map(|error| note(error, true, cx));
-        let body = if !self.has_module {
-            self.module_offer(cx).into_any_element()
-        } else {
-            v_flex()
+        let (top, rest) = if self.has_module {
+            let top = v_flex()
                 .gap_3()
                 .children(self.sync_note(cx))
-                .child(self.radio_screen(width - px(32.), cx))
+                .child(self.radio_screen(width - px(32.), cx));
+            let rest = v_flex()
+                .gap_3()
                 .child(self.keys(cx))
                 .child(self.sticks(cx))
                 .child(self.switches(cx))
                 .child(self.custom_buttons(cx))
                 .child(self.outputs(cx))
-                .when(!self.is_on(), |body| body.child(self.replace_module(cx)))
-                .into_any_element()
+                .when(!self.is_on(), |rest| rest.child(self.replace_module(cx)));
+            (Some(top), rest)
+        } else {
+            (None, v_flex().child(self.module_offer(cx)))
         };
         v_flex()
             .w(width)
@@ -76,16 +78,25 @@ impl Render for SimulatorPanel {
             .border_l_1()
             .border_color(cx.theme().border)
             .child(self.header(cx))
+            // The screen stays in view. It also couldn't use the mouse wheel
+            // inside the part that scrolls, which takes the wheel for itself.
+            .child(
+                v_flex()
+                    .flex_none()
+                    .px_4()
+                    .pb_3()
+                    .gap_3()
+                    .children(error)
+                    .children(top),
+            )
             .child(
                 div().flex_1().min_h_0().child(
                     v_flex()
                         .size_full()
                         .px_4()
                         .pb_4()
-                        .gap_3()
                         .overflow_y_scrollbar()
-                        .children(error)
-                        .child(body),
+                        .child(rest),
                 ),
             )
     }
@@ -407,6 +418,32 @@ impl SimulatorPanel {
             .when(down, |button| button.border_color(theme.ring).opacity(0.7))
             .when(!self.is_on(), |button| button.opacity(0.5))
             .child(label)
+            .tab_index(0)
+            .focus_visible({
+                let ring = theme.ring;
+                move |style| style.border_color(ring)
+            })
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    this.press(press, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_up(cx.listener(move |this, event: &gpui::KeyUpEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    this.release(press, cx);
+                }
+            }))
+            // From a screen reader, which can't hold a button down.
+            .on_a11y_action(gpui::AccessibleAction::Click, {
+                let panel = cx.entity().downgrade();
+                move |_, _, cx| {
+                    let _ = panel.update(cx, |this, cx| {
+                        this.press(press, cx);
+                        this.release(press, cx);
+                    });
+                }
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| this.press(press, cx)),
@@ -563,6 +600,7 @@ impl SimulatorPanel {
                     .child(
                         div()
                             .h_full()
+                            .rounded_full()
                             .w(relative((f32::from(position) + 1024.) / 2048.))
                             .bg(theme.primary),
                     )
@@ -619,12 +657,16 @@ impl SimulatorPanel {
                 });
             },
         )
+        // Without a place, it would come after what its parent already shows.
         .absolute()
+        .top_0()
+        .left_0()
         .size_full()
     }
 
     fn switches(&self, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
+            .items_start()
             .justify_between()
             .children(SWITCHES.map(|switch| self.switch(switch, cx)))
     }

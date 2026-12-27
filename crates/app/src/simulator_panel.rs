@@ -97,6 +97,8 @@ pub struct SimulatorPanel {
     pub(crate) controls: Controls,
     pub(crate) hold_sticks: bool,
     drag: Option<Drag>,
+    /// When the finger went down on the radio's screen.
+    touched: Option<Instant>,
     pressed: HashMap<Press, Instant>,
     /// Scrolling that doesn't add up to a step of the wheel yet, in pixels.
     pub(crate) scrolled: f32,
@@ -142,6 +144,7 @@ impl SimulatorPanel {
             controls: Controls::default(),
             hold_sticks: false,
             drag: None,
+            touched: None,
             pressed: HashMap::new(),
             scrolled: 0.,
             screen: None,
@@ -237,6 +240,7 @@ impl SimulatorPanel {
         self._watch = None;
         self.pressed.clear();
         self.drag = None;
+        self.touched = None;
         self.screen = None;
         self.channels.clear();
         self.buttons.clear();
@@ -709,6 +713,7 @@ impl SimulatorPanel {
         let up = 1024 - (y * 2048.).round() as i16;
         match what {
             Drag::Screen => {
+                self.touched.get_or_insert_with(Instant::now);
                 if let (Some(radio), Some(screen)) = (&self.radio, &self.screen) {
                     let place = |part: f32, size: u32| (part * (size - 1) as f32).round() as u16;
                     let _ = radio
@@ -733,9 +738,20 @@ impl SimulatorPanel {
     pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
         let sticks = match self.drag.take() {
             Some(Drag::Screen) => {
-                if let Some(radio) = &self.radio {
-                    let _ = radio.simulator.release_touch();
-                }
+                // Like a key, not so soon that the radio misses it.
+                let since = self.touched.take().unwrap_or_else(Instant::now);
+                let rest = SHORTEST_PRESS.saturating_sub(since.elapsed());
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(rest).await;
+                    let _ = this.update(cx, |this, _| {
+                        if !this.is_dragging(Drag::Screen)
+                            && let Some(radio) = &this.radio
+                        {
+                            let _ = radio.simulator.release_touch();
+                        }
+                    });
+                })
+                .detach();
                 return;
             }
             Some(Drag::LeftStick) => [Analog::LeftStickAcross, Analog::LeftStickUp],
@@ -847,7 +863,10 @@ async fn watch(this: WeakEntity<SimulatorPanel>, cx: &mut AsyncApp) {
 mod tests {
     use std::fs;
 
-    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+    use gpui::{
+        Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point,
+        px,
+    };
 
     use super::*;
     use crate::session::tests::{STAND_IN, own_folder};
@@ -950,6 +969,48 @@ mod tests {
         wait_until("the button", &panel, cx, |panel| {
             panel.buttons == [false, true]
         });
+        // Pressing a button turns the other one off. The first click left the
+        // focus on SW2.
+        panel.update(cx, |panel, cx| {
+            panel.press(Press::Button(0), cx);
+            panel.release(Press::Button(0), cx);
+        });
+        wait_until("the other button", &panel, cx, |panel| {
+            panel.buttons == [true, false]
+        });
+        cx.executor().advance_clock(SHORTEST_PRESS);
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        wait_until("the space bar", &panel, cx, |panel| {
+            panel.buttons == [false, true]
+        });
+
+        let knob = cx.debug_bounds("S1").expect("the knob is shown");
+        let end = point(knob.right(), knob.center().y);
+        cx.simulate_mouse_down(knob.center(), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.controls.analog(Analog::S1), 1024);
+        });
+
+        let screen = cx
+            .debug_bounds("radio-screen")
+            .expect("the screen is shown");
+        cx.simulate_mouse_down(screen.center(), MouseButton::Left, Modifiers::none());
+        assert!(panel.read_with(cx, |panel, _| panel.is_dragging(Drag::Screen)));
+        cx.simulate_mouse_up(screen.center(), MouseButton::Left, Modifiers::none());
+        assert!(!panel.read_with(cx, |panel, _| panel.is_dragging(Drag::Screen)));
+
+        // Less than a step of the radio's wheel, so it is kept for later.
+        cx.simulate_event(ScrollEvent {
+            position: screen.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-10.))),
+            ..Default::default()
+        });
+        assert_eq!(panel.read_with(cx, |panel, _| panel.scrolled), 10.);
 
         panel.update(cx, |panel, cx| panel.stop(cx));
         cx.run_until_parked();
