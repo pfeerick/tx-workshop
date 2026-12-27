@@ -11,12 +11,15 @@ use std::ops::RangeInclusive;
 use std::path::Path;
 
 use crate::lua_text::{Table, Value, returned_value, script_text};
+use crate::mix::shorten;
 
 /// The most inputs and outputs that a radio uses of a script.
 pub const SCRIPT_INPUTS: u8 = 6;
 pub const SCRIPT_OUTPUTS: u8 = 6;
 /// The longest name of a mixer script's file, without its extension.
 pub const MAX_SCRIPT_FILE_BYTES: usize = 6;
+/// How much the radio keeps of the name of an output.
+const OUTPUT_NAME_BYTES: usize = 6;
 
 /// A script in the card's `SCRIPTS/MIXES`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +29,9 @@ pub struct ScriptFile {
     /// `None` if only running the script would tell. Some scripts are there
     /// only in the form that a radio makes of them, which isn't text.
     pub form: Option<ScriptForm>,
+    /// Whether its list of inputs or outputs has a mistake that makes the radio
+    /// stop all scripts, also the good ones. It has no `form` then.
+    pub is_faulty: bool,
 }
 
 /// What a script asks for and what it gives.
@@ -33,8 +39,8 @@ pub struct ScriptFile {
 pub struct ScriptForm {
     /// Up to [`SCRIPT_INPUTS`].
     pub inputs: Vec<ScriptField>,
-    /// The names of up to [`SCRIPT_OUTPUTS`] outputs. The radio shows only the
-    /// first 6 letters.
+    /// The names of up to [`SCRIPT_OUTPUTS`] outputs, cut to 6 letters as the
+    /// radio does.
     pub outputs: Vec<String>,
 }
 
@@ -53,6 +59,15 @@ pub enum ScriptFieldKind {
         /// What it is until someone changes it. It can be outside the limits.
         usual: i32,
     },
+}
+
+/// Why it isn't known what a script asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoForm {
+    /// Only running it would tell.
+    Unclear,
+    /// See [`ScriptFile::is_faulty`].
+    Faulty,
 }
 
 impl ScriptFile {
@@ -82,15 +97,17 @@ impl ScriptFile {
                 continue;
             }
             let text = is_text.then(|| script_text(&entry.path())).flatten();
-            let form = text.and_then(|text| ScriptForm::read(&text));
+            let form = text.map_or(Err(NoForm::Unclear), |text| ScriptForm::read(&text));
+            let file = ScriptFile {
+                name: name.to_owned(),
+                is_faulty: form == Err(NoForm::Faulty),
+                form: form.ok(),
+            };
             // The radio keeps the form that it runs next to the script itself.
             match files.iter_mut().find(|other| other.is_called(name)) {
-                Some(other) if is_text => other.form = form,
+                Some(other) if is_text => *other = file,
                 Some(_) => {}
-                None => files.push(ScriptFile {
-                    name: name.to_owned(),
-                    form,
-                }),
+                None => files.push(file),
             }
         }
         files.sort_by_cached_key(|file| file.name.to_ascii_lowercase());
@@ -111,30 +128,92 @@ pub(crate) fn is_file_name(name: &str) -> bool {
 }
 
 impl ScriptForm {
-    /// Finds the lists of inputs and outputs in a script's text. `None` if it
-    /// isn't certain what they are.
-    pub(crate) fn read(script: &str) -> Option<ScriptForm> {
-        let Value::Table(result) = returned_value(script)? else {
-            return None;
+    /// How many inputs and outputs it has.
+    pub(crate) fn links(&self) -> usize {
+        self.inputs.len() + self.outputs.len()
+    }
+
+    /// Finds the lists of inputs and outputs in a script's text.
+    pub(crate) fn read(script: &str) -> Result<ScriptForm, NoForm> {
+        let Some(Value::Table(result)) = returned_value(script) else {
+            return Err(NoForm::Unclear);
         };
+        if stops_all_scripts(&result) {
+            return Err(NoForm::Faulty);
+        }
+        ScriptForm::find(&result).ok_or(NoForm::Unclear)
+    }
+
+    /// `None` if it isn't certain what the lists are.
+    fn find(result: &Table) -> Option<ScriptForm> {
         let list = |name: &str| match result.get(name) {
             None | Some(Value::Nil) => Some(Vec::new()),
             Some(Value::Table(table)) if table.fields.is_empty() => Some(table.list.clone()),
             Some(_) => None,
         };
-        let inputs = list("input")?.into_iter().map(read_field);
+        // The radio doesn't look at any more inputs than this.
+        let inputs = list("input")?.into_iter().take(SCRIPT_INPUTS.into());
         let outputs = list("output")?.into_iter().map(|output| match output {
-            Value::Text(name) => Some(name),
+            Value::Text(mut name) => {
+                shorten(&mut name, OUTPUT_NAME_BYTES);
+                Some(name)
+            }
             _ => None,
         });
         let mut form = ScriptForm {
-            inputs: inputs.collect::<Option<_>>()?,
+            inputs: inputs.map(read_field).collect::<Option<_>>()?,
             outputs: outputs.collect::<Option<_>>()?,
         };
-        form.inputs.truncate(SCRIPT_INPUTS.into());
         form.outputs.truncate(SCRIPT_OUTPUTS.into());
         Some(form)
     }
+}
+
+/// Whether the lists have a mistake that is known to stop all scripts. What
+/// counts as one was found by trying each on simulated radios.
+fn stops_all_scripts(result: &Table) -> bool {
+    let is_bad = |name: &str, is_bad: fn(&Table) -> bool| match result.get(name) {
+        Some(Value::Table(list)) => has_named_values(list) || is_bad(list),
+        _ => false,
+    };
+    is_bad("input", |inputs| {
+        let mut used = certain(&inputs.list).iter().take(SCRIPT_INPUTS.into());
+        used.any(is_bad_input)
+    }) || is_bad("output", |outputs| {
+        let mut outputs = outputs.list.iter();
+        outputs.any(|output| is_known(output) && !matches!(output, Value::Text(_)))
+    })
+}
+
+fn is_bad_input(input: &Value) -> bool {
+    let Value::Table(input) = input else {
+        return is_known(input);
+    };
+    has_named_values(input)
+        || match certain(&input.list).split_first() {
+            None | Some((Value::Name(_), _)) => false,
+            Some((Value::Text(_), others)) => {
+                let mut others = others.iter();
+                others.any(|value| is_known(value) && !matches!(value, Value::Number(_)))
+            }
+            Some(_) => true,
+        }
+}
+
+/// Whether it is certain that there is a value.
+fn is_known(value: &Value) -> bool {
+    !matches!(value, Value::Nil | Value::Name(_) | Value::Other)
+}
+
+fn has_named_values(table: &Table) -> bool {
+    table.fields.iter().any(|(_, value)| is_known(value))
+}
+
+/// The values whose place in the list is certain, which ends at the first one
+/// that only running the script would tell.
+fn certain(list: &[Value]) -> &[Value] {
+    let end = list.iter().position(|value| *value == Value::Other);
+    &list[..end.unwrap_or(list.len())]
 }
 
 /// Reads an input such as `{ "Gain", VALUE, -100, 100, 25 }`.
@@ -194,8 +273,8 @@ mod tests {
         }
     }
 
-    fn form(inputs: Vec<ScriptField>, outputs: &[&str]) -> Option<ScriptForm> {
-        Some(ScriptForm {
+    fn form(inputs: Vec<ScriptField>, outputs: &[&str]) -> Result<ScriptForm, NoForm> {
+        Ok(ScriptForm {
             inputs,
             outputs: outputs.iter().map(|name| (*name).to_owned()).collect(),
         })
@@ -258,9 +337,19 @@ mod tests {
             form(vec![source("A")], &[])
         );
         assert_eq!(read(""), form(Vec::new(), &[]));
-        // No more than six of each.
+        // No more than six of each, whatever comes after them.
         let many = format!("return {{ output = {{ {} }} }}", "\"x\", ".repeat(8));
         assert_eq!(ScriptForm::read(&many).unwrap().outputs.len(), 6);
+        let many = r#"{ "A", SOURCE }, "#.repeat(6);
+        let expected = || form(vec![source("A"); 6], &[]);
+        for seventh in ["", "5", "make()", "{ 5, 5 }"] {
+            assert_eq!(read(&format!("{many}{seventh}")), expected());
+        }
+        let long = "return { output = { 'Aileron', 'Höhe12' } }";
+        assert_eq!(
+            ScriptForm::read(long),
+            form(Vec::new(), &["Ailero", "Höhe1"])
+        );
     }
 
     #[test]
@@ -278,8 +367,14 @@ mod tests {
             "return { input = { { \"A\", VALUE, 0, 1.5 } } }",
             "return { input = { { \"A\", VALUE, nil, 5 } } }",
             "return { input = { { \"A\", 2 } } }",
-            "return { input = { { name = \"A\", SOURCE } } }",
-            "return { output = { \"a\", 5 } }",
+            "return { input = { nil, { \"A\", SOURCE } } }",
+            "return { input = { { \"A\", nil } } }",
+            "return { input = { { \"A\", make(), \"a\" } } }",
+            "return { input = { { NAME, SOURCE } } }",
+            "return { input = { make(), 5 } }",
+            "return { input = { { \"A\", SOURCE }, extra = make() } }",
+            "return { output = { \"a\", nil } }",
+            "return { output = { \"a\", make() } }",
             "return { output = { [1] = \"a\" } }",
             "if color then return { input = {} } end return { input = {} }",
             "if color then return { input = {} } end",
@@ -301,7 +396,41 @@ mod tests {
             &format!("return {{ output = {{ {} }} }}", "'a', ".repeat(5000)),
         ] {
             let read = ScriptForm::read(script);
-            assert_eq!(read, None, "{script}");
+            assert_eq!(read, Err(NoForm::Unclear), "{script}");
+        }
+    }
+
+    /// Each of these made the simulated T15 and GX12 stop all scripts.
+    #[test]
+    fn finds_mistakes_that_stop_all_scripts() {
+        for lists in [
+            r#"input = { { 5, VALUE, 0, 9, 3 } }"#,
+            r#"input = { { nil, VALUE, 0, 9, 3 } }"#,
+            r#"input = { { true, VALUE, 0, 9, 3 } }"#,
+            r#"input = { { "A", "VALUE", 0, 9, 3 } }"#,
+            r#"input = { { "A", true, 0, 9, 3 } }"#,
+            r#"input = { { "A", {}, 0, 9, 3 } }"#,
+            r#"input = { { "A", VALUE, "0", 9, 3 } }"#,
+            r#"input = { { "A", VALUE, false, 9, 3 } }"#,
+            r#"input = { { "A", VALUE, {}, 9, 3 } }"#,
+            r#"input = { { "A", VALUE, 0, 9, "3" } }"#,
+            r#"input = { { "A", VALUE, 0, 9, 3, "x" } }"#,
+            r#"input = { { "A", SOURCE, "x" } }"#,
+            r#"input = { "A", { "B", SOURCE } }"#,
+            r#"input = { { "A", VALUE, 0, 9, 3 }, 5 }"#,
+            r#"input = { { "A", VALUE, 0, 9, 3 }, a = 5 }"#,
+            r#"input = { a = { "A", VALUE, 0, 9, 3 } }"#,
+            r#"input = { { "A", VALUE, 0, 9, 3, x = 5 } }"#,
+            r#"input = { { name = "A", type = VALUE } }"#,
+            r#"output = { 5 }"#,
+            r#"output = { { "X" } }"#,
+            r#"output = { true }"#,
+            r#"output = { "X", a = 5 }"#,
+            r#"output = { a = "X" }"#,
+            r#"output = { "X", "X", "X", "X", "X", "X", 5 }"#,
+        ] {
+            let read = ScriptForm::read(&format!("return {{ {lists}, run = run }}"));
+            assert_eq!(read, Err(NoForm::Faulty), "{lists}");
         }
     }
 
@@ -322,15 +451,17 @@ mod tests {
             ("._gain.lua", script),
             ("notes.txt", script),
             ("bad.lua", "return"),
+            ("faulty.lua", "return { output = { 5 } }"),
         ] {
             fs::write(folder.join(file), text).unwrap();
         }
         let files = ScriptFile::read_all(&card).unwrap();
         fs::remove_dir_all(&card).unwrap();
         let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
-        assert_eq!(names, ["Alone", "bad", "gain"]);
-        assert_eq!(files[0].form, None);
-        assert_eq!(files[1].form, None);
-        assert_eq!(files[2].form, form(Vec::new(), &["a"]));
+        assert_eq!(names, ["Alone", "bad", "faulty", "gain"]);
+        let faulty: Vec<_> = files.iter().map(|file| file.is_faulty).collect();
+        assert_eq!(faulty, [false, false, true, false]);
+        assert!(files[..3].iter().all(|file| file.form.is_none()));
+        assert_eq!(files[3].form, form(Vec::new(), &["a"]).ok());
     }
 }

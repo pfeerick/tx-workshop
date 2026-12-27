@@ -171,6 +171,14 @@ struct Check {
     toggle: Toggle,
 }
 
+fn plain_sources(document: &Document) -> Vec<Choice<Source>> {
+    let names = document.source_names();
+    let sources = (document.model()).logical_source_choices(document.hardware());
+    let sources = sources.into_iter().filter(|source| !source.inverted);
+    let choices = sources.map(|source| Choice::new(names.label(&source), source));
+    choices.collect()
+}
+
 impl Control {
     /// A text field. `parse` says what a text asks for, or why it isn't valid.
     pub fn text<C>(
@@ -416,12 +424,31 @@ impl Control {
     where
         C: FnOnce(&mut Model) -> Result<(), Error> + 'static,
     {
-        let names = document.source_names();
-        let sources = (document.model()).logical_source_choices(document.hardware());
-        let sources = sources.into_iter().filter(|source| !source.inverted);
-        let choices = sources.map(|source| Choice::new(names.label(&source), source));
-        let choices = form::with_current(choices.collect(), source.clone(), || names.label(source));
+        let label = || document.source_names().label(source);
+        let choices = form::with_current(plain_sources(document), source.clone(), label);
         Control::choose(title, choices, source, change)
+    }
+
+    /// A list of sources in place of something that isn't one, with this label.
+    pub fn new_source<C>(
+        title: &'static str,
+        document: &Document,
+        now: String,
+        change: impl Fn(Source) -> C + 'static,
+    ) -> Control
+    where
+        C: FnOnce(&mut Model) -> Result<(), Error> + 'static,
+    {
+        let sources = plain_sources(document).into_iter();
+        let mut choices = vec![Choice::new(now, None)];
+        choices.extend(sources.map(|choice| Choice {
+            label: choice.label,
+            value: Some(choice.value),
+        }));
+        Control::choose(title, choices, &None, move |source: Option<Source>| {
+            let change = source.map(&change);
+            move |model: &mut Model| change.map_or(Ok(()), |change| change(model))
+        })
     }
 
     /// A list of switches. `none` is what having no switch is called.

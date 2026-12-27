@@ -17,6 +17,13 @@ return { input = inputs, output = { "OutA", "Second" }, run = run }
 "#;
 /// Only running it would tell what it asks for.
 const UNCLEAR: &str = "return make()";
+/// A type in quotation marks makes the radio stop all scripts.
+const FAULTY: &str = "return { input = { { \"Gain\", \"VALUE\" } } }";
+/// With six inputs.
+const LARGE: &str = r#"
+local src = { "Src", SOURCE }
+return { input = { src, src, src, src, src, src }, output = {} }
+"#;
 const MODEL: &str = r#"semver: 3.1.0
 header:
    name: "Glider"
@@ -75,6 +82,8 @@ fn radio(test: &str) -> RadioSettings {
         ("MODELS/model1.yml", MODEL),
         ("SCRIPTS/MIXES/GAIN.lua", GAIN),
         ("SCRIPTS/MIXES/odd.lua", UNCLEAR),
+        ("SCRIPTS/MIXES/faulty.lua", FAULTY),
+        ("SCRIPTS/MIXES/large.lua", LARGE),
     ] {
         let path = card.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -105,9 +114,15 @@ fn number(value: i32) -> ScriptValue {
 fn reads_scripts_and_what_they_get() {
     let radio = radio("reads");
     let files: Vec<_> = (radio.hardware().script_files().unwrap().iter())
-        .map(|file| (file.name.as_str(), file.form.is_some()))
+        .map(|file| (file.name.as_str(), file.form.is_some(), file.is_faulty))
         .collect();
-    assert_eq!(files, [("GAIN", true), ("odd", false)]);
+    let expected = [
+        ("faulty", false, true),
+        ("GAIN", true, false),
+        ("large", true, false),
+        ("odd", false, false),
+    ];
+    assert_eq!(files, expected);
 
     let scripts = model(MODEL).mixer_scripts(radio.hardware());
     assert_eq!(scripts.len(), 9);
@@ -123,15 +138,11 @@ fn reads_scripts_and_what_they_get() {
     let states: Vec<_> = scripts[1..5].iter().map(|script| script.state).collect();
     let (unclear, unused) = (ScriptState::Unclear, ScriptState::Unused);
     assert_eq!(states, [unclear, unused, ScriptState::NoFile, unused]);
-    let stored: Vec<_> = (scripts[1].inputs.iter())
-        .map(|input| match input.value {
-            ScriptValue::Stored(number) => number,
-            _ => panic!("{input:?}"),
-        })
-        .collect();
-    // The name of a source counts as its number, and the radio has room for 16
-    // bits.
-    assert_eq!(stored, [0, 89, 0, 0, 0, -25536]);
+    let values: Vec<_> = scripts[1].inputs.iter().map(|input| &input.value).collect();
+    let none = &ScriptValue::Stored(0);
+    // The radio has room for 16 bits.
+    let last = &ScriptValue::Stored(-25536);
+    assert_eq!(values, [none, &throttle, none, none, none, last]);
     assert!(scripts[2].inputs.is_empty());
 }
 
@@ -148,6 +159,74 @@ fn says_when_the_scripts_are_not_known() {
     assert_eq!(model.script_links(radio.hardware()), 0);
 }
 
+/// The radio's own list of sources isn't the same in every firmware version.
+#[test]
+fn keeps_the_numbers_of_other_firmware() {
+    let radio = radio("firmware");
+    let hardware = radio.hardware();
+    let input = |model: &Model| model.mixer_scripts(hardware)[0].inputs[0].value.clone();
+    let source = |name| ScriptValue::Source(Source::parse(name));
+    assert_eq!(input(&model(MODEL)), source("Thr"));
+    for version in ["semver: 2.12.1\n", "semver: 3.1.1\n", ""] {
+        let other = MODEL.replace("semver: 3.1.0\n", version);
+        let mut model = model(&other);
+        assert_eq!(input(&model), ScriptValue::NumberedSource(89), "{version}");
+        // Other numbers mean the same everywhere.
+        let scripts = model.mixer_scripts(hardware);
+        assert_eq!(scripts[0].inputs[1].value, number(70));
+        assert_eq!(
+            input(&self::model(&other.replace("89", "0"))),
+            source("NONE")
+        );
+        assert_eq!(
+            input(&self::model(&other.replace("value: 89", "source: Thr"))),
+            source("Thr")
+        );
+
+        let throttle = || MixerScriptEdit::Source(0, Source::parse("Thr"));
+        model.edit_mixer_script(0, throttle(), hardware).unwrap();
+        assert_eq!(input(&model), source("Thr"));
+        let expected = other.replace("value: 89", "source: \"Thr\"");
+        assert_eq!(text(&model), expected);
+    }
+}
+
+/// As on the radio, the last one counts, unless it is empty.
+#[test]
+fn reads_an_input_that_has_both_forms() {
+    let radio = radio("both");
+    let hardware = radio.hardware();
+    let name = "               source: \"Ail\"\n";
+    let number = "               value: 89\n";
+    let empty = "               source: \"\"\n";
+    for (both, source) in [
+        ([name, number], "Thr"),
+        ([number, name], "Ail"),
+        ([number, empty], "Thr"),
+    ] {
+        let mut model = model(&MODEL.replace(number, &both.concat()));
+        let scripts = model.mixer_scripts(hardware);
+        let expected = ScriptValue::Source(Source::parse(source));
+        assert_eq!(scripts[0].inputs[0].value, expected);
+        let none = MixerScriptEdit::Source(0, Source::NONE);
+        model.edit_mixer_script(0, none, hardware).unwrap();
+        assert_eq!(text(&model), MODEL.replace("value: 89", "value: 0"));
+    }
+}
+
+#[test]
+fn points_out_scripts_that_stop_all_others() {
+    let radio = radio("faulty");
+    let hardware = radio.hardware();
+    let mut model = model(MODEL);
+    let file = MixerScriptEdit::File("faulty".into());
+    model.edit_mixer_script(1, file, hardware).unwrap();
+    let scripts = model.mixer_scripts(hardware);
+    assert_eq!(scripts[1].state, ScriptState::Faulty);
+    assert_eq!(scripts[1].sources().count(), 0);
+    assert_eq!(scripts[0].state, ScriptState::Known);
+}
+
 #[test]
 fn edits_only_what_was_changed() {
     let radio = radio("edits");
@@ -162,7 +241,7 @@ fn edits_only_what_was_changed() {
         (0, Number(1, 70)),
         (0, From(0, Source::parse("Thr"))),
         (1, Stored(0, 0)),
-        (1, Stored(1, 89)),
+        (1, From(1, Source::parse("Thr"))),
     ] {
         edit(script, same).unwrap();
     }
@@ -176,13 +255,17 @@ fn edits_only_what_was_changed() {
         (0, Name("Toolong".into())),
         (0, Name("é".into())),
         (0, Number(1, 201)),
+        (0, Number(1, i32::MIN)),
         (0, Number(0, 5)),
         (0, Number(2, 5)),
         (0, From(1, Source::parse("Thr"))),
         (0, From(0, Source::parse("!Thr"))),
         (0, From(0, Source::parse("SH"))),
-        (0, Stored(6, 5)),
+        (0, Stored(0, 5)),
+        (1, Stored(6, 5)),
         (1, Number(0, 5)),
+        (1, From(0, Source::parse("Thr"))),
+        (1, From(1, Source::parse("!Thr"))),
     ] {
         let result = edit(script, wrong.clone());
         assert!(
@@ -196,7 +279,7 @@ fn edits_only_what_was_changed() {
     edit(0, Name("Fin".into()));
     edit(0, Number(1, 200));
     edit(0, From(0, Source::parse("lua(1,5)")));
-    edit(1, Stored(1, 5));
+    edit(1, From(1, Source::parse("Ail")));
     edit(1, Stored(2, -7));
     edit(2, File("GAIN".into()));
     edit(2, Number(1, 0));
@@ -206,9 +289,9 @@ fn edits_only_what_was_changed() {
     edit(3, File("gain".into()));
     let expected = MODEL
         .replace("\"Tail\"", "\"Fin\"")
-        .replace("value: 89", "value: 44")
+        .replace("value: 89", "source: \"lua(1,5)\"")
         .replace("value: -30", "value: 100")
-        .replace("source: \"Thr\"", "value: 5")
+        .replace("source: \"Thr\"", "source: \"Ail\"")
         .replace(
             "         5:\n",
             "         2:\n            u:\n               value: -7\n         5:\n",
@@ -289,13 +372,49 @@ fn counts_inputs_and_outputs() {
     let radio = radio("counts");
     let mut model = model(MODEL);
     assert_eq!(model.script_links(radio.hardware()), 4);
+    let file = |file: &str| MixerScriptEdit::File(file.into());
     for number in 2..9 {
-        let file = MixerScriptEdit::File("gain".into());
-        model
-            .edit_mixer_script(number, file, radio.hardware())
-            .unwrap();
+        let gain = file("gain");
+        (model.edit_mixer_script(number, gain, radio.hardware())).unwrap();
     }
     assert_eq!(model.script_links(radio.hardware()), MAX_SCRIPT_LINKS);
+    // Six more, or two more than another one has.
+    let before = text(&model);
+    for number in [1, 2] {
+        let result = model.edit_mixer_script(number, file("large"), radio.hardware());
+        assert!(matches!(result, Err(Error::BadValue(_))), "{number}");
+    }
+    assert_eq!(text(&model), before);
+    // Fewer than before.
+    let odd = file("odd");
+    (model.edit_mixer_script(2, odd, radio.hardware())).unwrap();
+    assert_eq!(model.script_links(radio.hardware()), 28);
+}
+
+/// A file can have too many already.
+#[test]
+fn scripts_with_too_many_inputs_can_be_replaced() {
+    let radio = radio("too-many");
+    let entries: String = (0..9)
+        .map(|number| format!("   {number}:\n      file: \"large\"\n      name: \"\"\n"))
+        .collect();
+    let mut model = model(&format!("semver: 3.1.0\nscriptsData:\n{entries}"));
+    let links = |model: &Model| model.script_links(radio.hardware());
+    assert_eq!(links(&model), 54);
+    let edits = [
+        (0, MixerScriptEdit::Name("A".into())),
+        (0, MixerScriptEdit::Source(5, Source::parse("Thr"))),
+        // The same file, and one with fewer.
+        (1, MixerScriptEdit::File("LARGE".into())),
+        (2, MixerScriptEdit::File("gain".into())),
+    ];
+    for (number, edit) in edits {
+        (model.edit_mixer_script(number, edit, radio.hardware())).unwrap();
+    }
+    assert_eq!(links(&model), 52);
+    let back = MixerScriptEdit::File("large".into());
+    let result = model.edit_mixer_script(2, back, radio.hardware());
+    assert!(result.is_err());
 }
 
 /// What the radio writes when it saves the model without a change.
@@ -313,6 +432,15 @@ fn what_the_radio_makes_of_scripts_is_no_change() {
     let mut changed = model(&after.replace("-30", "-31"));
     changed.restore_lost_settings(&sent, &T15);
     assert_eq!(changed.differences(&sent), [Part::Scripts]);
+
+    // It takes these for 0, and leaves that out.
+    for name in ["!Thr", "NONE", "SH", "what"] {
+        let sent = model(&MODEL.replace("\"Thr\"", &format!("\"{name}\"")));
+        let part = "         1:\n            u:\n               source: \"Thr\"\n";
+        let mut saved = model(&MODEL.replace(part, "").replace("40000", "-25536"));
+        saved.restore_lost_settings(&sent, &T15);
+        assert_eq!(saved.differences(&sent), [], "{name}");
+    }
 
     // Names that are too long are cut, and the last ones dropped.
     let sent = model(
