@@ -8,6 +8,7 @@
 
 mod app;
 mod buttons;
+mod card_files;
 mod checks;
 mod curve_drawing;
 mod curve_field;
@@ -25,6 +26,7 @@ mod input_editor;
 mod input_table;
 mod labels;
 mod logical_switches;
+mod main_screens;
 mod mix_editor;
 mod mix_table;
 mod mixer_scripts;
@@ -47,6 +49,7 @@ mod simulator_window;
 mod simulators;
 mod special_functions;
 mod telemetry;
+mod telemetry_screens;
 #[cfg(test)]
 mod test_card;
 mod timers;

@@ -5,10 +5,10 @@
 use tx_workshop_model::{
     Amount, BUTTON_GROUPS, Button, Curve, CurveFunction, CustomCurve, DEFAULT_CENTER,
     FailsafePosition, FlightMode, GlobalVariable, Hardware, Helicopter, InputLine, InputTrim,
-    Limit, LogicalSwitch, Mix, MixerScript, Model, ModelSetup, Module, ModuleSetup, Multiplex,
-    Output, Page, PageChoice, Part, PreflightChecks, RadioType, Sensor, Side, Source, SourceKind,
-    SourceNames, SpecialFunction, Support, Switch, TelemetrySetup, TimeUnit, Timer, Trainer,
-    UsbSetup,
+    Limit, LogicalSwitch, MainScreen, Mix, MixerScript, Model, ModelSetup, Module, ModuleSetup,
+    Multiplex, Output, Page, PageChoice, Part, PreflightChecks, RadioType, Sensor, Side, Source,
+    SourceKind, SourceNames, SpecialFunction, Support, Switch, TelemetryScreen, TelemetrySetup,
+    TimeUnit, Timer, TopBarPlace, Trainer, UsbSetup,
 };
 
 use crate::parts;
@@ -18,6 +18,7 @@ use crate::{buttons, checks, features, heli, model_settings, modules, telemetry,
 use crate::{
     curves, flight_modes, global_variables, logical_switches, mixer_scripts, special_functions,
 };
+use crate::{main_screens, telemetry_screens};
 
 /// Everything that the app shows of a model.
 #[cfg_attr(test, derive(Clone))]
@@ -48,6 +49,11 @@ pub struct Described {
     /// The pages that the radio has, and whether it shows them.
     pub pages: Vec<(Page, PageChoice)>,
     pub scripts: Vec<MixerScript>,
+    /// Only on radios with colour.
+    pub main_screens: Vec<MainScreen>,
+    pub top_bar: Vec<TopBarPlace>,
+    /// Only on the other radios.
+    pub telemetry_screens: Vec<TelemetryScreen>,
     pub sensors: Vec<Sensor>,
     pub telemetry: TelemetrySetup,
     /// For each group of buttons, whether one of them always stays on.
@@ -81,6 +87,15 @@ impl Described {
             setup: model.setup(radio),
             checks: model.checks(hardware),
             scripts: model.mixer_scripts(hardware),
+            main_screens: match radio.has_colour_screen {
+                true => model.main_screens(),
+                false => Vec::new(),
+            },
+            top_bar: match radio.has_colour_screen {
+                true => model.top_bar(radio),
+                false => Vec::new(),
+            },
+            telemetry_screens: model.telemetry_screens(radio),
             buttons: model.buttons(radio),
             modules: [Module::Internal, Module::External].map(|place| model.module(place)),
             failsafe_positions: model.failsafe_positions(),
@@ -612,6 +627,8 @@ fn texts(model: &Described, part: Part) -> Vec<Text> {
         Part::Usb => settings(usb::summaries(model)),
         Part::Pages => settings(features::summaries(model)),
         Part::Scripts => settings(mixer_scripts::summaries(model)),
+        Part::MainScreens => settings(main_screens::summaries(model)),
+        Part::TelemetryScreens => settings(telemetry_screens::summaries(model)),
         Part::Telemetry => settings(telemetry::summaries(model)),
         _ => Vec::new(),
     }
