@@ -40,6 +40,16 @@ impl SwitchType {
         }
     }
 
+    /// The `type` in `switchConfig`.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            SwitchType::None => "NONE",
+            SwitchType::Toggle => "TOGGLE",
+            SwitchType::TwoPositions => "2POS",
+            SwitchType::ThreePositions => "3POS",
+        }
+    }
+
     /// The positions from the top down.
     pub fn positions(self) -> &'static [Position] {
         match self {
@@ -82,6 +92,20 @@ impl KnobType {
             "switch" => Some(KnobType::Switch),
             _ if text.eq_ignore_ascii_case("none") => Some(KnobType::None),
             _ => None,
+        }
+    }
+
+    /// The `type` in `potsConfig`.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            KnobType::None => "NONE",
+            KnobType::Knob => "without_detent",
+            KnobType::KnobWithCentre => "with_detent",
+            KnobType::Slider => "slider",
+            KnobType::SixPositions => "multipos_switch",
+            KnobType::JoystickAcross => "axis_x",
+            KnobType::JoystickUp => "axis_y",
+            KnobType::Switch => "switch",
         }
     }
 }
@@ -299,10 +323,15 @@ impl Hardware {
                 false => SwitchType::None,
             })
             .collect();
+        // The radio writes down every switch, but leaves out a knob that is
+        // turned off.
+        let is_complete =
+            (SwitchLetter::ALL.iter()).any(|letter| switch_type(&letter.to_string()).is_some());
         let knobs = (radio.knobs.iter())
             .map(|place| {
                 let set = setting("potsConfig", place.knob.code(), "type");
                 match set.as_deref() {
+                    None | Some("") if is_complete => KnobType::None,
                     None | Some("") => place.usual_type,
                     // It is something, even if this library doesn't know what.
                     Some(kind) => KnobType::parse(kind).unwrap_or(KnobType::Knob),
@@ -372,6 +401,18 @@ impl Hardware {
         }
     }
 
+    /// Whether the radio has this function in its list of global functions. They
+    /// can't have those that need something of a model.
+    pub fn offers_globally(&self, action: &Action) -> bool {
+        let is_for_models = matches!(
+            action,
+            Action::OverrideChannel { .. }
+                | Action::AdjustVariable { .. }
+                | Action::PressButton { .. }
+        );
+        !is_for_models && self.offers(action)
+    }
+
     /// Whether a switch goes back up when it is let go.
     pub fn springs_back(&self, switch: SwitchLetter) -> bool {
         self.switch(switch) == SwitchType::Toggle
@@ -428,6 +469,19 @@ impl Hardware {
         kinds.extend((0..=8).map(SwitchKind::FlightMode));
         kinds.push(SwitchKind::On);
         kinds.into_iter().map(Switch::from).collect()
+    }
+
+    /// The conditions that the radio offers for its global functions: those that
+    /// don't belong to a model.
+    pub fn global_switch_choices(&self) -> Vec<Switch> {
+        let mut choices = self.switch_choices();
+        choices.retain(|switch| {
+            !matches!(
+                switch.kind,
+                SwitchKind::Button { .. } | SwitchKind::Logical(_) | SwitchKind::FlightMode(_)
+            )
+        });
+        choices
     }
 }
 

@@ -46,6 +46,8 @@ pub enum Error {
         changed: Vec<PathBuf>,
         source: Box<Error>,
     },
+    /// Reading a file back gave something else than was written to it.
+    NotAsWritten(PathBuf),
 }
 
 impl Error {
@@ -99,6 +101,11 @@ impl fmt::Display for Error {
                     "{source}. {count} {files} had already changed. Do the same again to finish it"
                 )
             }
+            Error::NotAsWritten(path) => write!(
+                f,
+                "{} isn't what was written to it. The card may be damaged",
+                path.display()
+            ),
         }
     }
 }

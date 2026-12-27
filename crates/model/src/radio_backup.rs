@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Copies of `radio.yml`, made before it is replaced.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::error::Error;
+use crate::storage::replace;
+
+/// The oldest ones go when there are more.
+const MOST_BACKUPS: usize = 20;
+const DAY: u64 = 24 * 60 * 60;
+
+/// A folder on the computer with copies of one card's `radio.yml`. They have
+/// everything that the file has, so also what identifies the owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RadioBackups {
+    folder: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RadioBackup {
+    pub path: PathBuf,
+    pub made_at: SystemTime,
+}
+
+impl RadioBackups {
+    /// Give each card its own folder. It is made when it is first needed.
+    pub fn new(folder: impl Into<PathBuf>) -> RadioBackups {
+        RadioBackups {
+            folder: folder.into(),
+        }
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// The latest one first.
+    pub fn all(&self) -> Result<Vec<RadioBackup>, Error> {
+        let entries = match fs::read_dir(&self.folder) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(Error::io(&self.folder, e)),
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(|e| Error::io(&self.folder, e))?.path();
+            let name = path.file_name().and_then(|name| name.to_str());
+            if let Some((made_at, number)) = name.and_then(parse_name) {
+                found.push((made_at, number, path));
+            }
+        }
+        found.sort_by_key(|(made_at, number, _)| std::cmp::Reverse((*made_at, *number)));
+        let found = found.into_iter();
+        Ok(found
+            .map(|(made_at, _, path)| RadioBackup { path, made_at })
+            .collect())
+    }
+
+    /// Keeps a copy, unless the latest one is the same.
+    pub(crate) fn keep(&self, bytes: &[u8], now: SystemTime) -> Result<(), Error> {
+        fs::create_dir_all(&self.folder).map_err(|e| Error::io(&self.folder, e))?;
+        let latest = self.all()?.into_iter().next();
+        if latest.is_some_and(|latest| fs::read(latest.path).is_ok_and(|other| other == bytes)) {
+            return Ok(());
+        }
+        let mut number = 1;
+        let path = loop {
+            let path = self.folder.join(file_name(now, number));
+            if !path.exists() {
+                break path;
+            }
+            number += 1;
+        };
+        replace(&path, bytes, None)?;
+        let read = fs::read(&path).map_err(|e| Error::io(&path, e))?;
+        if read != bytes {
+            return Err(Error::NotAsWritten(path));
+        }
+        for old in self.all()?.into_iter().skip(MOST_BACKUPS) {
+            // Too many is no reason to stop.
+            let _ = fs::remove_file(old.path);
+        }
+        Ok(())
+    }
+}
+
+/// Such as `radio-20261227-101530.yml`, in UTC. A second one in the same second
+/// ends with `-2`.
+fn file_name(time: SystemTime, number: u32) -> String {
+    let seconds = (time.duration_since(UNIX_EPOCH)).map_or(0, |since| since.as_secs());
+    let (year, month, day) = date(seconds / DAY);
+    let time = seconds % DAY;
+    let (hour, minute, second) = (time / 3600, time / 60 % 60, time % 60);
+    let again = match number {
+        1 => String::new(),
+        _ => format!("-{number}"),
+    };
+    format!("radio-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}{again}.yml")
+}
+
+fn parse_name(name: &str) -> Option<(SystemTime, u32)> {
+    let mut parts = name
+        .strip_prefix("radio-")?
+        .strip_suffix(".yml")?
+        .split('-');
+    let mut digits = |count: usize| {
+        let part = parts.next()?;
+        let is_good = part.len() == count && part.bytes().all(|b| b.is_ascii_digit());
+        part.parse::<u64>().ok().filter(|_| is_good)
+    };
+    let (date, time) = (digits(8)?, digits(6)?);
+    let number = match parts.next() {
+        Some(number) => number.parse().ok()?,
+        None => 1,
+    };
+    let days = days_until(date / 10_000, date / 100 % 100, date % 100)?;
+    let seconds = days * DAY + time / 10_000 * 3600 + time / 100 % 100 * 60 + time % 100;
+    Some((UNIX_EPOCH + Duration::from_secs(seconds), number))
+}
+
+fn is_leap(year: u64) -> bool {
+    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
+}
+
+fn days_in(year: u64, month: u64) -> u64 {
+    match month {
+        2 if is_leap(year) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+fn days_in_year(year: u64) -> u64 {
+    if is_leap(year) { 366 } else { 365 }
+}
+
+/// The year, month and day this many days after the start of 1970.
+fn date(mut days: u64) -> (u64, u64, u64) {
+    let (mut year, mut month) = (1970, 1);
+    while days >= days_in_year(year) {
+        days -= days_in_year(year);
+        year += 1;
+    }
+    while days >= days_in(year, month) {
+        days -= days_in(year, month);
+        month += 1;
+    }
+    (year, month, days + 1)
+}
+
+fn days_until(year: u64, month: u64, day: u64) -> Option<u64> {
+    let is_date =
+        year >= 1970 && (1..=12).contains(&month) && (1..=days_in(year, month)).contains(&day);
+    is_date.then(|| {
+        let years: u64 = (1970..year).map(days_in_year).sum();
+        let months: u64 = (1..month).map(|month| days_in(year, month)).sum();
+        years + months + day - 1
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_have_the_time() {
+        for (seconds, name) in [
+            (0, "radio-19700101-000000.yml"),
+            (951_827_696, "radio-20000229-123456.yml"),
+            (1_798_366_530, "radio-20261227-101530.yml"),
+            (1_798_761_599, "radio-20261231-235959.yml"),
+        ] {
+            let time = UNIX_EPOCH + Duration::from_secs(seconds);
+            assert_eq!(file_name(time, 1), name);
+            assert_eq!(parse_name(name), Some((time, 1)));
+        }
+        let second = parse_name("radio-19700101-000001-2.yml");
+        assert_eq!(second, Some((UNIX_EPOCH + Duration::from_secs(1), 2)));
+        for other in [
+            "radio.yml",
+            "radio-20260230-000000.yml",
+            "radio-2026-000000.yml",
+        ] {
+            assert_eq!(parse_name(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn keeps_the_latest_ones() {
+        let folder = std::env::temp_dir().join(format!("txw-{}-backups", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let backups = RadioBackups::new(&folder);
+        assert_eq!(backups.all().unwrap(), []);
+        let time = |n: u64| UNIX_EPOCH + Duration::from_secs(1_800_000_000 + n / 2);
+        for n in 0..30 {
+            backups.keep(n.to_string().as_bytes(), time(n)).unwrap();
+            // The same again makes no other copy.
+            backups.keep(n.to_string().as_bytes(), time(40)).unwrap();
+        }
+        let all = backups.all().unwrap();
+        assert_eq!(all.len(), MOST_BACKUPS);
+        assert_eq!(fs::read(&all[0].path).unwrap(), b"29");
+        assert_eq!(fs::read(&all[19].path).unwrap(), b"10");
+        assert_eq!(all[0].made_at, time(29));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+}

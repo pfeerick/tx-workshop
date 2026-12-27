@@ -222,6 +222,15 @@ impl RadioType {
         speeds.collect()
     }
 
+    /// The speeds that its settings offer for the built-in module, with their
+    /// numbers.
+    pub(crate) fn internal_speeds(&self) -> Vec<(i32, &'static str)> {
+        let speeds = (0..).zip(SPEEDS);
+        speeds
+            .map(|(index, name)| (self.modules.speeds.number(index), name))
+            .collect()
+    }
+
     /// Whether an R9M Lite with a region other than `EU` has a power of 100 mW
     /// that can't be changed. Keep the number that is in the file.
     pub fn has_fixed_r9m_lite_power(&self) -> bool {
