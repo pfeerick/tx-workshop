@@ -49,5 +49,7 @@ fn the_radio_has_settings_of_its_own() {
     let settings = RadioSettings::from_bytes(settings.as_bytes());
     assert!(settings.hides(Page::Helicopter));
     assert!(!settings.hides(Page::GlobalFunctions) && !settings.hides(Page::Curves));
+    let has_themes = |radio: &&&RadioType| Page::Themes.is_on(radio);
+    assert_eq!(RadioType::DESCRIBED.iter().filter(has_themes).count(), 29);
     assert!(Page::Helicopter.stops_when_hidden() && !Page::LogicalSwitches.stops_when_hidden());
 }
