@@ -1,6 +1,6 @@
 # TX Workshop
 
-TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and edits the radio's models shows the radio's settings read-only, and runs the models in a simulated radio, starting with the Jumper T15. It runs on Windows, Linux and macOS, on x64 and arm64.
+TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and edits the radio's models, shows the radio's settings read-only, and runs the models in a simulated radio, starting with the Jumper T15. It runs on Windows, Linux and macOS, on x64 and arm64.
 
 **This is an independent project. It is not part of EdgeTX, and the EdgeTX project does not endorse or support it.** It is written from scratch and contains no code from EdgeTX, OpenTX or Companion.
 
