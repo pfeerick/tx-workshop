@@ -11,6 +11,7 @@ Development has just started. The app can already:
 - open the folder of a radio's SD card, and keep a list of your transmitters, each with a name and its card's folder
 - make a new transmitter without a card, with your stick mode, channel order and internal module
 - show the mixes of any model on the card. Choosing one here doesn't change which one is selected on the radio
+- create, copy and delete models, and bring deleted ones back
 - edit, add, move and delete mixes and input lines, and save them without touching any other setting in the file
 - name inputs and outputs, and set each output's limits, subtrim, direction, curve and centre
 - draw curves by dragging their points, and use them in mixes, input lines and outputs
