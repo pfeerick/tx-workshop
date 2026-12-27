@@ -245,13 +245,14 @@ pub(crate) fn decode(raw: &[u8]) -> Vec<u8> {
 }
 
 /// Writes a value, with quotes if asked or if it needs them.
-pub(crate) fn encode(value: &str, quoted: bool) -> Vec<u8> {
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b"_()+-.".contains(&b);
-    if !quoted && !value.is_empty() && value != "-" && value.bytes().all(plain) {
-        return value.as_bytes().to_vec();
+pub(crate) fn encode(value: impl AsRef<[u8]>, quoted: bool) -> Vec<u8> {
+    let value = value.as_ref();
+    let plain = |b: &u8| b.is_ascii_alphanumeric() || b"_()+-.".contains(b);
+    if !quoted && !value.is_empty() && value != b"-" && value.iter().all(plain) {
+        return value.to_vec();
     }
     let mut out = vec![b'"'];
-    for byte in value.bytes() {
+    for &byte in value {
         if matches!(byte, b' '..=b'~') && byte != b'"' && byte != b'\\' {
             out.push(byte);
         } else {

@@ -22,6 +22,7 @@ use crate::input::{
     MAX_INPUT_NAME_BYTES, new_input_line,
 };
 use crate::item::{Item, List, ListKind, check_name};
+use crate::labels::{self, Label};
 use crate::logical_switch::{
     Comparison, LOGICAL_SWITCH_DATA, LOGICAL_SWITCHES, LogicalSwitch, LogicalSwitchEdit,
     NumberLimits, entry, number_range,
@@ -945,17 +946,58 @@ impl Model {
 
     /// The model's name and labels, and what applies to the whole model.
     pub fn setup(&self, radio: &RadioType) -> ModelSetup {
-        ModelSetup::read(&self.read_setting(), self.extended_trims(), radio)
+        ModelSetup::read(
+            &self.read_setting(),
+            self.labels(),
+            self.extended_trims(),
+            radio,
+        )
+    }
+
+    /// The model's labels, as the radio reads them.
+    pub fn labels(&self) -> Vec<String> {
+        self.label_list().iter().map(Label::name).collect()
+    }
+
+    pub(crate) fn label_list(&self) -> Vec<Label> {
+        let text = self.setting_bytes(&["header", "labels"]);
+        labels::read(&text.unwrap_or_default())
+    }
+
+    /// Leaves the file as it is written if the labels stay the same.
+    pub(crate) fn set_label_list(&mut self, labels: &[Label]) -> Result<(), Error> {
+        self.check_editable(Part::Setup)?;
+        if labels != self.label_list() {
+            let text = labels::write_in_model(labels)?;
+            self.section_mut(&HEADER).set_bytes(&["labels"], &text);
+        }
+        Ok(())
     }
 
     pub fn edit_setup(&mut self, edit: SetupEdit, radio: &RadioType) -> Result<(), Error> {
-        if let SetupEdit::ExtendedTrims(on) = edit {
-            self.check_editable(Part::FlightModes)?;
-            if self.extended_trims() != on {
-                let value = if on { "1" } else { "0" };
-                self.section_mut(&EXTENDED_TRIMS).set(&[], value);
+        match &edit {
+            SetupEdit::ExtendedTrims(on) => {
+                self.check_editable(Part::FlightModes)?;
+                if self.extended_trims() != *on {
+                    let value = if *on { "1" } else { "0" };
+                    self.section_mut(&EXTENDED_TRIMS).set(&[], value);
+                }
+                return Ok(());
             }
-            return Ok(());
+            SetupEdit::Label(name, on) => {
+                let mut labels = self.label_list();
+                if !on {
+                    labels.retain(|label| !label.is(name));
+                } else if !labels.iter().any(|label| label.is(name)) {
+                    labels.push(Label::kept(name)?);
+                }
+                return self.set_label_list(&labels);
+            }
+            SetupEdit::Labels(names) => {
+                let labels = labels::replaced(&self.label_list(), names)?;
+                return self.set_label_list(&labels);
+            }
+            _ => {}
         }
         self.check_editable(Part::Setup)?;
         let change = edit.change(&self.read_setting(), radio)?;
@@ -1600,13 +1642,18 @@ impl Model {
     }
 
     fn setting(&self, path: &[&str]) -> Option<String> {
+        let bytes = self.setting_bytes(path)?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn setting_bytes(&self, path: &[&str]) -> Option<Vec<u8>> {
         let lines = self.lines();
         let nodes = parse(&lines);
         let (first, rest) = path.split_first()?;
         let node = rest
             .iter()
             .try_fold(find(&nodes, first)?, |node, key| node.child(key))?;
-        Some(node.text(&lines))
+        Some(node.bytes(&lines))
     }
 }
 
