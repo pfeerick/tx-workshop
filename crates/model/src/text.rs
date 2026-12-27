@@ -5,6 +5,7 @@
 //! A file is kept as its original lines. [`parse`] only builds an index into
 //! them, so whatever nobody edits is written back byte for byte.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 /// One line, with its line ending kept apart so that both survive unchanged.
@@ -258,6 +259,143 @@ pub(crate) fn encode(value: &str, quoted: bool) -> Vec<u8> {
         }
     }
     out.push(b'"');
+    out
+}
+
+/// Sets the value at `path` below the first setting or list item in `lines`,
+/// and adds whatever is missing on the way there. `step` is the indentation of
+/// its direct settings, and `nested` that of everything deeper, for where there
+/// is nothing yet to copy it from.
+pub(crate) fn set_value(
+    lines: &mut Vec<Line>,
+    path: &[&str],
+    value: Vec<u8>,
+    style: &Style,
+    (step, nested): (usize, usize),
+) {
+    let nodes = parse(lines);
+    let Some(mut node) = nodes.first() else {
+        return;
+    };
+    for (depth, key) in path.iter().enumerate() {
+        if let Some(child) = node.child(key) {
+            node = child;
+            continue;
+        }
+        let step = if depth == 0 { step } else { nested };
+        // The last one's column, because a new setting usually follows it.
+        let mut col = node.children.last().map_or(node.col + step, |n| n.col);
+        let mut added = Vec::new();
+        for (index, key) in path[depth..].iter().enumerate() {
+            let mut text = vec![b' '; col];
+            text.extend_from_slice(format!("{key}:").as_bytes());
+            if depth + index + 1 == path.len() {
+                text.push(b' ');
+                text.extend_from_slice(&value);
+            }
+            added.push(style.line(text));
+            col += nested;
+        }
+        // A setting with settings of its own can't have a value too.
+        if let Some(range) = &node.value {
+            lines[node.line].text.truncate(range.start);
+        }
+        let at = place_for(node, key);
+        insert_lines(lines, at, added, style);
+        return;
+    }
+    let text = &mut lines[node.line].text;
+    match &node.value {
+        Some(range) => {
+            text.splice(range.clone(), value);
+        }
+        None => {
+            text.truncate(text.trim_ascii_end().len());
+            text.push(b' ');
+            text.extend(value);
+        }
+    }
+}
+
+/// The line where a new setting goes: numbers in order, anything else last.
+pub(crate) fn place_for(node: &Node, key: &str) -> usize {
+    let number = |key: &str| key.parse::<u32>().ok();
+    let after_it = |child: &&Node| match (child.key.as_deref().and_then(number), number(key)) {
+        (Some(other), Some(new)) => other > new,
+        _ => false,
+    };
+    match node.children.iter().find(after_it) {
+        Some(child) => child.line,
+        None => node.last_line() + 1,
+    }
+}
+
+pub(crate) fn insert_lines(lines: &mut Vec<Line>, at: usize, added: Vec<Line>, style: &Style) {
+    if let Some(before) = at.checked_sub(1).and_then(|index| lines.get_mut(index))
+        && before.ending.is_empty()
+    {
+        before.ending = style.ending;
+    }
+    lines.splice(at..at, added);
+}
+
+/// Indents a setting and everything below it again, keeping each line's own
+/// content.
+pub(crate) fn indent_again(lines: &[Line], col: usize, nested: usize, style: &Style) -> Vec<Line> {
+    fn visit(nodes: &[Node], depth: usize, depths: &mut [Option<(usize, usize)>]) {
+        for node in nodes {
+            depths[node.line].get_or_insert((depth, node.col));
+            visit(&node.children, depth + 1, depths);
+        }
+    }
+    let mut depths = vec![None; lines.len()];
+    visit(&parse(lines), 0, &mut depths);
+    let mut depth = 0;
+    let lines = lines.iter().zip(depths).filter_map(|(line, own)| {
+        let content = match own {
+            Some((own_depth, col)) => {
+                depth = own_depth;
+                &line.text[col..]
+            }
+            None => line.text.trim_ascii(),
+        };
+        let mut text = vec![b' '; col + depth * nested];
+        text.extend_from_slice(content);
+        (!content.is_empty()).then(|| style.line(text))
+    });
+    lines.collect()
+}
+
+/// Settings by their path, such as `curve.type`, without anything that is only
+/// a matter of writing style.
+pub(crate) type Meaning = BTreeMap<String, Vec<u8>>;
+
+/// Gives a value's usual form, or `None` if leaving it out means the same.
+pub(crate) type Normal<'a> = dyn Fn(&str, Vec<u8>) -> Option<Vec<u8>> + 'a;
+
+/// Two settings mean the same if this gives the same for both.
+pub(crate) fn meaning(nodes: &[Node], lines: &[Line], normal: &Normal) -> Meaning {
+    fn visit(nodes: &[Node], prefix: &str, lines: &[Line], normal: &Normal, out: &mut Meaning) {
+        let mut seen: Vec<&str> = Vec::new();
+        // Backwards, because the last of two equal settings counts.
+        for (index, node) in nodes.iter().enumerate().rev() {
+            let position = index.to_string();
+            let key = node.key.as_deref().unwrap_or(&position);
+            if let Some(key) = node.key.as_deref() {
+                if seen.contains(&key) {
+                    continue;
+                }
+                seen.push(key);
+            }
+            let path = format!("{prefix}{key}");
+            visit(&node.children, &format!("{path}."), lines, normal, out);
+            if let Some(value) = normal(&path, decode(node.raw(lines))) {
+                out.insert(path, value);
+            }
+        }
+    }
+    let mut out = Meaning::new();
+    visit(nodes, "", lines, normal, &mut out);
     out
 }
 

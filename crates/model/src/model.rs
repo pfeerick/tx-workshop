@@ -1,95 +1,163 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::{BTreeSet, HashSet};
-use std::fmt;
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::Error;
-use crate::mix::{Item, Mix, MixEdit, MixId, VALUES};
+use crate::input::{
+    INPUT_LINES, INPUT_NAMES, INPUTS, InputEdit, InputLine, InputLineId, MAX_INPUT_LINES,
+    MAX_INPUT_NAME_BYTES, new_input_line,
+};
+use crate::item::{Item, List, ListKind, check_name};
+use crate::mix::{MIXES, Mix, MixEdit, MixId, new_mix, shorten};
 use crate::names::{Source, SourceKind, SourceNames, Stick, SwitchLetter};
+use crate::output::{EXTENDED_LIMITS, OUTPUTS, Output, OutputEdit};
+use crate::part::{Part, PartProblem, ProblemKind};
+use crate::section::{Section, SectionKind};
 use crate::storage::{read_settled, replace};
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
+use crate::{input, mix, output};
 
 pub const CHANNELS: u32 = 32;
 pub const MAX_MIXES: usize = 64;
 
-const MIXES: &str = "mixData";
-
-/// Why a model's mixes can't be edited. The rest of the model can still be read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MixListProblem {
-    /// The file has more than one list of mixes.
-    Repeated,
-    /// The mixes aren't written as an evenly indented list with one item each.
-    NotAList,
-    /// The file is indented with tabs, so its structure is unclear.
-    Tabs,
-}
-
-impl fmt::Display for MixListProblem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            MixListProblem::Repeated => "the model file has more than one list of mixes",
-            MixListProblem::NotAList => {
-                "the model file's mixes aren't written as an evenly indented list"
-            }
-            MixListProblem::Tabs => "the model file is indented with tabs",
-        })
-    }
-}
-
-/// What to do if the mixes in the file were changed since they were read.
+/// What to do if a part that was edited here has changed in the file too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overwrite {
-    /// Write nothing and return [`SaveOutcome::MixesChangedOnDisk`].
+    /// Write nothing and return [`SaveOutcome::ChangedOnDisk`].
     Ask,
-    /// Replace them. Changes to other settings are still kept.
-    ChangedMixes,
+    /// Replace it. Changes to everything else are still kept.
+    ChangedParts,
 }
 
 #[derive(Debug)]
 #[must_use = "the model may not have been saved"]
 pub enum SaveOutcome {
     Saved,
-    /// No mix was changed, so the file was left alone.
+    /// Nothing was changed, so the file was left alone.
     NothingToSave,
-    /// Nothing was written, because the mixes in the file were changed too.
-    /// This is the model as it is in the file now.
-    MixesChangedOnDisk(Box<Model>),
+    /// Nothing was written, because `parts` were changed both here and in the
+    /// file.
+    ChangedOnDisk {
+        /// The model as it is in the file now.
+        on_disk: Box<Model>,
+        parts: Vec<Part>,
+    },
 }
 
 /// How the file compares with what was last read or saved.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiskState {
     Same,
-    /// Something was rewritten, but the mixes mean the same. Saving keeps it.
-    OtherSettingsChanged,
-    MixesChanged,
+    /// Something was rewritten, but nothing that was edited here. Saving keeps
+    /// it.
+    Changed,
+    /// These parts were changed both here and in the file.
+    Conflict(Vec<Part>),
 }
 
-/// A model file, with its mixes ready to edit.
+/// A stretch of the file.
+#[derive(Clone, Debug)]
+enum Block {
+    /// Something that can't be edited.
+    Other(Vec<Line>),
+    List(List),
+    Section(Section),
+}
+
+impl Block {
+    fn lines(&self) -> Vec<Line> {
+        match self {
+            Block::Other(lines) => lines.clone(),
+            Block::List(list) => list.lines(),
+            Block::Section(section) => section.lines.clone(),
+        }
+    }
+
+    fn part(&self) -> Option<Part> {
+        let key = match self {
+            Block::Other(_) => return None,
+            Block::List(list) => list.kind.key,
+            Block::Section(section) => section.kind.key,
+        };
+        KINDS.iter().find(|(_, k)| k.key() == key).map(|(p, _)| *p)
+    }
+
+    fn has_changes(&self) -> bool {
+        match self {
+            Block::Other(_) => false,
+            Block::List(list) => list.has_changes(),
+            Block::Section(section) => section.has_changes(),
+        }
+    }
+
+    /// Whether two copies of a block mean the same, however they are written.
+    fn same(&self, other: &Block) -> bool {
+        match (self, other) {
+            (Block::List(a), Block::List(b)) => a.same(b),
+            (Block::Section(a), Block::Section(b)) => a.same(b),
+            _ => false,
+        }
+    }
+
+    /// Whether `on_disk` still has what this block was read or saved with.
+    fn is_saved_as(&self, on_disk: &Block) -> bool {
+        match (self, on_disk) {
+            (Block::List(a), Block::List(b)) => a.is_saved_as(b),
+            (Block::Section(a), Block::Section(b)) => a.is_saved_as(b),
+            _ => false,
+        }
+    }
+
+    fn replace(&mut self, other: &Block) {
+        match (self, other) {
+            (Block::List(a), Block::List(b)) => a.replace(b),
+            (Block::Section(a), Block::Section(b)) => a.replace(b),
+            _ => {}
+        }
+    }
+}
+
+enum Kind {
+    List(&'static ListKind),
+    Section(&'static SectionKind),
+}
+
+impl Kind {
+    fn key(&self) -> &'static str {
+        match self {
+            Kind::List(kind) => kind.key,
+            Kind::Section(kind) => kind.key,
+        }
+    }
+}
+
+/// Everything in the file that can be edited.
+static KINDS: [(Part, Kind); 5] = [
+    (Part::Mixes, Kind::List(&MIXES)),
+    (Part::Inputs, Kind::List(&INPUT_LINES)),
+    (Part::Inputs, Kind::Section(&INPUT_NAMES)),
+    (Part::Outputs, Kind::Section(&OUTPUTS)),
+    (Part::Outputs, Kind::Section(&EXTENDED_LIMITS)),
+];
+
+/// A model file, with its mixes, inputs and outputs ready to edit.
 ///
-/// Mixes are always in channel order, as the radio writes them. That doesn't
-/// change what they do. The file is only written by [`save`](Model::save), and
-/// stays byte for byte the same apart from its list of mixes.
+/// Mixes are always in channel order and input lines in the order of their
+/// inputs, as the radio writes them. That doesn't change what they do. The file
+/// is only written by [`save`](Model::save), and stays byte for byte the same
+/// apart from what was edited.
 #[derive(Clone, Debug)]
 pub struct Model {
     path: PathBuf,
     /// The file as last read or written.
     disk: Vec<u8>,
-    settings: Vec<Line>,
-    /// Lines before the list's own line.
-    before: Vec<Line>,
-    /// The `mixData:` line, up to the first mix.
-    heading: Vec<Line>,
-    items: Vec<Item>,
-    after: Vec<Line>,
-    saved_items: Vec<Item>,
-    /// Column of `mixData`.
-    base: usize,
-    style: Style,
-    problem: Option<MixListProblem>,
+    /// The file from top to bottom. Always has a block for each of [`KINDS`],
+    /// which is empty if the file doesn't have it or it can't be edited.
+    blocks: Vec<Block>,
+    problems: Vec<PartProblem>,
+    ending: &'static str,
 }
 
 impl Model {
@@ -104,50 +172,63 @@ impl Model {
     pub fn from_bytes(path: impl Into<PathBuf>, bytes: Vec<u8>) -> Model {
         let lines = split_lines(&bytes);
         let nodes = parse(&lines);
-        let style = Style::detect(&lines, &nodes, MIXES);
-        let problem = find_problem(&lines, &nodes);
-        let mut model = Model {
+        let mut problems: Vec<PartProblem> = Vec::new();
+        for (part, kind) in &KINDS {
+            if !problems.iter().any(|problem| problem.part == *part)
+                && let Some(kind) = find_problem(&lines, &nodes, kind)
+            {
+                problems.push(PartProblem { part: *part, kind });
+            }
+        }
+        let mut found = Vec::new();
+        let mut missing = Vec::new();
+        for (part, kind) in &KINDS {
+            let editable = !problems.iter().any(|problem| problem.part == *part);
+            let node = find(&nodes, kind.key()).filter(|_| editable);
+            let style = Style::detect(&lines, &nodes, kind.key());
+            let block = match kind {
+                Kind::List(kind) => Block::List(List::new(kind, &lines, node, style)),
+                Kind::Section(kind) => {
+                    Block::Section(Section::new(kind, &lines, &nodes, node, style))
+                }
+            };
+            match node {
+                Some(node) => found.push((node.line, node.last_line() + 1, block)),
+                None => missing.push(block),
+            }
+        }
+        found.sort_by_key(|(start, ..)| *start);
+        let mut blocks = Vec::new();
+        let mut from = 0;
+        for (start, end, block) in found {
+            blocks.push(Block::Other(lines[from..start].to_vec()));
+            blocks.push(block);
+            from = end;
+        }
+        blocks.push(Block::Other(lines[from..].to_vec()));
+        blocks.extend(missing);
+        Model {
             path: path.into(),
             disk: bytes,
-            settings: lines.clone(),
-            before: Vec::new(),
-            heading: vec![style.line(format!("{MIXES}:").into_bytes())],
-            items: Vec::new(),
-            after: Vec::new(),
-            saved_items: Vec::new(),
-            base: 0,
-            style,
-            problem,
-        };
-        match find(&nodes, MIXES) {
-            Some(list) if problem.is_none() => {
-                let starts: Vec<usize> = list.children.iter().map(|item| item.line).collect();
-                let end = list.last_line() + 1;
-                model.base = list.col;
-                model.before = lines[..list.line].to_vec();
-                let first = starts.first().copied().unwrap_or(end);
-                model.heading = lines[list.line..first].to_vec();
-                for (index, &start) in starts.iter().enumerate() {
-                    let next = starts.get(index + 1).copied().unwrap_or(end);
-                    model.items.push(Item::new(lines[start..next].to_vec()));
-                }
-                model.after = lines[end..].to_vec();
-            }
-            _ => model.before = lines,
+            blocks,
+            problems,
+            ending: Style::detect(&lines, &nodes, "").ending,
         }
-        model.sort();
-        model.saved_items = model.items.clone();
-        model
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Why the mixes can't be edited, if they can't. [`mixes`](Model::mixes) is
-    /// then empty even though the file has some.
-    pub fn mix_list_problem(&self) -> Option<MixListProblem> {
-        self.problem
+    /// Why a part can't be edited, if it can't. The part then reads as empty
+    /// even though the file has something there.
+    pub fn problem(&self, part: Part) -> Option<PartProblem> {
+        self.problems.iter().find(|p| p.part == part).copied()
+    }
+
+    /// [`problem`](Model::problem) for the mixes.
+    pub fn mix_list_problem(&self) -> Option<PartProblem> {
+        self.problem(Part::Mixes)
     }
 
     /// The model's name. May be empty.
@@ -160,14 +241,16 @@ impl Model {
         self.setting(&["semver"])
     }
 
-    /// The numbers of the model's inputs. An input is in use if it has a line.
-    fn inputs(&self) -> BTreeSet<u8> {
-        let nodes = parse(&self.settings);
-        let lines = find(&nodes, "expoData").map_or(&[][..], |list| &list.children);
-        let numbers = lines.iter().filter_map(|line| {
-            match line.child_text(&self.settings, "chn").as_deref() {
+    /// The numbers of the inputs that have a line, counted from 0.
+    fn inputs_in_use(&self) -> BTreeSet<u8> {
+        let lines = self.lines();
+        let nodes = parse(&lines);
+        // Not from the list, which is empty if it can't be edited.
+        let items = find(&nodes, INPUT_LINES.key).map_or(&[][..], |list| &list.children);
+        let numbers = items.iter().filter_map(|item| {
+            match item.child_text(&lines, INPUT_LINES.group).as_deref() {
                 None | Some("") => Some(0),
-                Some(number) => number.parse().ok().filter(|n| *n < 32),
+                Some(number) => number.parse().ok().filter(|n| u32::from(*n) < INPUTS),
             }
         });
         numbers.collect()
@@ -180,7 +263,7 @@ impl Model {
                 .is_some_and(|value| !value.is_empty() && value != unused)
         };
         let mut kinds = vec![SourceKind::None];
-        kinds.extend(self.inputs().into_iter().map(SourceKind::Input));
+        kinds.extend(self.inputs_in_use().into_iter().map(SourceKind::Input));
         kinds.extend(Stick::ALL.map(SourceKind::Stick));
         kinds.extend((1..=2).map(SourceKind::Knob));
         kinds.extend([SourceKind::Min, SourceKind::Max]);
@@ -204,15 +287,16 @@ impl Model {
     /// `radio`. This reads the whole file, so keep the result for a list of
     /// mixes.
     pub fn source_names(&self, radio: &SourceNames) -> SourceNames {
-        let nodes = parse(&self.settings);
+        let lines = self.lines();
+        let nodes = parse(&lines);
         let numbered = |list, setting, count: u8, kind: fn(u8) -> SourceKind| {
-            in_each(&self.settings, &nodes, list, setting).filter_map(move |(number, name)| {
+            in_each(&lines, &nodes, list, setting).filter_map(move |(number, name)| {
                 let number = number.parse().ok().filter(|n| *n < count)?;
                 Some((kind(number), name))
             })
         };
         let in_buttons = |setting| {
-            in_each(&self.settings, &nodes, "customSwitches", setting)
+            in_each(&lines, &nodes, "customSwitches", setting)
                 .map(|(button, text)| (Source::parse(&button).kind, text))
         };
         // The radio's name for a button only counts if the model says so.
@@ -230,19 +314,19 @@ impl Model {
 
     /// The mixes in channel order.
     pub fn mixes(&self) -> Vec<Mix> {
-        self.items.iter().map(Item::view).collect()
+        self.list(&MIXES).items.iter().map(Mix::read).collect()
     }
 
     pub fn mix(&self, id: MixId) -> Option<Mix> {
-        self.items.iter().find(|i| i.id == id).map(Item::view)
+        let mixes = self.list(&MIXES);
+        mixes.index(id.0).map(|i| Mix::read(&mixes.items[i]))
     }
 
     /// Changes one setting of a mix. To change its channel, use
     /// [`move_mix`](Model::move_mix).
     pub fn edit_mix(&mut self, id: MixId, edit: MixEdit) -> Result<(), Error> {
-        self.check_editable()?;
-        let index = self.index(id)?;
-        self.items[index].edit(&edit, &self.style)
+        let (mixes, index) = self.mix_at(id)?;
+        edit.apply(&mut mixes.items[index], &mixes.style)
     }
 
     /// Adds a mix at 100% to a channel, counted from 0. `position` is its place
@@ -253,100 +337,248 @@ impl Model {
         position: usize,
         source: Source,
     ) -> Result<MixId, Error> {
-        self.check_editable()?;
+        self.check_editable(Part::Mixes)?;
         check_channel(channel)?;
         if !source.is_writable() {
             return Err(Error::BadValue("not a source"));
         }
-        if self.items.len() >= MAX_MIXES {
+        let mixes = self.list_mut(&MIXES);
+        if mixes.items.len() >= MAX_MIXES {
             return Err(Error::TooManyMixes);
         }
-        let item = Item::create(&self.style, self.base, channel, &source);
-        let id = item.id;
-        self.insert(item, channel, position);
-        Ok(id)
+        let id = mixes.add(channel, position, &new_mix(&source.to_string()));
+        Ok(MixId(id))
     }
 
     pub fn delete_mix(&mut self, id: MixId) -> Result<(), Error> {
-        self.check_editable()?;
-        let index = self.index(id)?;
-        self.items.remove(index);
+        let (mixes, index) = self.mix_at(id)?;
+        mixes.items.remove(index);
         Ok(())
     }
 
     /// Moves a mix within its channel or to another one. `position` is its place
     /// among that channel's other mixes; anything past the end puts it last.
     pub fn move_mix(&mut self, id: MixId, channel: u32, position: usize) -> Result<(), Error> {
-        self.check_editable()?;
         check_channel(channel)?;
-        let index = self.index(id)?;
-        let mut item = self.items.remove(index);
-        item.set_channel(channel, &self.style);
-        self.insert(item, channel, position);
+        let (mixes, index) = self.mix_at(id)?;
+        mixes.move_to(index, channel, position);
         Ok(())
     }
 
-    /// Takes over the mixes of another copy of the model, and nothing else. Use
-    /// it to pass mixes to and from the simulator's copy.
-    pub fn replace_mixes(&mut self, other: &Model) -> Result<(), Error> {
-        self.check_editable()?;
-        other.check_editable()?;
-        let mut items = self.adapt(&other.items);
-        // Copies of one model share their identifiers, so two could now clash.
-        let mut seen = HashSet::new();
-        for item in &mut items {
-            if !seen.insert(item.id) {
-                item.id = MixId::new();
+    /// The input lines in the order of their inputs.
+    pub fn input_lines(&self) -> Vec<InputLine> {
+        let lines = &self.list(&INPUT_LINES).items;
+        lines.iter().map(InputLine::read).collect()
+    }
+
+    pub fn input_line(&self, id: InputLineId) -> Option<InputLine> {
+        let lines = self.list(&INPUT_LINES);
+        lines.index(id.0).map(|i| InputLine::read(&lines.items[i]))
+    }
+
+    /// Changes one setting of an input line. To change its input, use
+    /// [`move_input_line`](Model::move_input_line).
+    pub fn edit_input_line(&mut self, id: InputLineId, edit: InputEdit) -> Result<(), Error> {
+        let (lines, index) = self.input_line_at(id)?;
+        edit.apply(&mut lines.items[index], &lines.style)
+    }
+
+    /// Adds a line at 100% to an input, counted from 0. `position` is its place
+    /// among that input's lines; anything past the end adds it last.
+    pub fn add_input_line(
+        &mut self,
+        input: u32,
+        position: usize,
+        source: Source,
+    ) -> Result<InputLineId, Error> {
+        self.check_editable(Part::Inputs)?;
+        check_input(input)?;
+        if !source.is_writable() {
+            return Err(Error::BadValue("not a source"));
+        }
+        let lines = self.list_mut(&INPUT_LINES);
+        if lines.items.len() >= MAX_INPUT_LINES {
+            return Err(Error::TooManyInputLines);
+        }
+        let id = lines.add(input, position, &new_input_line(&source.to_string()));
+        Ok(InputLineId(id))
+    }
+
+    /// Deletes a line. An input keeps its name when its last line goes.
+    pub fn delete_input_line(&mut self, id: InputLineId) -> Result<(), Error> {
+        let (lines, index) = self.input_line_at(id)?;
+        lines.items.remove(index);
+        Ok(())
+    }
+
+    /// Moves a line within its input or to another one. `position` is its place
+    /// among that input's other lines; anything past the end puts it last.
+    pub fn move_input_line(
+        &mut self,
+        id: InputLineId,
+        input: u32,
+        position: usize,
+    ) -> Result<(), Error> {
+        check_input(input)?;
+        let (lines, index) = self.input_line_at(id)?;
+        lines.move_to(index, input, position);
+        Ok(())
+    }
+
+    /// The name of an input, counted from 0. Empty if it has none.
+    pub fn input_name(&self, input: u32) -> String {
+        self.section(&INPUT_NAMES).get(&[&input.to_string(), "val"])
+    }
+
+    /// Names an input. An empty name brings back the radio's own.
+    pub fn set_input_name(&mut self, input: u32, name: &str) -> Result<(), Error> {
+        self.check_editable(Part::Inputs)?;
+        check_input(input)?;
+        check_name(
+            name,
+            MAX_INPUT_NAME_BYTES,
+            "an input's name can have up to 4 unaccented letters, digits and symbols",
+        )?;
+        if self.input_name(input) != name {
+            self.section_mut(&INPUT_NAMES)
+                .set(&[&input.to_string(), "val"], name);
+        }
+        Ok(())
+    }
+
+    /// The settings of all output channels, CH1 first. Channels that aren't in
+    /// the file have the default ones.
+    pub fn outputs(&self) -> Vec<Output> {
+        let reader = self.section(&OUTPUTS).reader();
+        (0..CHANNELS)
+            .map(|channel| Output::read(&reader, channel))
+            .collect()
+    }
+
+    /// Changes one setting of an output channel, counted from 0.
+    pub fn edit_output(&mut self, channel: u32, edit: OutputEdit) -> Result<(), Error> {
+        self.check_editable(Part::Outputs)?;
+        check_channel(channel)?;
+        let extended = self.extended_limits();
+        edit.apply(self.section_mut(&OUTPUTS), channel, extended)
+    }
+
+    /// Brings a channel's settings back to those of a new model. It keeps its
+    /// name, as on the radio.
+    pub fn reset_output(&mut self, channel: u32) -> Result<(), Error> {
+        for edit in OutputEdit::defaults() {
+            self.edit_output(channel, edit)?;
+        }
+        Ok(())
+    }
+
+    /// Whether limits can go up to 150% instead of 100%.
+    pub fn extended_limits(&self) -> bool {
+        self.section(&EXTENDED_LIMITS).get(&[]).parse() == Ok(1)
+    }
+
+    /// Limits that are already beyond 100% stay as they are, and the radio
+    /// still obeys them.
+    pub fn set_extended_limits(&mut self, on: bool) -> Result<(), Error> {
+        self.check_editable(Part::Outputs)?;
+        if self.extended_limits() != on {
+            let value = if on { "1" } else { "0" };
+            self.section_mut(&EXTENDED_LIMITS).set(&[], value);
+        }
+        Ok(())
+    }
+
+    /// Takes over one part of another copy of the model, and nothing else. Use
+    /// it to pass edits to and from the simulator's copy.
+    pub fn replace_part(&mut self, part: Part, other: &Model) -> Result<(), Error> {
+        self.check_editable(part)?;
+        other.check_editable(part)?;
+        for block in self.blocks.iter_mut().filter(|b| b.part() == Some(part)) {
+            if let Some(theirs) = other.matching(block) {
+                block.replace(theirs);
             }
         }
-        self.items = items;
         Ok(())
+    }
+
+    /// [`replace_part`](Model::replace_part) for the mixes.
+    pub fn replace_mixes(&mut self, other: &Model) -> Result<(), Error> {
+        self.replace_part(Part::Mixes, other)
     }
 
     /// Undoes what the radio does to every model that it saves. It replaces
     /// controls that it doesn't have with `NONE`, shortens names and drops
     /// settings that it doesn't know. `sent` is the model that the radio was
-    /// given. Mixes that differ from it only in that way become what they were;
-    /// those that a person changed on the radio stay changed.
+    /// given. Mixes, input lines and outputs that differ from it only in that
+    /// way become what they were; those that a person changed on the radio stay
+    /// changed.
     pub fn restore_lost_settings(&mut self, sent: &Model) {
-        let mut sent: Vec<_> = sent.items.iter().collect();
-        for item in &mut self.items {
-            if let Some(index) = (sent.iter()).position(|sent| sent.is_after_saving(item)) {
-                item.lines = self.style.restyle(self.base, &sent.remove(index).lines);
+        for block in &mut self.blocks {
+            let theirs = sent.matching(block);
+            match (block, theirs) {
+                (Block::List(list), Some(Block::List(sent))) => {
+                    let is_after_saving: fn(&Item, &Item) -> bool = if list.kind == &MIXES {
+                        mix::is_after_saving
+                    } else {
+                        input::is_after_saving
+                    };
+                    list.restore(sent, is_after_saving);
+                }
+                (Block::Section(section), Some(Block::Section(sent))) => {
+                    for entry in sent.entries() {
+                        if is_entry_after_saving(sent, section, &entry) {
+                            section.replace_entry(&entry, sent);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
 
-    /// Whether two copies of a model have the same mixes, however they are
-    /// written.
+    /// Whether two copies of a model mean the same in one part, however it is
+    /// written. `false` if either can't be edited.
+    pub fn has_same_part(&self, part: Part, other: &Model) -> bool {
+        self.problem(part).is_none()
+            && other.problem(part).is_none()
+            && (self.blocks.iter().filter(|b| b.part() == Some(part)))
+                .all(|block| other.matching(block).is_some_and(|b| block.same(b)))
+    }
+
+    /// [`has_same_part`](Model::has_same_part) for the mixes.
     pub fn has_same_mixes(&self, other: &Model) -> bool {
-        self.problem.is_none() && other.problem.is_none() && same_meaning(&self.items, &other.items)
+        self.has_same_part(Part::Mixes, other)
+    }
+
+    /// The parts in which two copies of a model differ.
+    pub fn differences(&self, other: &Model) -> Vec<Part> {
+        let mut parts = Part::ALL.to_vec();
+        parts.retain(|part| !self.has_same_part(*part, other));
+        parts
     }
 
     /// Whether there is anything to save.
     pub fn has_changes(&self) -> bool {
-        let lines = |items: &[Item]| -> Vec<Vec<Line>> {
-            items.iter().map(|item| item.lines.clone()).collect()
-        };
-        lines(&self.items) != lines(&self.saved_items)
+        self.blocks.iter().any(Block::has_changes)
     }
 
-    /// The whole file with the edited mixes in it.
+    /// The parts that were edited since the model was read or saved.
+    pub fn changed_parts(&self) -> Vec<Part> {
+        let changed: Vec<_> = (self.blocks.iter())
+            .filter(|block| block.has_changes())
+            .filter_map(Block::part)
+            .collect();
+        let mut parts = Part::ALL.to_vec();
+        parts.retain(|part| changed.contains(part));
+        parts
+    }
+
+    /// The whole file with the edits in it.
     pub fn to_bytes(&self) -> Vec<u8> {
         if !self.has_changes() {
             return self.disk.clone();
         }
-        // The radio leaves an empty list out.
-        let heading = if self.items.is_empty() {
-            &[][..]
-        } else {
-            &self.heading
-        };
-        let lines = (self.before.iter())
-            .chain(heading)
-            .chain(self.items.iter().flat_map(|item| &item.lines))
-            .chain(&self.after);
-        join_lines(lines, self.style.ending)
+        join_lines(self.lines().iter(), self.ending)
     }
 
     /// Compares the file with what was last read or saved.
@@ -355,18 +587,18 @@ impl Model {
         if bytes == self.disk {
             return Ok(DiskState::Same);
         }
-        let on_disk = Model::from_bytes(&self.path, bytes);
-        Ok(if self.mixes_changed_in(&on_disk) {
-            DiskState::MixesChanged
+        let conflicts = self.conflicts(&Model::from_bytes(&self.path, bytes));
+        Ok(if conflicts.is_empty() {
+            DiskState::Changed
         } else {
-            DiskState::OtherSettingsChanged
+            DiskState::Conflict(conflicts)
         })
     }
 
-    /// Writes the mixes to the file.
+    /// Writes the edits to the file.
     ///
-    /// If the radio changed other settings in the meantime, they are kept. If
-    /// it changed the mixes too, `overwrite` decides.
+    /// If the radio changed something else in the meantime, that is kept. If it
+    /// changed a part that was edited here too, `overwrite` decides.
     pub fn save(&mut self, overwrite: Overwrite) -> Result<SaveOutcome, Error> {
         if !self.has_changes() {
             return Ok(SaveOutcome::NothingToSave);
@@ -375,7 +607,7 @@ impl Model {
             Ok(bytes) => bytes,
             Err(Error::Io { source, .. })
                 if source.kind() == io::ErrorKind::NotFound
-                    && overwrite == Overwrite::ChangedMixes =>
+                    && overwrite == Overwrite::ChangedParts =>
             {
                 let bytes = self.to_bytes();
                 replace(&self.path, &bytes, None)?;
@@ -391,18 +623,15 @@ impl Model {
             return Ok(SaveOutcome::Saved);
         }
         let mut merged = Model::from_bytes(&self.path, on_disk);
-        if overwrite == Overwrite::Ask
-            && self.mixes_changed_in(&merged)
-            && !self.has_same_mixes(&merged)
-        {
-            return Ok(SaveOutcome::MixesChangedOnDisk(Box::new(merged)));
+        let parts = self.conflicts(&merged);
+        if overwrite == Overwrite::Ask && !parts.is_empty() {
+            let on_disk = Box::new(merged);
+            return Ok(SaveOutcome::ChangedOnDisk { on_disk, parts });
         }
-        merged.check_editable()?;
-        let ids: Vec<MixId> = self.items.iter().map(|item| item.id).collect();
-        merged.items = merged.adapt(&self.items);
-        for (item, id) in merged.items.iter_mut().zip(ids) {
-            item.id = id;
+        for part in self.changed_parts() {
+            merged.replace_part(part, self)?;
         }
+        merged.keep_ids(self);
         let bytes = merged.to_bytes();
         if bytes != merged.disk {
             replace(&self.path, &bytes, Some(&merged.disk))?;
@@ -412,72 +641,134 @@ impl Model {
         Ok(SaveOutcome::Saved)
     }
 
+    /// The parts that were changed here and also, in another way, in the file.
+    fn conflicts(&self, on_disk: &Model) -> Vec<Part> {
+        let is_saved = |part| {
+            on_disk.problem(part).is_none()
+                && (self.blocks.iter().filter(|b| b.part() == Some(part))).all(|block| {
+                    on_disk
+                        .matching(block)
+                        .is_some_and(|b| block.is_saved_as(b))
+                })
+        };
+        let mut parts = self.changed_parts();
+        parts.retain(|part| !is_saved(*part) && !self.has_same_part(*part, on_disk));
+        parts
+    }
+
+    fn keep_ids(&mut self, other: &Model) {
+        for block in &mut self.blocks {
+            if let Some(Block::List(theirs)) = other.matching(block)
+                && let Block::List(list) = block
+            {
+                list.keep_ids(theirs);
+            }
+        }
+    }
+
     fn mark_saved(&mut self, bytes: Vec<u8>) {
-        self.settings = split_lines(&bytes);
         self.disk = bytes;
-        self.saved_items = self.items.clone();
+        for block in &mut self.blocks {
+            match block {
+                Block::Other(_) => {}
+                Block::List(list) => list.mark_saved(),
+                Block::Section(section) => section.mark_saved(),
+            }
+        }
     }
 
-    fn mixes_changed_in(&self, on_disk: &Model) -> bool {
-        self.problem != on_disk.problem || !same_meaning(&self.saved_items, &on_disk.items)
+    /// The same block in this copy of the model.
+    fn matching(&self, block: &Block) -> Option<&Block> {
+        self.blocks.iter().find(|own| match (own, block) {
+            (Block::List(a), Block::List(b)) => a.kind == b.kind,
+            (Block::Section(a), Block::Section(b)) => a.kind == b.kind,
+            _ => false,
+        })
     }
 
-    /// Lays out another model's mixes like this file. A mix that is already
-    /// here is kept as it is written here.
-    fn adapt(&self, items: &[Item]) -> Vec<Item> {
-        let mut own: Vec<_> = self.items.iter().map(|i| (i.meaning(), i)).collect();
-        items
-            .iter()
-            .map(|item| {
-                let meaning = item.meaning();
-                match own.iter().position(|(m, _)| *m == meaning) {
-                    Some(index) => own.remove(index).1.clone(),
-                    None => Item {
-                        id: item.id,
-                        lines: self.style.restyle(self.base, &item.lines),
-                    },
-                }
-            })
-            .collect()
+    fn list(&self, kind: &ListKind) -> &List {
+        let mut lists = self.blocks.iter().filter_map(|block| match block {
+            Block::List(list) if list.kind == kind => Some(list),
+            _ => None,
+        });
+        lists.next().expect("a model has every list")
     }
 
-    fn insert(&mut self, item: Item, channel: u32, position: usize) {
-        let channel_of = |item: &Item| item.channel().unwrap_or(u32::MAX);
-        let start = self.items.partition_point(|i| channel_of(i) < channel);
-        let end = self.items.partition_point(|i| channel_of(i) <= channel);
-        let index = start + position.min(end - start);
-        self.items.insert(index, item);
+    fn list_mut(&mut self, kind: &ListKind) -> &mut List {
+        let mut lists = self.blocks.iter_mut().filter_map(|block| match block {
+            Block::List(list) if list.kind == kind => Some(list),
+            _ => None,
+        });
+        lists.next().expect("a model has every list")
     }
 
-    fn sort(&mut self) {
-        // Lines of the same channel keep their order, which matters.
-        self.items
-            .sort_by_cached_key(|item| item.channel().unwrap_or(u32::MAX));
+    fn section(&self, kind: &SectionKind) -> &Section {
+        let mut sections = self.blocks.iter().filter_map(|block| match block {
+            Block::Section(section) if section.kind == kind => Some(section),
+            _ => None,
+        });
+        sections.next().expect("a model has every section")
     }
 
-    fn check_editable(&self) -> Result<(), Error> {
-        self.problem.map_or(Ok(()), |p| Err(Error::MixList(p)))
+    fn section_mut(&mut self, kind: &SectionKind) -> &mut Section {
+        let mut sections = self.blocks.iter_mut().filter_map(|block| match block {
+            Block::Section(section) if section.kind == kind => Some(section),
+            _ => None,
+        });
+        sections.next().expect("a model has every section")
     }
 
-    fn index(&self, id: MixId) -> Result<usize, Error> {
-        self.items
-            .iter()
-            .position(|item| item.id == id)
-            .ok_or(Error::NoSuchMix)
+    fn mix_at(&mut self, id: MixId) -> Result<(&mut List, usize), Error> {
+        self.check_editable(Part::Mixes)?;
+        let mixes = self.list_mut(&MIXES);
+        let index = mixes.index(id.0).ok_or(Error::NoSuchMix)?;
+        Ok((mixes, index))
+    }
+
+    fn input_line_at(&mut self, id: InputLineId) -> Result<(&mut List, usize), Error> {
+        self.check_editable(Part::Inputs)?;
+        let lines = self.list_mut(&INPUT_LINES);
+        let index = lines.index(id.0).ok_or(Error::NoSuchInputLine)?;
+        Ok((lines, index))
+    }
+
+    fn check_editable(&self, part: Part) -> Result<(), Error> {
+        self.problem(part)
+            .map_or(Ok(()), |problem| Err(Error::NotEditable(problem)))
+    }
+
+    /// The whole file with the edits in it.
+    fn lines(&self) -> Vec<Line> {
+        self.blocks.iter().flat_map(Block::lines).collect()
     }
 
     fn setting(&self, path: &[&str]) -> Option<String> {
-        let nodes = parse(&self.settings);
+        let lines = self.lines();
+        let nodes = parse(&lines);
         let (first, rest) = path.split_first()?;
         let node = rest
             .iter()
             .try_fold(find(&nodes, first)?, |node, key| node.child(key))?;
-        Some(node.text(&self.settings))
+        Some(node.text(&lines))
     }
 }
 
-fn same_meaning(a: &[Item], b: &[Item]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.meaning() == b.meaning())
+/// Whether `saved` has what the radio makes of an entry of `sent` when it saves
+/// it without anyone having changed it.
+fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str) -> bool {
+    let Ok(number) = entry.parse() else {
+        return false;
+    };
+    if sent.kind == &OUTPUTS {
+        let read = |section: &Section| Output::read(&section.reader(), number);
+        output::is_after_saving(&read(sent), &read(saved))
+    } else if sent.kind == &INPUT_NAMES {
+        let mut name = sent.get(&[entry, "val"]);
+        shorten(&mut name, MAX_INPUT_NAME_BYTES);
+        name == saved.get(&[entry, "val"])
+    } else {
+        false
+    }
 }
 
 fn check_channel(channel: u32) -> Result<(), Error> {
@@ -488,34 +779,32 @@ fn check_channel(channel: u32) -> Result<(), Error> {
     }
 }
 
-fn find_problem(lines: &[Line], nodes: &[Node]) -> Option<MixListProblem> {
+fn check_input(input: u32) -> Result<(), Error> {
+    if input < INPUTS {
+        Ok(())
+    } else {
+        Err(Error::BadValue("an input must be from 1 to 32"))
+    }
+}
+
+fn find_problem(lines: &[Line], nodes: &[Node], kind: &Kind) -> Option<ProblemKind> {
     let tabs = |line: &Line| {
         let text = &line.text;
         let indent = text.len() - text.trim_ascii_start().len();
         indent < text.len() && text[..indent].contains(&b'\t')
     };
     if lines.iter().any(tabs) {
-        return Some(MixListProblem::Tabs);
+        return Some(ProblemKind::Tabs);
     }
-    let mut lists = nodes.iter().filter(|n| n.key.as_deref() == Some(MIXES));
-    let list = lists.next()?;
-    if lists.next().is_some() {
-        return Some(MixListProblem::Repeated);
+    let mut same = nodes
+        .iter()
+        .filter(|n| n.key.as_deref() == Some(kind.key()));
+    let node = same.next()?;
+    if same.next().is_some() {
+        return Some(ProblemKind::Repeated);
     }
-    // Uneven columns make it unclear what belongs to which mix, and moving such
-    // lines around could change that.
-    let aligned = |nodes: &[Node]| nodes.windows(2).all(|pair| pair[0].col == pair[1].col);
-    let is_setting = |node: &Node| match node.key.as_deref() {
-        Some(key) => node.children.is_empty() || !VALUES.contains(&key),
-        None => false,
-    };
-    let is_mix = |item: &Node| {
-        item.is_item()
-            && item.value.is_none()
-            && aligned(&item.children)
-            && item.children.iter().all(is_setting)
-    };
-    let is_list =
-        list.value.is_none() && aligned(&list.children) && list.children.iter().all(is_mix);
-    (!is_list).then_some(MixListProblem::NotAList)
+    match kind {
+        Kind::List(kind) => List::problem(kind, node),
+        Kind::Section(kind) => Section::problem(kind, node),
+    }
 }
