@@ -62,9 +62,7 @@ impl WorkingCard {
             std::thread::sleep(Duration::from_millis(20));
         }
         match radio.stop() {
-            // The V16's module never finishes switching off, but it has saved
-            // by the time that this gives up on it.
-            Err(Error::TimedOut(_)) | Ok(()) if self.is_filled() => Ok(()),
+            Ok(()) if self.is_filled() => Ok(()),
             Ok(()) => Err(Error::TimedOut("making the card")),
             Err(error) => Err(error),
         }

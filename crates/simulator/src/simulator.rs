@@ -162,7 +162,7 @@ impl Simulator {
     }
 
     /// Which of the buttons SW1 to SW6 are on, updated with the channels. Empty
-    /// if the module can't tell.
+    /// if the module can't tell. The GX12 has SD and SA after them.
     pub fn buttons(&self) -> Vec<bool> {
         self.latest.lock().unwrap().buttons.clone()
     }
@@ -190,7 +190,8 @@ impl Simulator {
         self.send(Command::Switch(i32::from(switch.0), position as i32))
     }
 
-    /// Presses or releases one of the buttons SW1 to SW6, counted from 0.
+    /// Presses or releases one of the buttons of [`buttons`](Self::buttons),
+    /// counted from 0.
     pub fn set_button(&self, button: u8, down: bool) -> Result<()> {
         self.send(Command::Button(button, down))
     }
@@ -376,6 +377,7 @@ impl Radio {
             let wait = REFRESH.saturating_sub(refreshed.elapsed());
             match commands.recv_timeout(wait) {
                 Ok(Command::Stop(reply)) => {
+                    self.shared.start_stopping();
                     let result = self.call("simuStop", ());
                     let _ = reply.send(result);
                     return Ok(());

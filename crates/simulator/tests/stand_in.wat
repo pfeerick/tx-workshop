@@ -9,7 +9,8 @@
 ;; MODELS/saved.txt from that thread, through a file that simuStart opened.
 ;; Pressing one of its two buttons turns it on and the other off.
 ;;
-;; Key 1 fails on purpose, and key 2 makes the thread wait for ever.
+;; Key 1 fails on purpose, and key 2 makes the thread wait for ever. After key 5,
+;; simuStop draws until key 1 has been pressed and released.
 (module
   (import "env" "memory" (memory 2 32768 shared))
   (import "env" "simuGetAnalog" (func $analog (param i32) (result i32)))
@@ -28,7 +29,7 @@
 
   ;; 0 stop request, 4 thread ended, 8 switch SA, 12 screen copied, 16 file,
   ;; 20 wait for ever, 24 never changes, 32 write list, 40 bytes written,
-  ;; 44 the button that is on
+  ;; 44 the button that is on, 48 draws when it stops, 52 key 1 since then
   (data (i32.const 64) "MODELS/saved.txt")
   (data (i32.const 96) "saved by the stand-in")
   (data (i32.const 128) "started\00")
@@ -99,6 +100,11 @@
         (then (drop (memory.atomic.wait32 (i32.const 24) (i32.const 0) (i64.const -1)))))
       (drop (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const 2000000)))
       (br_if $run (i32.eqz (i32.atomic.load (i32.const 0)))))
+    (if (i32.atomic.load (i32.const 48))
+      (then (loop $leave
+        (call $lcd_notify)
+        (drop (memory.atomic.wait32 (i32.const 24) (i32.const 0) (i64.const 2000000)))
+        (br_if $leave (i32.ne (i32.atomic.load (i32.const 52)) (i32.const 2))))))
     (i32.store (i32.const 32) (i32.const 96))
     (i32.store (i32.const 36) (i32.const 21))
     (if (call $fd_write (i32.load (i32.const 16)) (i32.const 32) (i32.const 1) (i32.const 40))
@@ -108,7 +114,15 @@
     (drop (memory.atomic.notify (i32.const 4) (i32.const 1))))
 
   (func (export "simuSetKey") (param i32 i32)
-    (if (i32.eq (local.get 0) (i32.const 1)) (then unreachable))
+    (if (i32.eq (local.get 0) (i32.const 1))
+      (then
+        (if (i32.eqz (i32.atomic.load (i32.const 0))) (then unreachable))
+        (if (local.get 1)
+          (then (i32.atomic.store (i32.const 52) (i32.const 1)))
+          (else (if (i32.atomic.load (i32.const 52))
+            (then (i32.atomic.store (i32.const 52) (i32.const 2))))))))
+    (if (i32.eq (local.get 0) (i32.const 5))
+      (then (i32.atomic.store (i32.const 48) (i32.const 1))))
     (if (i32.eq (local.get 0) (i32.const 2))
       (then (i32.atomic.store (i32.const 20) (i32.const 1))))
     (if (i32.eq (local.get 0) (i32.const 4)) (then (call $future (i32.const 0)))))

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The buttons SW1 and so on, which each model sets up for itself.
+//! The buttons SW1 and so on, which each model sets up for itself. On the GX12,
+//! SA and SD can be set up like them.
 
 use crate::codes::codes;
 use crate::error::Error;
 use crate::item::check_name;
 use crate::mix::shorten;
+use crate::names::SwitchLetter;
 use crate::radios::RadioType;
 use crate::section::{Layout, Reader, Section, SectionKind, plain_number};
 
@@ -21,7 +23,11 @@ pub(crate) const BUTTON_DATA: SectionKind = SectionKind {
     amounts: &[],
     written_by_radio: &["state"],
     normal: |path, text| {
+        let is_switch = !path.starts_with("SW");
         let usual = match path.split_once('.') {
+            Some((_, "type")) if is_switch => "GLOBAL",
+            Some((_, "group")) if is_switch => "0",
+            Some((_, "start")) if is_switch => "START_PREVIOUS",
             Some((_, "type")) => "2POS",
             Some((_, "group")) => "1",
             Some(("SW1", "start")) => "START_ON",
@@ -85,6 +91,10 @@ codes! {
 pub struct Button {
     /// Counted from 1.
     pub number: u8,
+    /// The switch that this is, if it isn't one of SW1 and so on. Conditions and
+    /// sources use its own name, however it is set up. With
+    /// [`ButtonKind::Radio`], it is as the settings say in `switchConfig`.
+    pub switch: Option<SwitchLetter>,
     pub name: String,
     pub kind: Option<ButtonKind>,
     /// Pressing a button turns the others in its group off. 0 is no group.
@@ -92,19 +102,30 @@ pub struct Button {
     pub start: Option<ButtonStart>,
 }
 
+/// The name in the file.
+fn entry(number: u8, switch: Option<SwitchLetter>) -> String {
+    switch.map_or_else(|| format!("SW{number}"), |switch| switch.to_string())
+}
+
 impl Button {
-    fn read(buttons: &Reader, number: u8) -> Button {
-        let entry = format!("SW{number}");
+    fn read(buttons: &Reader, number: u8, radio: &RadioType) -> Button {
+        let switch = radio.button_switch(number);
+        let entry = entry(number, switch);
         let text = |key, usual: &str| match buttons.get(&[&entry, key]) {
             text if text.is_empty() => usual.to_owned(),
             text => text,
         };
-        let start = if number == 1 { "START_ON" } else { "START_OFF" };
+        let (kind, group, start) = match (switch, number) {
+            (Some(_), _) => ("GLOBAL", "0", "START_PREVIOUS"),
+            (None, 1) => ("2POS", "1", "START_ON"),
+            (None, _) => ("2POS", "1", "START_OFF"),
+        };
         Button {
             number,
+            switch,
             name: text("name", ""),
-            kind: ButtonKind::parse(&text("type", "2POS")),
-            group: (text("group", "1").parse().ok()).filter(|group| *group <= BUTTON_GROUPS),
+            kind: ButtonKind::parse(&text("type", kind)),
+            group: (text("group", group).parse().ok()).filter(|group| *group <= BUTTON_GROUPS),
             start: ButtonStart::parse(&text("start", start)),
         }
     }
@@ -135,8 +156,8 @@ pub enum ButtonEdit {
 
 pub(crate) fn read(buttons: &Section, radio: &RadioType) -> Vec<Button> {
     let reader = buttons.reader();
-    (1..=radio.buttons)
-        .map(|number| Button::read(&reader, number))
+    (1..=radio.button_count())
+        .map(|number| Button::read(&reader, number, radio))
         .collect()
 }
 
@@ -224,7 +245,7 @@ pub(crate) fn edit(
         }
     }
     for (before, after) in before.iter().zip(&after) {
-        let entry = format!("SW{}", after.number);
+        let entry = entry(after.number, after.switch);
         let code = |button: &Button| {
             [
                 ("name", Some(button.name.clone())),
@@ -270,12 +291,19 @@ pub(crate) fn set_always_on(
 
 /// Whether `saved` has what the radio makes of a button of `sent` when it saves
 /// it without anyone having changed it.
-pub(crate) fn is_after_saving(sent: &Section, saved: &Section, entry: &str) -> bool {
-    let Some(number) = entry.strip_prefix("SW").and_then(|n| n.parse().ok()) else {
+pub(crate) fn is_after_saving(
+    sent: &Section,
+    saved: &Section,
+    entry: &str,
+    radio: &RadioType,
+) -> bool {
+    let mut numbers = 1..=radio.button_count();
+    let is_entry = |number: &u8| self::entry(*number, radio.button_switch(*number)) == entry;
+    let Some(number) = numbers.find(is_entry) else {
         return false;
     };
-    let mut given = Button::read(&sent.reader(), number);
-    let view = Button::read(&saved.reader(), number);
+    let mut given = Button::read(&sent.reader(), number, radio);
+    let view = Button::read(&saved.reader(), number, radio);
     shorten(&mut given.name, MAX_BUTTON_NAME_BYTES);
     // This is what it makes of settings that it doesn't know.
     given.group = given.group.or(Some(1));

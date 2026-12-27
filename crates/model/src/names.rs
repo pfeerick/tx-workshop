@@ -70,7 +70,7 @@ impl Stick {
 }
 
 /// SA to SR. No radio but the largest has them all.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SwitchLetter {
     A,
     B,
@@ -1059,6 +1059,12 @@ mod tests {
             ("t22", "P3 EXT3 JSx SR FL1"),
             ("tx16s", "SL3 SK SW1 GR1 gv(12)"),
             ("tx16smk3", "P3 EXT3 JSx SK"),
+            ("gx12", "SW7 P3 FL1 gv(9) gv(14) tele(40)"),
+            ("n14", "P3 SW1 FL1 tele(40)"),
+            ("x7access", "SE SG gv(9)"),
+            ("x9d+2019", "P3 SW1 gv(9)"),
+            ("commando8", "P1 SE SL1 tele(59)"),
+            ("mt12", "Rud SE gv(9)"),
         ] {
             for name in missing.split(' ') {
                 let support = Source::parse(name).support(find(board));
@@ -1070,6 +1076,12 @@ mod tests {
             ("pl18", "T8 SL2 P3"),
             ("t22", "SK SL SL3 SL4 tele(70)"),
             ("tx16s", "FL1 EXT4"),
+            ("gx12", "SA SD SH SW6 SL2 gv(8) tele(39)"),
+            ("n14", "gv(14) SL1 SF"),
+            ("x7access", "SD SF SH"),
+            ("x9d+2019", "tele(59) SL1 SI"),
+            ("x9e", "P3 SL4 SR"),
+            ("mt12", "FL1 P3 T5 ST"),
         ] {
             for name in kept.split(' ') {
                 let support = Source::parse(name).support(find(board));

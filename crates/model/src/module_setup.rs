@@ -8,7 +8,7 @@ use std::ops::RangeInclusive;
 use crate::codes::codes;
 use crate::error::Error;
 use crate::item::normal_number;
-use crate::module_type::{ModuleType, SpeedOrder};
+use crate::module_type::ModuleType;
 use crate::multi_protocol::{
     DSM, MAX_UNKNOWN_SUBTYPE, MultiProtocol, ProtocolOption, binds_on_channel, max_receiver,
 };
@@ -511,7 +511,11 @@ impl ModuleSetup {
             S::PulseDelay => Some(SettingValues::Range(PPM_DELAYS)),
             S::RefreshRate => Some(SettingValues::Range(-33..=20)),
             S::Speed if self.place == Module::Internal => None,
-            S::Speed => Some(speeds(hardware.radio)),
+            S::Speed => {
+                let speeds = hardware.radio.external_speeds().into_iter();
+                let choices = speeds.map(|(number, name)| (number, name.to_owned()));
+                Some(SettingValues::Choices(choices.collect()))
+            }
             S::LowPower
             | S::IsPulsePositive
             | S::IsNotInverted
@@ -714,25 +718,6 @@ fn dsm_bit(setting: ModuleSetting) -> Option<i32> {
         ModuleSetting::DsmCloned => Some(4),
         _ => None,
     }
-}
-
-/// The speeds that a radio offers for a module in the bay. Which number stands
-/// for which speed differs from radio to radio, as seen on their simulated
-/// screens. The radios with fewer global variables don't keep number 4, whichever
-/// speed it is.
-fn speeds(radio: &RadioType) -> SettingValues {
-    let names = ["115k", "400k", "921k", "1.87M", "3.75M", "5.25M"];
-    let keeps_all = radio.sensors > 60;
-    let number = |index: i32| match radio.modules.speeds {
-        SpeedOrder::From115k => index,
-        SpeedOrder::From400k => (index + 5) % 6,
-    };
-    let speeds = (0..).zip(names).filter_map(|(index, name)| {
-        let number = number(index);
-        let is_offered = keeps_all || (index < 5 && number != 4);
-        is_offered.then(|| (number, name.to_owned()))
-    });
-    SettingValues::Choices(speeds.collect())
 }
 
 /// One change to a transmitter module.
@@ -1068,9 +1053,8 @@ pub(crate) fn is_after_saving(
             "mod.crsf.crsfArmingTrigger" => {
                 is_gone && Switch::parse(&text).support(radio) != Support::Available
             }
-            // See `speeds`.
             "mod.crsf.telemetryBaudrate" => {
-                radio.sensors <= 60
+                radio.drops_speed_4()
                     && text == "4"
                     && saved.get(&[entry, "mod", "crsf", "telemetryBaudrate"]) == "3"
             }
@@ -1086,10 +1070,10 @@ mod tests {
     fn names(board: &str) -> Vec<(i32, String)> {
         let mut radios = RadioType::DESCRIBED.iter();
         let radio = radios.find(|radio| radio.board == board).unwrap();
-        match speeds(radio) {
-            SettingValues::Choices(choices) => choices,
-            _ => Vec::new(),
-        }
+        let speeds = radio.external_speeds().into_iter();
+        speeds
+            .map(|(number, name)| (number, name.to_owned()))
+            .collect()
     }
 
     /// What the simulated radios showed for number 0 in the file (2026-12-27).
@@ -1131,16 +1115,8 @@ mod tests {
         let radios = radios.filter(|radio| radio.modules.has_ppm_trainer_in_bay);
         let mut boards: Vec<_> = radios.map(|radio| radio.board).collect();
         boards.sort_unstable();
-        let expected = [
-            "f16",
-            "t15",
-            "t16",
-            "t18",
-            "tx16s",
-            "x10",
-            "x10express",
-            "x12s",
-        ];
-        assert_eq!(boards, expected);
+        let expected = "boxer f16 gx12 mt12 pocket t12max t14 t15 t16 t18 tx12mk2 tx16s v14 \
+                        v14lcd x10 x10express x12s x7access x9d+2019 x9e zorro";
+        assert_eq!(boards.join(" "), expected);
     }
 }

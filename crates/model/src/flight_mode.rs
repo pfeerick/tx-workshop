@@ -175,7 +175,7 @@ impl FlightMode {
 /// the order of [`TRIMS`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FlightModeEdit {
-    /// Up to [`MAX_FLIGHT_MODE_NAME_BYTES`] letters.
+    /// Up to [`RadioType::flight_mode_name_bytes`] letters.
     Name(String),
     /// Not for FM0.
     Switch(Switch),
@@ -215,8 +215,9 @@ impl FlightModeEdit {
             FlightModeEdit::Name(name) => {
                 check_name(
                     name,
-                    MAX_FLIGHT_MODE_NAME_BYTES,
-                    "a flight mode's name can have up to 10 unaccented letters, digits and symbols",
+                    radio.flight_mode_name_bytes,
+                    "a flight mode's name is too long for the radio, or has something else than \
+                     unaccented letters, digits and symbols",
                 )?;
                 ("name", (name.clone(), *name == now.name))
             }
@@ -287,6 +288,6 @@ pub(crate) fn is_after_saving(
     // The radio drops trims that it doesn't have.
     let used = usize::from(radio.trims).min(TRIMS);
     given.trims[used..].copy_from_slice(&view.trims[used..]);
-    shorten(&mut given.name, MAX_FLIGHT_MODE_NAME_BYTES);
+    shorten(&mut given.name, radio.flight_mode_name_bytes);
     given == view
 }
