@@ -27,6 +27,7 @@ mod labels;
 mod logical_switches;
 mod mix_editor;
 mod mix_table;
+mod mixer_scripts;
 mod model_picker;
 mod model_settings;
 mod models;

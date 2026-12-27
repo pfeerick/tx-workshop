@@ -88,6 +88,20 @@ impl TestCard {
         fs::read_to_string(self.path()).unwrap()
     }
 
+    /// Puts two mixer scripts on the card and has the model run them. Only
+    /// running the second would tell what it asks for.
+    pub fn add_scripts(&self) {
+        let folder = self.folder.join("SCRIPTS/MIXES");
+        fs::create_dir_all(&folder).unwrap();
+        let gain = "local inputs = { { \"Src\", SOURCE }, { \"Gain\", VALUE, 0, 200, 100 } }\n\
+                    return { input = inputs, output = { \"OutA\" }, run = run }\n";
+        fs::write(folder.join("gain.lua"), gain).unwrap();
+        fs::write(folder.join("odd.lua"), "return make()\n").unwrap();
+        let scripts = "scriptsData:\n   0:\n      file: \"gain\"\n      name: \"Tail\"\n   1:\n      \
+                       file: \"odd\"\n      name: \"\"\n";
+        self.write(&format!("{}{scripts}", self.read()));
+    }
+
     /// Changes the radio's settings.
     pub fn change_radio(&self, from: &str, to: &str) {
         let path = self.folder.join("RADIO/radio.yml");
