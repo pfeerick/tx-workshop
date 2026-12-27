@@ -5,6 +5,7 @@
 //! The controls are those of <https://sim.edgetx.org/radios.json>, in its
 //! order, which is how the simulator modules number them.
 
+use crate::module_type::{Access, ModuleBay, ModuleSupport, ModuleType};
 use crate::names::{Knob, Stick};
 use crate::radios::SwitchType::{
     None as Off, ThreePositions as Three, Toggle as Spring, TwoPositions as Two,
@@ -37,7 +38,33 @@ const RADIO: RadioType = RadioType {
     timer_name_bytes: 8,
     keys: &[],
     screen: (480, 272),
+    modules: ONLY_CROSSFIRE,
     simulator_address: "",
+};
+
+const ONLY_CROSSFIRE: ModuleSupport = ModuleSupport {
+    internal: &[ModuleType::Crossfire],
+    usual_internal: Some(ModuleType::Crossfire),
+    bay: ModuleBay::Standard,
+    access: Access::Never,
+};
+/// The firmware of these runs on radios with many different built-in modules.
+const MANY_MODULES: ModuleSupport = ModuleSupport {
+    internal: &[
+        ModuleType::Crossfire,
+        ModuleType::Multi,
+        ModuleType::XjtPxx1,
+        ModuleType::IsrmPxx2,
+    ],
+    usual_internal: Some(ModuleType::Multi),
+    bay: ModuleBay::Standard,
+    access: Access::ThroughAuxPort,
+};
+/// The built-in modules of several Flysky radios.
+const FLYSKY_OR_CROSSFIRE: ModuleSupport = ModuleSupport {
+    internal: &[ModuleType::FlyskyAfhds3, ModuleType::Crossfire],
+    usual_internal: Some(ModuleType::FlyskyAfhds3),
+    ..ONLY_CROSSFIRE
 };
 
 const EXIT_AND_ENTER: &[(&str, u8)] = &[("EXIT", 1), ("Enter", 2)];
@@ -128,6 +155,7 @@ pub static F16: RadioType = RadioType {
     knobs: WITH_SIX_POSITIONS,
     trims: 6,
     keys: TWO_PAGE_KEYS_AND_RTN,
+    modules: MANY_MODULES,
     simulator_address: simulator!("f16"),
     ..RADIO
 };
@@ -142,6 +170,7 @@ pub static EL18: RadioType = RadioType {
     can_lock_keys: false,
     keys: EXIT_AND_ENTER,
     screen: (320, 480),
+    modules: FLYSKY_OR_CROSSFIRE,
     simulator_address: simulator!("el18"),
     ..RADIO
 };
@@ -159,6 +188,15 @@ pub static NB4_PLUS: RadioType = RadioType {
     can_lock_keys: false,
     keys: EXIT_AND_ENTER,
     screen: (320, 480),
+    modules: ModuleSupport {
+        internal: &[
+            ModuleType::FlyskyAfhds3,
+            ModuleType::Crossfire,
+            ModuleType::Multi,
+        ],
+        usual_internal: Some(ModuleType::Multi),
+        ..ONLY_CROSSFIRE
+    },
     simulator_address: simulator!("nb4p"),
     ..RADIO
 };
@@ -173,6 +211,11 @@ pub static NV14: RadioType = RadioType {
     can_lock_keys: false,
     keys: EXIT_AND_ENTER,
     screen: (320, 480),
+    modules: ModuleSupport {
+        internal: &[ModuleType::FlyskyAfhds2a],
+        usual_internal: Some(ModuleType::FlyskyAfhds2a),
+        ..ONLY_CROSSFIRE
+    },
     simulator_address: simulator!("nv14"),
     ..RADIO
 };
@@ -196,6 +239,12 @@ pub static PA01: RadioType = RadioType {
         ("MDL", 11),
     ],
     screen: (320, 240),
+    modules: ModuleSupport {
+        usual_internal: Some(ModuleType::Crossfire),
+        bay: ModuleBay::Small,
+        access: Access::Always,
+        ..FLYSKY_OR_CROSSFIRE
+    },
     simulator_address: simulator!("pa01"),
     ..RADIO
 };
@@ -218,6 +267,11 @@ pub static PL18: RadioType = RadioType {
     can_mute_amplifier: false,
     can_lock_keys: false,
     screen: (480, 320),
+    modules: ModuleSupport {
+        internal: &[ModuleType::Multi],
+        usual_internal: Some(ModuleType::Multi),
+        ..ONLY_CROSSFIRE
+    },
     simulator_address: simulator!("pl18"),
     ..RADIO
 };
@@ -244,6 +298,11 @@ pub static PL18EV: RadioType = RadioType {
     can_mute_amplifier: false,
     can_lock_keys: false,
     screen: (480, 320),
+    modules: ModuleSupport {
+        internal: &[],
+        usual_internal: None,
+        ..ONLY_CROSSFIRE
+    },
     simulator_address: simulator!("pl18ev"),
     ..RADIO
 };
@@ -266,6 +325,7 @@ pub static PL18U: RadioType = RadioType {
     can_lock_keys: false,
     keys: EXIT_AND_ENTER,
     screen: (480, 320),
+    modules: FLYSKY_OR_CROSSFIRE,
     simulator_address: simulator!("pl18u"),
     ..RADIO
 };
@@ -288,6 +348,11 @@ pub static ST16: RadioType = RadioType {
     has_lights: true,
     keys: &[("EXIT", 1), ("PAGE", 4), ("Enter", 2)],
     screen: (480, 320),
+    modules: ModuleSupport {
+        internal: &[ModuleType::FlyskyAfhds3],
+        usual_internal: None,
+        ..ONLY_CROSSFIRE
+    },
     simulator_address: simulator!("st16"),
     ..RADIO
 };
@@ -313,6 +378,10 @@ pub static X10: RadioType = RadioType {
     ],
     trims: 6,
     keys: ONE_PAGE_KEY_AND_RTN,
+    modules: ModuleSupport {
+        usual_internal: Some(ModuleType::XjtPxx1),
+        ..MANY_MODULES
+    },
     simulator_address: simulator!("x10"),
     ..RADIO
 };
@@ -338,6 +407,11 @@ pub static X10_EXPRESS: RadioType = RadioType {
     ],
     trims: 6,
     keys: ONE_PAGE_KEY_AND_RTN,
+    modules: ModuleSupport {
+        usual_internal: Some(ModuleType::IsrmPxx2),
+        access: Access::Always,
+        ..MANY_MODULES
+    },
     simulator_address: simulator!("x10express"),
     ..RADIO
 };
@@ -364,6 +438,10 @@ pub static X12S: RadioType = RadioType {
     trims: 6,
     can_mute_amplifier: false,
     keys: TWO_PAGE_KEYS_AND_RTN,
+    modules: ModuleSupport {
+        usual_internal: Some(ModuleType::XjtPxx1),
+        ..MANY_MODULES
+    },
     simulator_address: simulator!("x12s"),
     ..RADIO
 };
@@ -411,6 +489,11 @@ pub static V16: RadioType = RadioType {
     trims: 6,
     has_lights: true,
     keys: TWO_PAGE_KEYS_AND_RTN,
+    modules: ModuleSupport {
+        usual_internal: Some(ModuleType::Crossfire),
+        access: Access::Always,
+        ..MANY_MODULES
+    },
     simulator_address: simulator!("v16"),
     ..RADIO
 };
@@ -440,6 +523,10 @@ pub static C14: RadioType = RadioType {
         ("MDL", 11),
         ("SYS", 13),
     ],
+    modules: ModuleSupport {
+        bay: ModuleBay::SmallSerial,
+        ..ONLY_CROSSFIRE
+    },
     simulator_address: simulator!("c14"),
     ..RADIO
 };
@@ -452,6 +539,10 @@ pub static T15: RadioType = RadioType {
     knobs: &[centred(Knob::P1, "S1"), centred(Knob::P2, "S2")],
     keys: ONE_PAGE_KEY_AND_EXIT,
     screen: (480, 320),
+    modules: ModuleSupport {
+        usual_internal: Some(ModuleType::Crossfire),
+        ..MANY_MODULES
+    },
     simulator_address: simulator!("t15"),
     ..RADIO
 };
@@ -497,6 +588,7 @@ pub static T16: RadioType = RadioType {
     knobs: WITH_SIX_POSITIONS,
     trims: 6,
     keys: ONE_PAGE_KEY_AND_RTN,
+    modules: MANY_MODULES,
     simulator_address: simulator!("t16"),
     ..RADIO
 };
@@ -512,6 +604,7 @@ pub static T18: RadioType = RadioType {
     knobs: WITH_SIX_POSITIONS,
     trims: 6,
     keys: ONE_PAGE_KEY_AND_RTN,
+    modules: MANY_MODULES,
     simulator_address: simulator!("t18"),
     ..RADIO
 };
@@ -572,6 +665,11 @@ pub static GX10: RadioType = RadioType {
     can_mute_amplifier: false,
     keys: TWO_PAGE_KEYS_AND_EXIT,
     screen: (320, 240),
+    modules: ModuleSupport {
+        bay: ModuleBay::Small,
+        access: Access::Always,
+        ..ONLY_CROSSFIRE
+    },
     simulator_address: simulator!("gx10"),
     ..RADIO
 };
@@ -614,6 +712,10 @@ pub static TX15: RadioType = RadioType {
     can_mute_amplifier: false,
     keys: TWO_PAGE_KEYS_AND_EXIT,
     screen: (480, 320),
+    modules: ModuleSupport {
+        access: Access::Always,
+        ..ONLY_CROSSFIRE
+    },
     simulator_address: simulator!("tx15"),
     ..RADIO
 };
@@ -630,6 +732,7 @@ pub static TX16S: RadioType = RadioType {
     knobs: WITH_SIX_POSITIONS,
     trims: 6,
     keys: TWO_PAGE_KEYS_AND_RTN,
+    modules: MANY_MODULES,
     simulator_address: simulator!("tx16s"),
     ..RADIO
 };
@@ -655,6 +758,10 @@ pub static TX16S_MK3: RadioType = RadioType {
     can_mute_amplifier: false,
     keys: TWO_PAGE_KEYS_AND_RTN,
     screen: (800, 480),
+    modules: ModuleSupport {
+        access: Access::Always,
+        ..ONLY_CROSSFIRE
+    },
     simulator_address: simulator!("tx16smk3"),
     ..RADIO
 };
@@ -677,6 +784,10 @@ pub static H17: RadioType = RadioType {
     global_variables: 15,
     sensors: 99,
     keys: TWO_PAGE_KEYS_AND_RTN,
+    modules: ModuleSupport {
+        access: Access::Always,
+        ..ONLY_CROSSFIRE
+    },
     simulator_address: simulator!("h17"),
     ..RADIO
 };
