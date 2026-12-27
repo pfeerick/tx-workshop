@@ -70,7 +70,7 @@ cargo test --workspace     # run all tests
 
 The first build takes a few minutes, because it compiles GPUI. Later ones are much faster.
 
-To make the same ready-to-run app that GitHub Actions builds, run `scripts/package.sh`. It puts the app for your computer in `dist/`. On Windows, run it from Git Bash.
+To make the same ready-to-run app that GitHub Actions builds, run `scripts/package.sh`. It puts the app for your computer in `dist/`, with the licences of the libraries inside it. It needs Python 3. On Windows, run it from Git Bash.
 
 ## Before you open a pull request
 
@@ -93,13 +93,15 @@ cargo install --locked cargo-deny
 cargo deny check licenses bans sources
 ```
 
+`scripts/collect-licences.py` adds each Rust library's licence to the ready-to-run apps. If a library brings in code with a licence of its own, such as C code, check that this licence ends up in the package too.
+
 ## Where things are
 
 | Folder | What it holds |
 | --- | --- |
 | `crates/app` | The app itself, package `tx-workshop` |
 | `packaging` | Files that go into the ready-to-run apps |
-| `scripts` | Scripts to pack the app and check that it starts |
+| `scripts` | Scripts to pack the app, collect its libraries' licences and check that it starts |
 
 New folders under `crates/` join the workspace automatically.
 

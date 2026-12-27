@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Builds the release app for this computer and packs it, ready to run, in dist/.
-# On Windows, run it from Git Bash.
+# Needs Python 3. On Windows, run it from Git Bash.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -32,12 +32,23 @@ rm -rf "dist/$name" "dist/$name.zip" "dist/$name.tar.gz"
 mkdir -p "dist/$name"
 cp LICENSE README.md "dist/$name/"
 
+# The licences of everything inside the app, which most of them ask for.
+# On Windows, python3 can be a stub that only opens the Microsoft Store.
+python=python3
+"$python" --version >/dev/null 2>&1 || python=python
+licences="dist/$name/licences"
+mkdir -p "$licences"
+"$python" scripts/collect-licences.py "$host" "$licences/LIBRARY-LICENCES.html"
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" \
+    "$licences/RUST-LIBRARY-LICENCES.html"
+
 case $os in
     macos)
         app="dist/$name/TX Workshop.app"
         mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
         cp "$built/tx-workshop" "$app/Contents/MacOS/"
-        cp LICENSE "$app/Contents/Resources/"
+        # Also inside the app, because people move it out of this folder.
+        cp -R LICENSE "$licences" "$app/Contents/Resources/"
         sed -e "s/@VERSION@/$version/" -e "s/@MACOS_VERSION@/$MACOSX_DEPLOYMENT_TARGET/" \
             packaging/macos/Info.plist > "$app/Contents/Info.plist"
         plutil -lint "$app/Contents/Info.plist"

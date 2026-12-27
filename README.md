@@ -41,3 +41,5 @@ The Linux builds are made on Ubuntu 24.04 and need a system at least as new, wit
 ## Licence
 
 TX Workshop is free software under the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE).
+
+The ready-to-run apps list the libraries they contain, with their licences, in the `licences` folder.
