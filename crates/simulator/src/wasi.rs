@@ -712,7 +712,7 @@ pub fn add_to_linker(linker: &mut Linker<ThreadState>) -> wasmtime::Result<()> {
         let memory = &state.shared.memory;
         let bytes = gather(memory, list, count)?;
         match &*state.shared.wasi.entry(fd)? {
-            Entry::Output => state.shared.trace(&String::from_utf8_lossy(&bytes)),
+            Entry::Output => {}
             Entry::File { file, .. } => file.lock().unwrap().write_all(&bytes)?,
             Entry::Input => return Err(Errno::BadFd),
             Entry::Dir(_) => return Err(Errno::IsDirectory),

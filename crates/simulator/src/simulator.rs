@@ -368,7 +368,13 @@ impl Radio {
 
     fn copy_screen(&mut self) -> Result<Screen> {
         let Buffer { address, length } = self.screen;
-        self.call::<_, ()>("simuLcdCopy", (address, length))?;
+        // It returns how many bytes it copied.
+        let copied: u32 = self.call("simuLcdCopy", (address, length))?;
+        if copied != length {
+            return Err(Error::Crashed(format!(
+                "it copied {copied} bytes of a screen of {length}"
+            )));
+        }
         let pixels = self.read(self.screen, length)?;
         self.call::<_, ()>("simuLcdFlushed", ())?;
         let (width, height, depth) = self.size;
