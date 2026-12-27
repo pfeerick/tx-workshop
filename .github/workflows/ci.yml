@@ -59,7 +59,8 @@ jobs:
           - { target: windows-x64, runner: windows-2025, package: zip }
           - { target: windows-arm64, runner: windows-11-arm, package: zip }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # The Intel Mac needs over an hour after a change of dependencies.
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
