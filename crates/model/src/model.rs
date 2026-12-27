@@ -37,6 +37,7 @@ use crate::names::{
     SwitchKind,
 };
 use crate::output::{EXTENDED_LIMITS, OUTPUTS, Output, OutputEdit};
+use crate::page::{Page, PageChoice};
 use crate::part::{Part, PartProblem, ProblemKind};
 use crate::preflight::{
     CheckEdit, KNOB_CHECK_MODE, KNOB_PLACES, KnobChecks, OLDER_SWITCH_CHECKS, PreflightChecks,
@@ -59,7 +60,7 @@ use crate::trainer::{TRAINER_DATA, Trainer, TrainerEdit, TrainerMode};
 use crate::usb_joystick::{UsbEdit, UsbSetup};
 use crate::{
     button, custom_curve, flight_mode, global_variable, helicopter, input, logical_switch, mix,
-    module_setup, output, preflight, setup, special_function, telemetry, timer, trainer,
+    module_setup, output, page, preflight, setup, special_function, telemetry, timer, trainer,
     usb_joystick,
 };
 
@@ -196,7 +197,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 48] = [
+static KINDS: [(Part, Kind); 59] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -248,6 +249,17 @@ static KINDS: [(Part, Kind); 48] = [
     (Part::Usb, Kind::Section(&usb_joystick::JOYSTICK_KIND)),
     (Part::Usb, Kind::Section(&usb_joystick::CIRCLES)),
     (Part::Usb, Kind::Section(&usb_joystick::ROLES)),
+    (Part::Pages, Kind::Section(&page::HELICOPTER)),
+    (Part::Pages, Kind::Section(&page::FLIGHT_MODES)),
+    (Part::Pages, Kind::Section(&page::CURVES)),
+    (Part::Pages, Kind::Section(&page::GLOBAL_VARIABLES)),
+    (Part::Pages, Kind::Section(&page::LOGICAL_SWITCHES)),
+    (Part::Pages, Kind::Section(&page::SPECIAL_FUNCTIONS)),
+    (Part::Pages, Kind::Section(&page::SCRIPTS)),
+    (Part::Pages, Kind::Section(&page::TELEMETRY)),
+    (Part::Pages, Kind::Section(&page::THEMES)),
+    (Part::Pages, Kind::Section(&page::GLOBAL_FUNCTIONS)),
+    (Part::Pages, Kind::Section(&page::TRAINER)),
 ];
 
 /// A model file, with its mixes, inputs, outputs, curves, flight modes,
@@ -1262,6 +1274,19 @@ impl Model {
         for (kind, path, value) in changes {
             let path: Vec<_> = path.iter().map(String::as_str).collect();
             self.section_mut(kind).set(&path, &value);
+        }
+        Ok(())
+    }
+
+    /// Whether the radio shows a page for this model.
+    pub fn page(&self, page: Page) -> PageChoice {
+        PageChoice::read(&self.section(page.setting()).get(&[]))
+    }
+
+    pub fn set_page(&mut self, page: Page, choice: PageChoice) -> Result<(), Error> {
+        self.check_editable(Part::Pages)?;
+        if self.page(page) != choice {
+            self.section_mut(page.setting()).set(&[], choice.text());
         }
         Ok(())
     }

@@ -6,8 +6,8 @@
 //!   creates, copies, deletes and restores models.
 //! - [`Model`] reads a model's mixes, inputs, outputs, curves, flight modes,
 //!   global variables, logical switches, special functions, timers, main
-//!   settings, telemetry, transmitter modules, trainer, helicopter mix and USB
-//!   joystick, edits them, and saves them without touching any other setting in the file.
+//!   settings, telemetry, transmitter modules, trainer, helicopter mix, USB
+//!   joystick and which pages the radio shows, edits them, and saves them without touching any other setting in the file.
 //! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text. Only
 //!   [`Card::select_for_simulator`] writes that file, on a temporary copy.
 //!
@@ -36,6 +36,7 @@ mod multi_protocol;
 mod names;
 mod new_card;
 mod output;
+mod page;
 mod part;
 mod plain_radio_list;
 mod preflight;
@@ -102,6 +103,7 @@ pub use output::{
     DEFAULT_CENTER, Limit, MAX_CENTER_SHIFT, MAX_EXTENDED_LIMIT, MAX_LIMIT, MAX_SUBTRIM, Output,
     OutputEdit,
 };
+pub use page::{Page, PageChoice};
 pub use part::{Part, PartProblem, ProblemKind};
 pub use preflight::{
     CheckEdit, CheckedSwitch, KNOB_CHECK_STEPS, KnobCheck, KnobChecks, PreflightChecks,
