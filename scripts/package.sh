@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds the release app for this computer and packs it, ready to run, in dist/.
+# On Windows, run it from Git Bash.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+host=$(rustc -vV | sed -n 's/^host: //p')
+version=$(cargo pkgid -p tx-workshop | sed 's/.*[#@]//')
+
+case $host in
+    x86_64-*) arch=x64 ;;
+    aarch64-*) arch=arm64 ;;
+    *) echo "Unsupported processor: $host" >&2; exit 1 ;;
+esac
+case $host in
+    *-apple-darwin) os=macos ;;
+    *-windows-msvc) os=windows ;;
+    *-linux-gnu) os=linux ;;
+    *) echo "Unsupported system: $host" >&2; exit 1 ;;
+esac
+
+# The oldest macOS that the app is built for.
+export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-12.0}
+
+cargo build --release --locked -p tx-workshop
+built=${CARGO_TARGET_DIR:-target}/release
+
+name=tx-workshop-$os-$arch
+rm -rf "dist/$name" "dist/$name.zip" "dist/$name.tar.gz"
+mkdir -p "dist/$name"
+cp LICENSE README.md "dist/$name/"
+
+case $os in
+    macos)
+        app="dist/$name/TX Workshop.app"
+        mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+        cp "$built/tx-workshop" "$app/Contents/MacOS/"
+        cp LICENSE "$app/Contents/Resources/"
+        sed -e "s/@VERSION@/$version/" -e "s/@MACOS_VERSION@/$MACOSX_DEPLOYMENT_TARGET/" \
+            packaging/macos/Info.plist > "$app/Contents/Info.plist"
+        plutil -lint "$app/Contents/Info.plist"
+        # An ad-hoc signature. Macs with Apple silicon won't run an app without one.
+        codesign --force --sign - "$app"
+        codesign --verify --strict "$app"
+        ditto -c -k --keepParent "dist/$name" "dist/$name.zip"
+        ;;
+    windows)
+        cp "$built/tx-workshop.exe" "dist/$name/"
+        (cd dist && powershell.exe -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '$name.zip'")
+        ;;
+    linux)
+        cp "$built/tx-workshop" packaging/linux/*.desktop "dist/$name/"
+        tar -C dist -czf "dist/$name.tar.gz" "$name"
+        ;;
+esac
+
+ls -l dist
