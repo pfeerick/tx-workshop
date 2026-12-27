@@ -34,6 +34,7 @@ use crate::entry_table::EntryTable;
 use crate::input_table::InputTable;
 use crate::mix_table::MixTable;
 use crate::model_picker::ModelList;
+use crate::new_transmitter::{NewEvent, NewTransmitterForm};
 use crate::output_table::OutputTable;
 use crate::parts;
 use crate::session::{Places, RadioChanges};
@@ -338,6 +339,31 @@ impl MainWindow {
         let folder = std::path::absolute(open.card.folder()).ok()?;
         let mut all = self.transmitters.iter().map(|entry| &entry.transmitter);
         all.find(|known| known.folder == folder && known.board == board)
+    }
+
+    /// Shows the form for a transmitter that has no card yet.
+    fn make_transmitter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let simulators = self.simulators.clone();
+        let form = cx.new(|cx| NewTransmitterForm::new(simulators, window, cx));
+        let done = |this: &mut MainWindow,
+                    _: &Entity<NewTransmitterForm>,
+                    event: &NewEvent,
+                    window: &mut Window,
+                    cx: &mut Context<Self>| {
+            window.close_dialog(cx);
+            this.transmitter_form = None;
+            if let NewEvent::Made(transmitter) = event {
+                this.look_for_transmitters(cx);
+                this.open_card_of(transmitter.clone(), window, cx);
+            }
+        };
+        self.transmitter_form = Some(cx.subscribe_in(&form, window, done));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title("New transmitter")
+                .w(px(528.))
+                .child(form.clone())
+        });
     }
 
     /// Shows the form for a transmitter's name and folder.
@@ -1346,14 +1372,19 @@ impl MainWindow {
             // Without this, a screen reader can't press the button.
             .on_click(|_, _, _| {})
             .dropdown_menu(move |menu, _, _| {
-                let browse = this.clone();
-                let mut menu =
-                    menu.max_w(px(520.))
-                        .item(PopupMenuItem::new("Choose a folder…").on_click(
-                            move |_, window, cx| {
-                                let _ = browse.update(cx, |this, cx| this.choose_card(window, cx));
-                            },
-                        ));
+                let (browse, new) = (this.clone(), this.clone());
+                let mut menu = menu
+                    .max_w(px(520.))
+                    .item(
+                        PopupMenuItem::new("Choose a folder…").on_click(move |_, window, cx| {
+                            let _ = browse.update(cx, |this, cx| this.choose_card(window, cx));
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new("New transmitter…").on_click(move |_, window, cx| {
+                            let _ = new.update(cx, |this, cx| this.make_transmitter(window, cx));
+                        }),
+                    );
                 if let Some(current) = &current {
                     let (this, transmitter) = (this.clone(), current.clone());
                     menu = menu.item(
@@ -1565,16 +1596,31 @@ impl MainWindow {
                     .text_color(muted)
                     .child(if is_empty {
                         "Open the folder of your radio's SD card, or a copy of it. It has \
-                         folders named RADIO and MODELS in it."
+                         folders named RADIO and MODELS in it. Without a card, make a new \
+                         transmitter."
                     } else {
-                        "To add a transmitter, open the folder of its SD card, or a copy of it."
+                        "To add a transmitter, open the folder of its SD card, or a copy of it. \
+                         Without a card, make a new one."
                     }),
             )
-            .child(if is_empty {
-                open.primary()
-            } else {
-                open.outline()
-            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(if is_empty {
+                        open.primary()
+                    } else {
+                        open.outline()
+                    })
+                    .child(
+                        Button::new("new-transmitter")
+                            .outline()
+                            .label("New transmitter")
+                            .debug_selector(|| "new-transmitter".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.make_transmitter(window, cx);
+                            })),
+                    ),
+            )
             .child(
                 Button::new("simulators")
                     .mt_2()
@@ -1776,6 +1822,7 @@ pub(crate) mod tests {
                 cx.set_global(Places {
                     modules: "/no/such/folder".into(),
                     cache: "/no/such/folder".into(),
+                    cards: "/no/such/folder/cards".into(),
                     transmitters: "/no/such/folder/transmitters.txt".into(),
                     windows: "/no/such/folder/windows.txt".into(),
                 });
@@ -1970,6 +2017,7 @@ pub(crate) mod tests {
             cx.set_global(Places {
                 modules: place.join("modules"),
                 cache: place.join("cache"),
+                cards: place.join("cards"),
                 transmitters: list.clone(),
                 windows: place.join("windows.txt"),
             });
@@ -2025,6 +2073,23 @@ pub(crate) mod tests {
             assert_eq!(main.transmitters.len(), 2);
         });
         let _ = std::fs::remove_dir_all(place);
+    }
+
+    #[gpui::test]
+    async fn a_new_transmitter_needs_the_radios_simulator(cx: &mut TestAppContext) {
+        let (main, cx) = start(cx);
+        cx.run_until_parked();
+        click("new-transmitter", cx);
+        assert!(has_dialog(cx));
+        assert!(cx.debug_bounds("download-for-new").is_some());
+        type_in("new-name", "Glider radio", cx);
+        // This does nothing without the simulator.
+        click("make-new", cx);
+        assert!(has_dialog(cx));
+        main.read_with(cx, |main, _| {
+            assert!(main.error.is_none());
+            assert!(main.open.is_none());
+        });
     }
 
     #[gpui::test]

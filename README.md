@@ -9,6 +9,7 @@ TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and
 Development has just started. The app can already:
 
 - open the folder of a Jumper T15's or RadioMaster TX16S MK3's SD card, and keep a list of your transmitters, each with a name and its card's folder
+- make a new transmitter without a card, with your stick mode, channel order and internal module
 - show the mixes of any model on the card. Choosing one here doesn't change which one is selected on the radio
 - edit, add, move and delete mixes and input lines, and save them without touching any other setting in the file
 - name inputs and outputs, and set each output's limits, subtrim, direction, curve and centre
