@@ -34,10 +34,12 @@ pub enum Part {
     /// The transmitter modules, what happens when the signal is lost, and the
     /// trainer.
     Transmitter,
+    /// The mix for a swashplate.
+    Helicopter,
 }
 
 impl Part {
-    pub const ALL: [Part; 14] = [
+    pub const ALL: [Part; 15] = [
         Part::Mixes,
         Part::Inputs,
         Part::Outputs,
@@ -52,6 +54,7 @@ impl Part {
         Part::Buttons,
         Part::Telemetry,
         Part::Transmitter,
+        Part::Helicopter,
     ];
 }
 
@@ -73,6 +76,7 @@ impl fmt::Display for Part {
             Part::Buttons => "buttons",
             Part::Telemetry => "telemetry",
             Part::Transmitter => "transmitter settings",
+            Part::Helicopter => "helicopter settings",
         })
     }
 }
