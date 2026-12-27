@@ -1,0 +1,62 @@
+# Temporary. Opens the Mac app from pull request 1 the way a person would.
+name: Mac diagnosis
+on:
+  push:
+    branches: [claude/project-thread-qb9t2b]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  open:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-26, arch: arm64 }
+          - { runner: macos-15, arch: arm64 }
+          - { runner: macos-26-intel, arch: x64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - name: Get the package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir dl shots
+          id=$(gh api repos/$GITHUB_REPOSITORY/actions/runs/52051528415/artifacts --jq '.artifacts[]|select(.name=="tx-workshop-macos-${{ matrix.arch }}.zip")|.id')
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip > dl/app.zip
+          ls -l dl; unzip -Z dl/app.zip | head -20
+      - name: Inspect
+        run: |
+          set -x +e
+          sw_vers; spctl --status
+          xattr -w com.apple.quarantine "0081;$(printf %x $(date +%s));Safari;$(uuidgen)" dl/app.zip
+          open -W dl/app.zip || true; sleep 3; ls -la dl
+          [ -d dl/tx-workshop-macos-${{ matrix.arch }} ] || ditto -x -k dl/app.zip dl
+          app="dl/tx-workshop-macos-${{ matrix.arch }}/TX Workshop.app"
+          ls -laR "$app"; plutil -p "$app/Contents/Info.plist"
+          codesign -dvvv "$app"; codesign --verify --deep --strict -vvv "$app"
+          spctl -a -t exec -vvv "$app"
+          vtool -show-build "$app/Contents/MacOS/tx-workshop"; otool -L "$app/Contents/MacOS/tx-workshop"
+          file "$app/Contents/MacOS/tx-workshop"
+      - name: Open it
+        run: |
+          set -x +e
+          app="$PWD/dl/tx-workshop-macos-${{ matrix.arch }}/TX Workshop.app"
+          try() {
+            open "$app"; echo "open exit $?"; sleep 10
+            pgrep -fl tx-workshop; screencapture -x "shots/$1.png"
+            osascript -e 'tell application "System Events" to get name of every window of every process whose name contains "workshop"'
+            pkill -f MacOS/tx-workshop; sleep 1
+          }
+          xattr -cr "$app"; try 1-no-quarantine
+          xattr -w com.apple.quarantine "00c1;$(printf %x $(date +%s));Safari;$(uuidgen)" "$app"; try 2-approved
+          xattr -w com.apple.quarantine "0081;$(printf %x $(date +%s));Safari;$(uuidgen)" "$app"; try 3-downloaded
+          ls -lt ~/Library/Logs/DiagnosticReports | head
+          cat ~/Library/Logs/DiagnosticReports/tx-workshop* 2>/dev/null | head -80
+          log show --last 2m --style compact --predicate 'eventMessage CONTAINS[c] "workshop"' | grep -iE "syspolicy|error|denied|gatekeeper|launch|crash" | tail -50
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: shots-${{ matrix.runner }}
+          path: shots
