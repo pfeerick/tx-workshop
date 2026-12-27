@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::model::MixListProblem;
+
+/// Why something could not be read, edited or saved.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// A file or folder could not be read or written.
+    Io { path: PathBuf, source: io::Error },
+    /// The folder has no `RADIO/radio.yml`.
+    NotACard(PathBuf),
+    /// `radio.yml` doesn't name a selected model.
+    NoSelectedModel,
+    /// The name isn't that of a file directly inside `MODELS`.
+    BadModelName(String),
+    /// The file was empty or still being written when the wait ran out.
+    StillChanging(PathBuf),
+    /// The file's mixes are written in a way this library can't edit safely.
+    MixList(MixListProblem),
+    /// The model already has as many mixes as the radio allows.
+    TooManyMixes,
+    /// The mix is not in this model, for example because it was deleted.
+    NoSuchMix,
+    /// The new value is outside what the radio accepts.
+    BadValue(&'static str),
+}
+
+impl Error {
+    pub(crate) fn io(path: &Path, source: io::Error) -> Self {
+        Error::Io {
+            path: path.to_owned(),
+            source,
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            Error::NotACard(path) => {
+                write!(
+                    f,
+                    "{} is not a radio's SD card: it has no RADIO/radio.yml",
+                    path.display()
+                )
+            }
+            Error::NoSelectedModel => f.write_str("the radio's settings name no selected model"),
+            Error::BadModelName(name) => write!(f, "{name:?} is not a model file name"),
+            Error::StillChanging(path) => {
+                write!(f, "{} is empty or still being written", path.display())
+            }
+            Error::MixList(problem) => problem.fmt(f),
+            Error::TooManyMixes => f.write_str("the model already has 64 mixes"),
+            Error::NoSuchMix => f.write_str("the mix is no longer in the model"),
+            Error::BadValue(what) => f.write_str(what),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}

@@ -6135,6 +6135,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tx-workshop-model"
+version = "0.1.0"
+
+[[package]]
 name = "tx-workshop-simulator"
 version = "0.1.0"
 dependencies = [

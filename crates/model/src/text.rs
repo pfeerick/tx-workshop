@@ -1,0 +1,472 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The small subset of YAML that model files use.
+//!
+//! A file is kept as its original lines. [`parse`] only builds an index into
+//! them, so whatever nobody edits is written back byte for byte.
+
+use std::ops::Range;
+
+/// One line, with its line ending kept apart so that both survive unchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Line {
+    pub text: Vec<u8>,
+    pub ending: &'static str,
+}
+
+/// A setting or a list item, pointing into the lines it was parsed from.
+#[derive(Clone, Debug)]
+pub(crate) struct Node {
+    pub line: usize,
+    /// Column of the key, or of the dash for a list item.
+    pub col: usize,
+    /// `None` for a list item.
+    pub key: Option<String>,
+    /// Where the value is on the line, quotes included. `None` if it is empty.
+    pub value: Option<Range<usize>>,
+    pub children: Vec<Node>,
+}
+
+impl Node {
+    pub fn is_item(&self) -> bool {
+        self.key.is_none()
+    }
+
+    /// If a setting appears twice, the last one counts.
+    pub fn child(&self, key: &str) -> Option<&Node> {
+        find(&self.children, key)
+    }
+
+    pub fn raw<'a>(&self, lines: &'a [Line]) -> &'a [u8] {
+        match &self.value {
+            Some(range) => &lines[self.line].text[range.clone()],
+            None => b"",
+        }
+    }
+
+    pub fn bytes(&self, lines: &[Line]) -> Vec<u8> {
+        decode(self.raw(lines))
+    }
+
+    pub fn text(&self, lines: &[Line]) -> String {
+        String::from_utf8_lossy(&self.bytes(lines)).into_owned()
+    }
+
+    pub fn child_text(&self, lines: &[Line], key: &str) -> Option<String> {
+        self.child(key).map(|node| node.text(lines))
+    }
+
+    pub fn last_line(&self) -> usize {
+        self.children.last().map_or(self.line, Node::last_line)
+    }
+}
+
+pub(crate) fn find<'a>(nodes: &'a [Node], key: &str) -> Option<&'a Node> {
+    nodes.iter().rev().find(|n| n.key.as_deref() == Some(key))
+}
+
+pub(crate) fn split_lines(bytes: &[u8]) -> Vec<Line> {
+    bytes
+        .split_inclusive(|&b| b == b'\n')
+        .map(|line| {
+            let (text, ending) = if let Some(text) = line.strip_suffix(b"\r\n") {
+                (text, "\r\n")
+            } else if let Some(text) = line.strip_suffix(b"\n") {
+                (text, "\n")
+            } else {
+                (line, "")
+            };
+            Line {
+                text: text.to_vec(),
+                ending,
+            }
+        })
+        .collect()
+}
+
+/// Joins lines, giving `ending` to any line but the last that has none.
+pub(crate) fn join_lines<'a>(lines: impl Iterator<Item = &'a Line>, ending: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut unterminated = false;
+    for line in lines {
+        if unterminated {
+            out.extend_from_slice(ending.as_bytes());
+        }
+        out.extend_from_slice(&line.text);
+        out.extend_from_slice(line.ending.as_bytes());
+        unterminated = line.ending.is_empty();
+    }
+    out
+}
+
+/// Builds the tree of settings. Lines that aren't settings are left out of the
+/// tree, but stay in `lines`.
+pub(crate) fn parse(lines: &[Line]) -> Vec<Node> {
+    // A stand-in parent for everything at the top level.
+    let mut stack = vec![Node {
+        line: 0,
+        col: 0,
+        key: None,
+        value: None,
+        children: Vec::new(),
+    }];
+    for (index, line) in lines.iter().enumerate() {
+        let text = &line.text;
+        let mut col = indent(text);
+        while text.get(col) == Some(&b'-') && matches!(text.get(col + 1), None | Some(b' ')) {
+            // A list may start in the same column as the setting that holds it.
+            close(&mut stack, |open| {
+                open.col > col || (open.col == col && (open.is_item() || open.value.is_some()))
+            });
+            stack.push(Node {
+                line: index,
+                col,
+                key: None,
+                value: None,
+                children: Vec::new(),
+            });
+            col += 1 + indent(&text[col + 1..]);
+        }
+        let rest = &text[col..];
+        if rest.is_empty() || rest[0] == b'#' {
+            continue;
+        }
+        let Some(colon) = rest.iter().position(|&b| b == b':') else {
+            let on_dash_line = stack.last().is_some_and(|n| n.is_item() && n.line == index);
+            if on_dash_line && stack.len() > 1 {
+                stack.last_mut().expect("not empty").value = value_range(text, col);
+            }
+            continue;
+        };
+        close(&mut stack, |open| open.col >= col);
+        stack.push(Node {
+            line: index,
+            col,
+            key: Some(String::from_utf8_lossy(&decode(trim_end(&rest[..colon]))).into_owned()),
+            value: value_range(text, col + colon + 1),
+            children: Vec::new(),
+        });
+    }
+    close(&mut stack, |_| true);
+    stack.pop().expect("the top level stays open").children
+}
+
+fn close(stack: &mut Vec<Node>, ends: impl Fn(&Node) -> bool) {
+    while stack.len() > 1 && ends(&stack[stack.len() - 1]) {
+        let node = stack.pop().expect("checked above");
+        stack.last_mut().expect("checked above").children.push(node);
+    }
+}
+
+fn indent(text: &[u8]) -> usize {
+    text.iter().take_while(|&&b| b == b' ').count()
+}
+
+fn trim_end(text: &[u8]) -> &[u8] {
+    text.trim_ascii_end()
+}
+
+fn value_range(text: &[u8], from: usize) -> Option<Range<usize>> {
+    let start = from + text[from..].len() - text[from..].trim_ascii_start().len();
+    let end = start + trim_end(&text[start..]).len();
+    if start == end {
+        return None;
+    }
+    let end = match closing_quote(&text[start..end]) {
+        Some(quote) => start + quote + 1,
+        None => end,
+    };
+    Some(start..end)
+}
+
+fn closing_quote(value: &[u8]) -> Option<usize> {
+    if value.first() != Some(&b'"') {
+        return None;
+    }
+    (1..value.len())
+        .find(|&i| value[i] == b'"' && value[i - 1] != b'\\')
+        .or_else(|| (1..value.len()).rev().find(|&i| value[i] == b'"'))
+}
+
+/// The value without its quotes. An escape that the specification doesn't
+/// describe is kept as it is written.
+pub(crate) fn decode(raw: &[u8]) -> Vec<u8> {
+    let Some(inner) = raw.strip_prefix(b"\"").and_then(|r| r.strip_suffix(b"\"")) else {
+        return raw.to_vec();
+    };
+    let mut out = Vec::with_capacity(inner.len());
+    let mut i = 0;
+    while i < inner.len() {
+        let simple = match inner[i..] {
+            [b'\\', b'b', ..] => Some(0x08),
+            [b'\\', b't', ..] => Some(b'\t'),
+            [b'\\', b'n', ..] => Some(b'\n'),
+            [b'\\', b'f', ..] => Some(0x0c),
+            [b'\\', b'r', ..] => Some(b'\r'),
+            [b'\\', b'x', high, low, ..] => {
+                let hex = |b: u8| (b as char).to_digit(16);
+                if let (Some(high), Some(low)) = (hex(high), hex(low)) {
+                    out.push((high * 16 + low) as u8);
+                    i += 4;
+                    continue;
+                }
+                None
+            }
+            _ => None,
+        };
+        match simple {
+            Some(byte) => {
+                out.push(byte);
+                i += 2;
+            }
+            None => {
+                out.push(inner[i]);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Writes a value, with quotes if asked or if it needs them.
+pub(crate) fn encode(value: &str, quoted: bool) -> Vec<u8> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"_()+-.".contains(&b);
+    if !quoted && !value.is_empty() && value != "-" && value.bytes().all(plain) {
+        return value.as_bytes().to_vec();
+    }
+    let mut out = vec![b'"'];
+    for byte in value.bytes() {
+        if matches!(byte, b' '..=b'~') && byte != b'"' && byte != b'\\' {
+            out.push(byte);
+        } else {
+            out.extend_from_slice(format!("\\x{byte:02X}").as_bytes());
+        }
+    }
+    out.push(b'"');
+    out
+}
+
+/// How a file lays out its lists. Columns are relative to the list's own key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Style {
+    pub ending: &'static str,
+    pub dash: usize,
+    pub content: usize,
+    /// The first setting of an item is on the dash's line.
+    pub inline: bool,
+    /// Extra indentation of settings nested in an item.
+    pub nested: usize,
+}
+
+impl Style {
+    /// How the radio itself writes.
+    pub const RADIO: Style = Style {
+        ending: "\r\n",
+        dash: 1,
+        content: 3,
+        inline: false,
+        nested: 3,
+    };
+
+    /// Copies the style of a file, preferring that of the list named `key`.
+    pub fn detect(lines: &[Line], nodes: &[Node], key: &str) -> Style {
+        let ending = match lines.first() {
+            Some(line) if !line.ending.is_empty() => line.ending,
+            _ => Style::RADIO.ending,
+        };
+        let from_list = |list: &Node| {
+            let has_settings = |n: &&Node| n.is_item() && !n.children.is_empty();
+            let item = list.children.iter().find(has_settings)?;
+            let first = item.children.first()?;
+            let content = first.col.checked_sub(list.col)?;
+            Some(Style {
+                ending,
+                dash: item.col - list.col,
+                content,
+                inline: first.line == item.line,
+                nested: if content == Style::RADIO.content {
+                    3
+                } else {
+                    2
+                },
+            })
+        };
+        let own_list = find(nodes, key);
+        if let Some(style) = own_list.and_then(from_list) {
+            return style;
+        }
+        let mut style = (nodes.iter().find_map(from_list))
+            .unwrap_or_else(|| Style::without_lists(ending, nodes));
+        // Items without settings still say where the dashes go.
+        if let Some((list, item)) = own_list.and_then(|n| Some((n, n.children.first()?))) {
+            style.dash = item.col.saturating_sub(list.col);
+            style.content = style.content.max(style.dash + 2);
+        }
+        style
+    }
+
+    fn without_lists(ending: &'static str, nodes: &[Node]) -> Style {
+        let two_spaces = nodes
+            .iter()
+            .find_map(|n| n.children.first())
+            .is_some_and(|child| child.col == 2);
+        if two_spaces {
+            Style {
+                ending,
+                dash: 2,
+                content: 4,
+                inline: true,
+                nested: 2,
+            }
+        } else {
+            Style {
+                ending,
+                ..Style::RADIO
+            }
+        }
+    }
+
+    /// The line that opens an item, up to where its first setting goes.
+    fn dash_line(&self, base: usize) -> Vec<u8> {
+        let mut text = vec![b' '; base + self.dash];
+        text.push(b'-');
+        text
+    }
+
+    pub fn line(&self, text: Vec<u8>) -> Line {
+        Line {
+            text,
+            ending: self.ending,
+        }
+    }
+
+    /// Lays out a new item from its settings.
+    pub fn item(&self, base: usize, settings: &[(&str, Vec<u8>)]) -> Vec<Line> {
+        let settings = settings.iter().map(|(key, value)| {
+            let mut text = format!("{key}: ").into_bytes();
+            text.extend_from_slice(value);
+            (0, text)
+        });
+        self.lay_out(base, settings)
+    }
+
+    /// Lays out an existing item again, keeping every line's own content.
+    pub fn restyle(&self, base: usize, lines: &[Line]) -> Vec<Line> {
+        let nodes = parse(lines);
+        let mut starts = vec![None; lines.len()];
+        if let Some(item) = nodes.first() {
+            fn visit(node: &Node, depth: usize, starts: &mut [Option<(usize, usize)>]) {
+                for child in &node.children {
+                    // For a nested item on one line, the outermost column wins.
+                    if starts[child.line].is_none() {
+                        starts[child.line] = Some((depth, child.col));
+                    }
+                    visit(child, depth + 1, starts);
+                }
+            }
+            visit(item, 0, &mut starts);
+        }
+        let mut depth = 0;
+        let settings = lines.iter().enumerate().filter_map(|(index, line)| {
+            if let Some((own_depth, col)) = starts[index] {
+                depth = own_depth;
+                return Some((depth, line.text[col..].to_vec()));
+            }
+            let text = line.text.trim_ascii();
+            // The opening dash is written by `lay_out`.
+            (index > 0 && !text.is_empty()).then(|| (depth, text.to_vec()))
+        });
+        self.lay_out(base, settings)
+    }
+
+    fn lay_out(&self, base: usize, content: impl Iterator<Item = (usize, Vec<u8>)>) -> Vec<Line> {
+        let mut open = Some(self.dash_line(base));
+        let mut out = Vec::new();
+        for (depth, content) in content {
+            let col = base + self.content + depth * self.nested;
+            let mut text = match open.take() {
+                Some(dash) if self.inline => dash,
+                Some(dash) => {
+                    out.push(self.line(dash));
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
+            text.resize(text.len().max(col), b' ');
+            text.extend_from_slice(&content);
+            out.push(self.line(text));
+        }
+        out.extend(open.map(|dash| self.line(dash)));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(text: &str) -> (Vec<Line>, Vec<Node>) {
+        let lines = split_lines(text.as_bytes());
+        let nodes = parse(&lines);
+        (lines, nodes)
+    }
+
+    #[test]
+    fn reads_both_list_styles() {
+        for text in [
+            "a: 1\r\nlist:\r\n -\r\n   x: 5\r\n   sub:\r\n      y: 6\r\n -\r\n   x: 7\r\nb: 2\r\n",
+            "a: 1\nlist:\n  - x: 5\n    sub:\n      y: 6\n  - x: 7\nb: 2",
+            "a: 1\nlist:\n- x: 5\n  sub:\n    y: 6\n- x: 7\nb: 2\n",
+        ] {
+            let (lines, nodes) = tree(text);
+            let list = find(&nodes, "list").unwrap();
+            assert_eq!(list.children.len(), 2, "{text:?}");
+            let first = &list.children[0];
+            assert_eq!(first.child_text(&lines, "x").unwrap(), "5");
+            let sub = first.child("sub").unwrap();
+            assert_eq!(sub.child_text(&lines, "y").unwrap(), "6");
+            assert_eq!(list.children[1].child_text(&lines, "x").unwrap(), "7");
+            assert_eq!(find(&nodes, "b").unwrap().text(&lines), "2");
+            assert_eq!(join_lines(lines.iter(), "\n"), text.as_bytes());
+        }
+    }
+
+    #[test]
+    fn last_duplicate_counts() {
+        let (lines, nodes) = tree("a: 1\na: 2\n");
+        assert_eq!(find(&nodes, "a").unwrap().text(&lines), "2");
+    }
+
+    #[test]
+    fn quotes_and_escapes() {
+        assert_eq!(decode(br#""a\x42\t: c""#), b"aB\t: c");
+        assert_eq!(decode(br#""\q\x4""#), br"\q\x4");
+        assert_eq!(decode(b"plain"), b"plain");
+        assert_eq!(encode("I0", false), b"I0");
+        assert_eq!(encode("!SA0", false), br#""!SA0""#);
+        assert_eq!(encode("a\"\\\u{1}", true), br#""a\x22\x5C\x01""#);
+        for text in ["", "a b", "\"", "\\x41", "é", "-"] {
+            assert_eq!(decode(&encode(text, false)), text.as_bytes());
+        }
+        let (lines, nodes) = tree("a: \"x: y\"  \n");
+        assert_eq!(nodes[0].text(&lines), "x: y");
+    }
+
+    #[test]
+    fn restyles_an_item() {
+        let radio = split_lines(b" -\r\n   x: 5\r\n   sub:\r\n      y: 6\r\n   z: \"q\"\r\n");
+        let other = Style {
+            ending: "\n",
+            dash: 2,
+            content: 4,
+            inline: true,
+            nested: 2,
+        };
+        let restyled = other.restyle(0, &radio);
+        assert_eq!(
+            join_lines(restyled.iter(), "\n"),
+            b"  - x: 5\n    sub:\n      y: 6\n    z: \"q\"\n"
+        );
+        assert_eq!(Style::RADIO.restyle(0, &restyled), radio);
+    }
+}
