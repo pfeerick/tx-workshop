@@ -16,9 +16,10 @@ use crate::simulator::{Simulator, StartOptions};
 const FILL_LIMIT: Duration = Duration::from_secs(20);
 const SETTINGS: &str = "RADIO/radio.yml";
 
-/// Folders that can be large and that the radio doesn't need to run. `SOUNDS`
-/// can go once the app plays the radio's sound.
-const SKIPPED: [&str; 4] = ["FIRMWARE", "LOGS", "SCREENSHOTS", "SOUNDS"];
+/// Folders that can be large and that the radio doesn't need to run. Of the
+/// sounds, it needs only one language, see [`WorkingCard::copy_sounds`].
+const SKIPPED: [&str; 4] = ["FIRMWARE", "LOGS", "SCREENSHOTS", SOUNDS];
+const SOUNDS: &str = "SOUNDS";
 
 /// A temporary copy of an SD card for the simulator to write to. It is deleted
 /// when dropped.
@@ -41,6 +42,27 @@ impl WorkingCard {
         let copy = Self::empty()?;
         copy_folder(card, copy.path(), &SKIPPED)?;
         Ok(copy)
+    }
+
+    /// Copies the sounds of one language from a card, after
+    /// [`copy_of`](Self::copy_of) left them out. `folder` is the language's
+    /// folder in `SOUNDS`, such as `en`, which `voice_folder` in the packs crate
+    /// gives. Returns how many files there were, which is 0 for a card without
+    /// them. A voice can have 50 MB.
+    pub fn copy_sounds(&self, card: &Path, folder: &str) -> Result<usize> {
+        let Some(from) = folder_in(card, SOUNDS)?.map(|sounds| folder_in(&sounds, folder)) else {
+            return Ok(0);
+        };
+        let Some(from) = from? else {
+            return Ok(0);
+        };
+        // Spelled as the radio asks for it, because this computer may care.
+        let to = self.path().join(SOUNDS).join(folder);
+        fs::create_dir_all(&to).at(&to)?;
+        copy_folder(&from, &to, &[])?;
+        let mut files = Vec::new();
+        list_files(&to, Path::new(""), &mut files)?;
+        Ok(files.len())
     }
 
     /// Runs a radio with this card for a moment, without showing it. It makes
@@ -133,6 +155,19 @@ fn models_in(card: &Path) -> Result<Vec<PathBuf>> {
     Ok(models)
 }
 
+/// Finds a folder by its name in capital or small letters, which are the same on
+/// a card.
+fn folder_in(folder: &Path, name: &str) -> Result<Option<PathBuf>> {
+    for entry in fs::read_dir(folder).at(folder)? {
+        let entry = entry.at(folder)?;
+        let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if is_folder && entry.file_name().eq_ignore_ascii_case(name) {
+            return Ok(Some(entry.path()));
+        }
+    }
+    Ok(None)
+}
+
 /// Lists the files in `folder` of a card, and in the folders inside it.
 fn list_files(card: &Path, folder: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     let path = card.join(folder);
@@ -160,7 +195,7 @@ fn copy_folder(from: &Path, to: &Path, skipped: &[&str]) -> Result<()> {
         let kind = entry.file_type().at(&source)?;
         // Links are left out: a card has none, and they could lead anywhere.
         if kind.is_dir() {
-            fs::create_dir(&target).at(&target)?;
+            fs::create_dir_all(&target).at(&target)?;
             copy_folder(&source, &target, &[])?;
         } else if kind.is_file() {
             // Not fs::copy, which would also copy a card's read-only mark.
@@ -192,6 +227,24 @@ mod tests {
         let path = copy.path().to_owned();
         drop(copy);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn copies_the_sounds_of_one_language() {
+        let card = tempfile::tempdir().unwrap();
+        for folder in ["Sounds/DE/SYSTEM", "Sounds/en"] {
+            fs::create_dir_all(card.path().join(folder)).unwrap();
+            fs::write(card.path().join(folder).join("a.wav"), folder).unwrap();
+        }
+        let copy = WorkingCard::copy_of(card.path()).unwrap();
+        assert_eq!(copy.copy_sounds(card.path(), "fr").unwrap(), 0);
+        assert!(!copy.path().join("SOUNDS").exists());
+        assert_eq!(copy.copy_sounds(card.path(), "de").unwrap(), 1);
+        assert!(copy.path().join("SOUNDS/de/SYSTEM/a.wav").exists());
+        assert_eq!(copy.copy_sounds(card.path(), "de").unwrap(), 1);
+        assert!(!copy.path().join("SOUNDS/en").exists());
+        let without = tempfile::tempdir().unwrap();
+        assert_eq!(copy.copy_sounds(without.path(), "de").unwrap(), 0);
     }
 
     #[test]
