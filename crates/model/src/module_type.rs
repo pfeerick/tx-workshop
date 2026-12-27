@@ -67,6 +67,8 @@ pub struct ModuleSupport {
     /// How the radio numbers the speeds of the line to a Crossfire or ExpressLRS
     /// module in the bay.
     pub speeds: SpeedOrder,
+    /// The built-in modules whose antenna can be switched.
+    pub switchable_antenna: &'static [ModuleType],
     /// Whether the trainer can take PPM from a receiver in the bay.
     pub has_ppm_trainer_in_bay: bool,
     /// Whether the power of a built-in AFHDS3 module can be set.
@@ -89,6 +91,28 @@ pub enum SpeedOrder {
     From115k,
     /// 400k is 0, and 115k comes last, as 5.
     From400k,
+}
+
+/// The speeds, from the slowest.
+const SPEEDS: [&str; 6] = ["115k", "400k", "921k", "1.87M", "3.75M", "5.25M"];
+
+impl SpeedOrder {
+    /// The number of one of [`SPEEDS`].
+    fn number(self, index: i32) -> i32 {
+        match self {
+            SpeedOrder::From115k => index,
+            SpeedOrder::From400k => (index + 5) % 6,
+        }
+    }
+}
+
+/// Whether a radio has Bluetooth, and for what.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bluetooth {
+    None,
+    TrainerOrTelemetry,
+    /// While it is on, the bay's SBUS line can't be used for a trainer.
+    OnlyTelemetry,
 }
 
 /// What a type needs from the bay. `None` if it is only ever built in.
@@ -172,6 +196,37 @@ impl RadioType {
     pub fn internal_modules(&self) -> &'static [ModuleType] {
         self.modules.internal
     }
+
+    /// The speed that a number stands for in `telemetryBaudrate` of a model and
+    /// `internalModuleBaudrate` of the settings, such as `921k`. It differs
+    /// between radios, so a model that goes to another one needs another number.
+    pub fn module_speed(&self, number: i32) -> Option<&'static str> {
+        let mut speeds = (0..).zip(SPEEDS);
+        let speed = speeds.find(|(index, _)| self.modules.speeds.number(*index) == number)?;
+        Some(speed.1)
+    }
+
+    /// Whether it changes number 4 to 3 for a module in the bay, whichever speed
+    /// that is. These are the radios with the older processor.
+    pub(crate) fn drops_speed_4(&self) -> bool {
+        self.global_variables <= 9
+    }
+
+    /// The speeds that it offers for a module in the bay, with their numbers.
+    pub fn external_speeds(&self) -> Vec<(i32, &'static str)> {
+        let speeds = (0..).zip(SPEEDS).filter_map(|(index, name)| {
+            let number = self.modules.speeds.number(index);
+            let is_offered = !self.drops_speed_4() || (index < 5 && number != 4);
+            is_offered.then_some((number, name))
+        });
+        speeds.collect()
+    }
+
+    /// Whether an R9M Lite with a region other than `EU` has a power of 100 mW
+    /// that can't be changed. Keep the number that is in the file.
+    pub fn has_fixed_r9m_lite_power(&self) -> bool {
+        self.screen == (128, 64)
+    }
 }
 
 impl Hardware {
@@ -196,6 +251,30 @@ impl Hardware {
                 )
         );
         (!blocked).then_some(internal)
+    }
+
+    /// Whether to offer a model's choice of antenna for this built-in module. The
+    /// settings can also decide it for all models.
+    ///
+    /// Warn before choosing the external one: transmitting without an antenna
+    /// can damage the module.
+    pub fn offers_antenna(&self, internal: ModuleType) -> bool {
+        let modules = &self.radio.modules;
+        self.has_antenna_per_model && modules.switchable_antenna.contains(&internal)
+    }
+
+    /// Whether a trainer can be connected over Bluetooth, as teacher or student.
+    /// The settings have to give Bluetooth to the trainer.
+    pub fn offers_bluetooth_trainer(&self) -> bool {
+        self.radio.bluetooth == Bluetooth::TrainerOrTelemetry
+            && self.bluetooth_mode.as_deref() == Some("TRAINER")
+    }
+
+    /// Whether the bay's SBUS line is free for a trainer. A module there still
+    /// has to be off.
+    pub fn offers_sbus_trainer_in_bay(&self) -> bool {
+        let is_off = matches!(self.bluetooth_mode.as_deref(), None | Some("OFF"));
+        self.radio.bluetooth != Bluetooth::OnlyTelemetry || is_off
     }
 
     /// The types to offer for the bay. `internal` is the built-in module, if the
@@ -331,6 +410,68 @@ mod tests {
         assert_eq!(commando.internal_module(Some(ModuleType::Crossfire)), None);
         assert_eq!(commando.external_modules(multi, false), []);
         assert!(!commando.external_modules(None, false).is_empty());
+    }
+
+    #[test]
+    fn speeds_have_other_numbers_on_other_radios() {
+        let find = |board| hardware(board, None, false).radio;
+        // What a new radio of each type starts with, which is 921k (2026-12-27).
+        for (number, boards) in [
+            (1, "t15 v15 t18h7 h17 boxer gx12 mt12 zorro"),
+            (2, "tx16smk3 v12 c14 n14 pa01 t22"),
+        ] {
+            for board in boards.split(' ') {
+                assert_eq!(find(board).module_speed(number), Some("921k"), "{board}");
+            }
+        }
+        let second_group = "c14 gx10 gx15 n14 pa01 st16 t15h7 t15pro t22 tx15 tx16smk3 v12 x10 \
+                            x10express x12s";
+        for radio in RadioType::DESCRIBED {
+            let is_in_group = second_group.split(' ').any(|board| board == radio.board);
+            let first = if is_in_group { "115k" } else { "400k" };
+            assert_eq!(radio.module_speed(0), Some(first), "{}", radio.board);
+            assert_eq!(radio.module_speed(6), None);
+            let speeds = radio.external_speeds();
+            assert!(!radio.drops_speed_4() || speeds.iter().all(|(number, _)| *number != 4));
+        }
+        assert_eq!(find("n14").external_speeds().last(), Some(&(5, "5.25M")));
+        assert_eq!(find("gx12").external_speeds().last(), Some(&(3, "3.75M")));
+        assert_eq!(find("x10").external_speeds().last(), Some(&(3, "1.87M")));
+    }
+
+    #[test]
+    fn settings_decide_about_antennas_and_bluetooth() {
+        let with = |board: &str, setting: &str| {
+            let settings = format!("board: t15\n{setting}\n");
+            let settings = crate::RadioSettings::from_bytes(settings.as_bytes());
+            let mut hardware = hardware(board, None, false);
+            hardware.has_antenna_per_model = settings.hardware().has_antenna_per_model;
+            hardware.bluetooth_mode = settings.hardware().bluetooth_mode.clone();
+            hardware
+        };
+        let per_model = "antennaMode: MODE_PER_MODEL";
+        let crossfire = ModuleType::Crossfire;
+        assert!(with("v12", per_model).offers_antenna(crossfire));
+        assert!(with("v12", "").offers_antenna(crossfire));
+        assert!(!with("v12", "antennaMode: MODE_ASK").offers_antenna(crossfire));
+        assert!(with("x12s", per_model).offers_antenna(ModuleType::XjtPxx1));
+        assert!(!with("x12s", per_model).offers_antenna(ModuleType::Multi));
+        assert!(!with("t15", per_model).offers_antenna(crossfire));
+
+        // As on their own screens (2026-12-27).
+        for (board, mode, by_bluetooth, by_sbus) in [
+            ("x7access", "TRAINER", true, true),
+            ("x9d+2019", "TRAINER", true, true),
+            ("x9d+2019", "TELEMETRY", false, true),
+            ("x9e", "OFF", false, true),
+            ("x9e", "TRAINER", false, false),
+            ("x9e", "TELEMETRY", false, false),
+            ("gx12", "TRAINER", false, true),
+        ] {
+            let hardware = with(board, &format!("bluetoothMode: {mode}"));
+            assert_eq!(hardware.offers_bluetooth_trainer(), by_bluetooth, "{board}");
+            assert_eq!(hardware.offers_sbus_trainer_in_bay(), by_sbus, "{board}");
+        }
     }
 
     #[test]
