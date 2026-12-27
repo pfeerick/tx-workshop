@@ -68,6 +68,8 @@ cargo run                  # build and start the app
 cargo test --workspace     # run all tests
 ```
 
+To open a card straight away, name its folder: `cargo run -- path/to/card`. It needs a `RADIO` folder with `radio.yml`, and a `MODELS` folder with the model that `currModelFilename` names. Work on a copy of a card, not the card itself.
+
 The first build takes a few minutes, because it compiles GPUI. Later ones are much faster.
 
 The tests don't need EdgeTX's simulator module. They run a small stand-in, written for this project in `crates/simulator/tests/stand_in.wat`. To check that a real module works on your computer, [download one](https://sim.edgetx.org/edgetx-t15-simulator.wasm) and run:
