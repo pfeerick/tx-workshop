@@ -10,7 +10,7 @@ use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 use wasmtime::{Instance, Linker, Store, TypedFunc, WasmParams, WasmResults};
 
-use crate::controls::{Analog, Key, Position, Switch};
+use crate::controls::{Analog, Controls, Key, Position, Switch};
 use crate::error::{AtPath, Error, Result};
 use crate::firmware::Firmware;
 use crate::host::{self, Shared, ThreadState};
@@ -59,6 +59,8 @@ pub struct StartOptions {
     pub startup_warnings: bool,
     /// The local time zone, in seconds east of UTC.
     pub utc_offset_seconds: i32,
+    /// Where the sticks and switches are when the radio is switched on.
+    pub controls: Controls,
 }
 
 #[derive(Default)]
@@ -67,12 +69,20 @@ struct Latest {
     channels: Vec<i16>,
 }
 
-/// A running simulated radio. Dropping it ends the simulation without saving;
+/// A running simulated radio.
+///
+/// The radio reads its files only when it is switched on, and may write them
+/// when it is switched off. To give it an edited model, [`stop`](Self::stop)
+/// it, change the file on its card, and start another with the same
+/// [`controls`](Self::controls). That takes a fraction of a second.
+///
+/// Dropping it ends the simulation without saving;
 /// use [`stop`](Self::stop) to let the radio save first.
 pub struct Simulator {
     shared: Arc<Shared>,
     latest: Arc<Mutex<Latest>>,
     commands: Sender<Command>,
+    controls: Mutex<Controls>,
 }
 
 impl Simulator {
@@ -89,11 +99,13 @@ impl Simulator {
             commands.clone(),
             events,
         ));
+        shared.set_analogs(&options.controls);
         // Built first, so that every way out of here ends the simulation.
         let simulator = Self {
             shared: shared.clone(),
             latest: Arc::default(),
             commands,
+            controls: Mutex::new(options.controls.clone()),
         };
         let latest = simulator.latest.clone();
         let firmware = firmware.clone();
@@ -148,9 +160,14 @@ impl Simulator {
 
     /// Moves a stick or knob. `position` goes from -1024 to 1024.
     pub fn set_analog(&self, input: Analog, position: i16) {
-        let position = i32::from(position.clamp(-1024, 1024));
-        self.shared
-            .set_analog(input as usize, (2048 + 2 * position) as u16);
+        let mut controls = self.controls.lock().unwrap();
+        controls.set_analog(input, position);
+        self.shared.set_analogs(&controls);
+    }
+
+    /// Where the sticks and switches are now, to start again with.
+    pub fn controls(&self) -> Controls {
+        self.controls.lock().unwrap().clone()
     }
 
     /// Presses or releases a key. The radio samples its keys, so leave some
@@ -160,6 +177,7 @@ impl Simulator {
     }
 
     pub fn set_switch(&self, switch: Switch, position: Position) -> Result<()> {
+        self.controls.lock().unwrap().set_switch(switch, position);
         self.send(Command::Switch(switch as i32, position as i32))
     }
 
@@ -284,6 +302,10 @@ impl Radio {
                 options.utc_offset_seconds,
             ),
         )?;
+        // Starting moves every switch up, so this has to come after it.
+        for switch in options.controls.raw_switches() {
+            radio.call::<_, ()>("simuSetSwitch", switch)?;
+        }
         Ok(radio)
     }
 

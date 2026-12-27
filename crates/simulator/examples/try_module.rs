@@ -12,7 +12,9 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use tx_workshop_simulator::{Analog, Event, Firmware, Simulator, StartOptions, WorkingCard};
+use tx_workshop_simulator::{
+    Analog, Controls, Event, Firmware, Simulator, StartOptions, WorkingCard,
+};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args_os().skip(1);
@@ -31,6 +33,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         card: card.path().to_owned(),
         startup_warnings: false,
         utc_offset_seconds: 0,
+        controls: Controls::default(),
     };
     let (radio, events) = Simulator::start(&firmware, options)?;
     println!("started in {:.1?}", started.elapsed());

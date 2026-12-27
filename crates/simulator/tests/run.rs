@@ -9,7 +9,8 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use tx_workshop_simulator::{
-    Analog, Error, Event, Firmware, Key, Position, Simulator, StartOptions, Switch, WorkingCard,
+    Analog, Controls, Error, Event, Firmware, Key, Position, Simulator, StartOptions, Switch,
+    WorkingCard,
 };
 
 static STAND_IN: LazyLock<Firmware> = LazyLock::new(|| {
@@ -28,6 +29,7 @@ fn start(card: &WorkingCard) -> (Simulator, Receiver<Event>) {
         card: card.path().to_owned(),
         startup_warnings: false,
         utc_offset_seconds: 0,
+        controls: Controls::default(),
     };
     Simulator::start(&STAND_IN, options).unwrap()
 }
@@ -65,6 +67,26 @@ fn inputs_reach_the_channels() {
     });
     wait_until("caught exceptions", || radio.channels()[5] > 10);
     radio.stop().unwrap();
+}
+
+#[test]
+fn a_radio_starts_with_the_controls_it_is_given() {
+    let card = card();
+    let mut controls = Controls::default();
+    controls.set_analog(Analog::LeftStickUp, 300);
+    controls.set_switch(Switch::SA, Position::Middle);
+    let options = StartOptions {
+        card: card.path().to_owned(),
+        startup_warnings: false,
+        utc_offset_seconds: 0,
+        controls: controls.clone(),
+    };
+    let (radio, _events) = Simulator::start(&STAND_IN, options).unwrap();
+    assert_eq!(radio.controls(), controls);
+    wait_until("the channels", || {
+        let channels = radio.channels();
+        channels.len() == 6 && channels[..5] == [0, 300, 0, 0, 0]
+    });
 }
 
 #[test]

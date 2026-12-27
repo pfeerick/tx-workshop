@@ -712,6 +712,7 @@ pub fn add_to_linker(linker: &mut Linker<ThreadState>) -> wasmtime::Result<()> {
         let memory = &state.shared.memory;
         let bytes = gather(memory, list, count)?;
         match &*state.shared.wasi.entry(fd)? {
+            // The firmware sends the same debug text to simuTrace.
             Entry::Output => {}
             Entry::File { file, .. } => file.lock().unwrap().write_all(&bytes)?,
             Entry::Input => return Err(Errno::BadFd),

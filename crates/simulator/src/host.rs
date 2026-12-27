@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use wasmtime::{Caller, Engine, InstancePre, Linker, Store, UpdateDeadline};
 
+use crate::controls::Controls;
 use crate::memory::GuestMemory;
 use crate::simulator::{Command, Event};
 use crate::wasi::Wasi;
@@ -67,8 +68,8 @@ impl Shared {
         }
     }
 
-    pub fn set_analog(&self, input: usize, value: u16) {
-        if let Some(analog) = self.analogs.get(input) {
+    pub fn set_analogs(&self, controls: &Controls) {
+        for (analog, value) in self.analogs.iter().zip(controls.raw_analogs()) {
             analog.store(value, Ordering::Relaxed);
         }
     }

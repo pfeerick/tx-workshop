@@ -76,6 +76,12 @@ The tests don't need EdgeTX's simulator module. They run a small stand-in, writt
 cargo run --release -p tx-workshop-simulator --example try_module -- path/to/module.wasm
 ```
 
+It saves the radio's screen as `screen.ppm`. If you change `crates/simulator`, also run its tests with the real module. Set the environment variable `TX_WORKSHOP_MODULE` to the module's full path, then run:
+
+```sh
+cargo test --release -p tx-workshop-simulator --test real_module -- --ignored
+```
+
 To make the same ready-to-run app that GitHub Actions builds, run `scripts/package.sh`. It puts the app for your computer in `dist/`. On Windows, run it from Git Bash.
 
 ## Before you open a pull request
