@@ -1,6 +1,6 @@
 # TX Workshop
 
-TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and edits the radio's models and shows the radio's settings read-only, and will simulate models too, starting with the Jumper T15. It runs on Windows, Linux and macOS, on x64 and arm64.
+TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and edits the radio's models shows the radio's settings read-only, and runs the models in a simulated radio, starting with the Jumper T15. It runs on Windows, Linux and macOS, on x64 and arm64.
 
 **This is an independent project. It is not part of EdgeTX, and the EdgeTX project does not endorse or support it.** It is written from scratch and contains no code from EdgeTX, OpenTX or Companion.
 
@@ -12,8 +12,16 @@ Development has just started. The app can already:
 - edit, add, move and delete mixes, and save them without touching any other setting in the file
 - ask which mixes to keep if the radio changed them too
 - show the radio's own settings, read-only
+- run the model in a simulated radio next to the table, with its screen, keys, sticks, switches, knobs, buttons and channel outputs
+- send edited mixes to the simulated radio, and take over mixes that were changed on it
 
-It hasn't been tried with a real radio's card yet, so work on a copy of yours. The simulator is still to come.
+It hasn't been tried with a real radio's card yet, so work on a copy of yours.
+
+### The simulated radio
+
+The simulator runs EdgeTX's own simulator module, which the EdgeTX project makes and publishes under the GNU GPL, version 2. **It isn't part of TX Workshop.** Press **Simulator** in the app to download it from `sim.edgetx.org`, about 5 MB, or to choose a file that you have. Everything else works without it.
+
+The simulated radio works on a temporary copy of your card. Nothing it does reaches the card, or the table, until you say so. It doesn't play the radio's sound yet.
 
 ## Try a build
 

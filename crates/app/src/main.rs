@@ -11,7 +11,10 @@ mod describe;
 mod document;
 mod mix_editor;
 mod mix_table;
+mod session;
 mod settings_view;
+mod simulator_panel;
+mod simulator_view;
 #[cfg(test)]
 mod test_card;
 mod times;

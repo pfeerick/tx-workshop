@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The simulated radio and its copy of the card. Everything here blocks, for up
+//! to several seconds, so call it on a background thread.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use tx_workshop_model::{Card, Model, Overwrite};
+use tx_workshop_simulator::{
+    Controls, Event, Firmware, ModuleStore, Simulator, StartOptions, WorkingCard,
+};
+
+const FIRST_SCREEN_LIMIT: Duration = Duration::from_secs(20);
+/// The radio samples its keys and buttons, so it misses shorter presses.
+pub const SHORTEST_PRESS: Duration = Duration::from_millis(100);
+
+pub type Result<T> = std::result::Result<T, String>;
+
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// Where the app keeps the simulator module.
+#[derive(Clone, Debug)]
+pub struct Places {
+    pub modules: PathBuf,
+    /// Compiled modules. The system may delete them.
+    pub cache: PathBuf,
+}
+
+impl gpui::Global for Places {}
+
+impl Places {
+    pub fn of_this_computer() -> Places {
+        let folder = |place: Option<PathBuf>| {
+            place
+                .unwrap_or_else(std::env::temp_dir)
+                .join("tx-workshop")
+                .join("simulator")
+        };
+        Places {
+            modules: folder(dirs::data_local_dir()),
+            cache: folder(dirs::cache_dir()).join("compiled"),
+        }
+    }
+
+    pub fn store(&self) -> ModuleStore {
+        ModuleStore::new(&self.modules)
+    }
+
+    pub fn load(&self) -> Result<Firmware> {
+        let path = self
+            .store()
+            .current()
+            .ok_or("There is no simulator module yet.")?;
+        Firmware::load_file(&path, Some(&self.cache)).map_err(text)
+    }
+
+    /// Gets a new module, and puts it in the place of the old one only if it
+    /// starts and draws a screen.
+    pub fn install(
+        &self,
+        fetch: impl FnOnce(&ModuleStore) -> tx_workshop_simulator::Result<PathBuf>,
+    ) -> Result<Firmware> {
+        let store = self.store();
+        let path = fetch(&store).map_err(text)?;
+        let tried = Firmware::load_file(&path, Some(&self.cache))
+            .map_err(text)
+            .and_then(|firmware| {
+                let card = WorkingCard::empty().map_err(text)?;
+                std::fs::create_dir(card.path().join("MODELS")).map_err(text)?;
+                switch_on(&firmware, card.path(), &Controls::default(), &[])?;
+                Ok(firmware)
+            });
+        match tried {
+            Ok(firmware) => {
+                store.accept().map_err(text)?;
+                Ok(firmware)
+            }
+            Err(error) => {
+                let _ = store.reject();
+                Err(format!(
+                    "The module didn't start, so it isn't used. {error}"
+                ))
+            }
+        }
+    }
+}
+
+/// A radio that is switched on.
+pub struct Radio {
+    pub simulator: Simulator,
+    pub events: Receiver<Event>,
+}
+
+/// Switches a radio on, waits for its first screen, and brings the buttons SW1
+/// to SW6 back to how they were.
+fn switch_on(
+    firmware: &Firmware,
+    card: &Path,
+    controls: &Controls,
+    buttons: &[bool],
+) -> Result<Radio> {
+    let options = StartOptions {
+        card: card.to_owned(),
+        startup_warnings: false,
+        utc_offset_seconds: jiff::ZonedDateTime::now().offset().seconds(),
+        controls: controls.clone(),
+    };
+    let (simulator, events) = Simulator::start(firmware, options).map_err(text)?;
+    let started = Instant::now();
+    while simulator.screen().is_none() {
+        if let Some(reason) = events.try_iter().find_map(|event| match event {
+            Event::Crashed(reason) => Some(reason),
+            _ => None,
+        }) {
+            return Err(format!("The simulated radio stopped working. {reason}"));
+        }
+        if started.elapsed() > FIRST_SCREEN_LIMIT {
+            return Err("The simulated radio didn't show anything on its screen.".into());
+        }
+        sleep(Duration::from_millis(10));
+    }
+    restore_buttons(&simulator, buttons)?;
+    Ok(Radio { simulator, events })
+}
+
+/// Pressing a button can turn others in its group off, so this turns buttons on
+/// first and then looks again for ones to turn off.
+fn restore_buttons(simulator: &Simulator, wanted: &[bool]) -> Result<()> {
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    // Their state can come a moment after the first screen.
+    let started = Instant::now();
+    while simulator.buttons().is_empty() && started.elapsed() < Duration::from_secs(1) {
+        sleep(Duration::from_millis(5));
+    }
+    for turning_on in [true, false] {
+        for (button, on) in (0..).zip(wanted.iter().copied()) {
+            let now = simulator.buttons().get(usize::from(button)).copied();
+            if on == turning_on && now == Some(!on) {
+                for down in [true, false] {
+                    simulator.set_button(button, down).map_err(text)?;
+                    sleep(SHORTEST_PRESS);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What the radio's copy of the model holds, compared with what it was given.
+#[derive(Debug)]
+pub enum Readback {
+    Same,
+    /// Someone changed the mixes on the radio.
+    Changed(Box<Model>),
+    /// Someone selected another model on the radio.
+    OtherModel(String),
+}
+
+/// What came of sending mixes to the radio. In each case it runs again.
+pub enum Sent {
+    Done,
+    /// Nothing was sent, because these mixes on the radio would be lost.
+    Conflict(Box<Model>),
+    OtherModel(String),
+}
+
+/// The radio's temporary copy of the card, and what it was given.
+#[derive(Clone)]
+pub struct Session {
+    card: Arc<WorkingCard>,
+    /// The model's file name.
+    file: String,
+    /// The mixes that the radio was given, or that it has and the person has
+    /// dealt with. `None` if the app can't edit this model's mixes.
+    pub sent: Option<Model>,
+}
+
+impl Session {
+    /// Copies the card and puts the table's mixes on the copy.
+    pub fn prepare(folder: &Path, table: &Model) -> Result<Session> {
+        let card = WorkingCard::copy_of(folder).map_err(text)?;
+        let file = table.path().file_name().unwrap_or_default();
+        let mut session = Session {
+            card: Arc::new(card),
+            file: file.to_string_lossy().into_owned(),
+            sent: None,
+        };
+        if let Some(other) = session.other_model()? {
+            return Err(format!(
+                "The card now has {other} selected, which isn't the model in the table. Open the \
+                 card again first."
+            ));
+        }
+        if table.mix_list_problem().is_none() {
+            session.write(table)?;
+        }
+        Ok(session)
+    }
+
+    pub fn switch_on(
+        &self,
+        firmware: &Firmware,
+        controls: &Controls,
+        buttons: &[bool],
+    ) -> Result<Radio> {
+        switch_on(firmware, self.card.path(), controls, buttons)
+    }
+
+    pub fn model_path(&self) -> PathBuf {
+        self.card.path().join("MODELS").join(&self.file)
+    }
+
+    fn other_model(&self) -> Result<Option<String>> {
+        let card = Card::open(self.card.path()).map_err(text)?;
+        let selected = card.selected_model_path().map_err(text)?;
+        let selected = selected.file_name().unwrap_or_default().to_string_lossy();
+        Ok((selected != self.file.as_str()).then(|| selected.into_owned()))
+    }
+
+    fn write(&mut self, table: &Model) -> Result<()> {
+        let mut model = Model::open(self.model_path()).map_err(text)?;
+        model.replace_mixes(table).map_err(text)?;
+        let _ = model.save(Overwrite::ChangedMixes).map_err(text)?;
+        self.sent = Some(model);
+        Ok(())
+    }
+
+    /// The files as they are, to tell cheaply whether the radio wrote any.
+    pub fn snapshot(&self) -> Snapshot {
+        let read = |path: PathBuf| std::fs::read(path).ok();
+        Snapshot([
+            read(self.model_path()),
+            read(self.card.path().join("RADIO").join("radio.yml")),
+        ])
+    }
+
+    /// Reads the radio's mixes. The radio changes some of them by itself, at
+    /// any save, so that is taken out every time.
+    pub fn read_back(&self) -> Result<Readback> {
+        if let Some(other) = self.other_model()? {
+            return Ok(Readback::OtherModel(other));
+        }
+        let Some(sent) = &self.sent else {
+            return Ok(Readback::Same);
+        };
+        let mut model = Model::open(self.model_path()).map_err(text)?;
+        model.restore_lost_settings(sent);
+        Ok(if model.has_same_mixes(sent) {
+            Readback::Same
+        } else {
+            Readback::Changed(Box::new(model))
+        })
+    }
+
+    /// Restarts the radio with the table's mixes. If that would lose mixes that
+    /// were changed on the radio, other than the `approved` ones, it restarts
+    /// with its own.
+    pub fn send(
+        &mut self,
+        radio: Radio,
+        firmware: &Firmware,
+        table: &Model,
+        approved: Option<&Model>,
+    ) -> Result<(Radio, Sent)> {
+        let controls = radio.simulator.controls();
+        let buttons = radio.simulator.buttons();
+        radio.simulator.stop().map_err(text)?;
+        let outcome = match self.read_back()? {
+            Readback::OtherModel(name) => Sent::OtherModel(name),
+            Readback::Changed(model)
+                if !model.has_same_mixes(table)
+                    && !approved.is_some_and(|approved| model.has_same_mixes(approved)) =>
+            {
+                Sent::Conflict(model)
+            }
+            _ => {
+                self.write(table)?;
+                Sent::Done
+            }
+        };
+        let radio = self.switch_on(firmware, &controls, &buttons)?;
+        Ok((radio, outcome))
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Snapshot([Option<Vec<u8>>; 2]);
+
+#[cfg(test)]
+pub mod tests {
+    use std::fs;
+    use std::sync::LazyLock;
+
+    use tx_workshop_model::{Amount, MixEdit};
+    use tx_workshop_simulator::{Position, Switch};
+
+    use super::*;
+    use crate::test_card::TestCard;
+
+    pub static STAND_IN: LazyLock<Vec<u8>> = LazyLock::new(|| {
+        wat::parse_str(include_str!("../../simulator/tests/stand_in.wat")).unwrap()
+    });
+
+    fn firmware() -> Firmware {
+        Firmware::load(&STAND_IN, None).unwrap()
+    }
+
+    fn with_weight(model: &Model, percent: i32) -> Model {
+        let mut model = model.clone();
+        let id = model.mixes()[0].id;
+        model
+            .edit_mix(id, MixEdit::Weight(Amount::Percent(percent)))
+            .unwrap();
+        model
+    }
+
+    /// Writes to the radio's card the way a person at the radio would.
+    fn change_on_radio(session: &Session, from: &str, to: &str) {
+        let text = fs::read_to_string(session.model_path()).unwrap();
+        assert!(text.contains(from));
+        fs::write(session.model_path(), text.replacen(from, to, 1)).unwrap();
+    }
+
+    #[test]
+    fn a_radio_starts_with_the_tables_mixes_and_keeps_its_controls() {
+        let card = TestCard::new();
+        let original = card.read();
+        let table = with_weight(&card.model(), 70);
+        let mut session = Session::prepare(&card.folder, &table).unwrap();
+        let text = fs::read_to_string(session.model_path()).unwrap();
+        assert_eq!(text, original.replacen("weight: 100", "weight: 70", 1));
+
+        let firmware = firmware();
+        let radio = session
+            .switch_on(&firmware, &Controls::default(), &[])
+            .unwrap();
+        let simulator = &radio.simulator;
+        simulator.set_switch(Switch::SA, Position::Down).unwrap();
+        simulator.set_button(1, true).unwrap();
+        let started = Instant::now();
+        while simulator.buttons() != [false, true] {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            sleep(Duration::from_millis(5));
+        }
+        let table = with_weight(&table, 60);
+        let (radio, sent) = session.send(radio, &firmware, &table, None).unwrap();
+        assert!(matches!(sent, Sent::Done));
+        assert_eq!(radio.simulator.buttons(), [false, true]);
+        assert_eq!(
+            radio.simulator.controls().switch(Switch::SA),
+            Position::Down
+        );
+        let text = fs::read_to_string(session.model_path()).unwrap();
+        assert_eq!(text, original.replacen("weight: 100", "weight: 60", 1));
+        assert_eq!(card.read(), original, "the card itself is left alone");
+    }
+
+    #[test]
+    fn mixes_changed_on_the_radio_are_not_overwritten_unasked() {
+        let card = TestCard::new();
+        let mut session = Session::prepare(&card.folder, &card.model()).unwrap();
+        let firmware = firmware();
+        let radio = session
+            .switch_on(&firmware, &Controls::default(), &[])
+            .unwrap();
+        change_on_radio(&session, "weight: 50", "weight: 25");
+        let table = with_weight(&card.model(), 70);
+        let (radio, sent) = session.send(radio, &firmware, &table, None).unwrap();
+        let Sent::Conflict(shown) = sent else {
+            panic!("the change on the radio was overwritten");
+        };
+
+        // It changes once more while the question is open.
+        change_on_radio(&session, "weight: 25", "weight: 26");
+        let (radio, sent) = session
+            .send(radio, &firmware, &table, Some(&shown))
+            .unwrap();
+        let Sent::Conflict(shown) = sent else {
+            panic!("the second change on the radio was overwritten");
+        };
+        let (_radio, sent) = session
+            .send(radio, &firmware, &table, Some(&shown))
+            .unwrap();
+        assert!(matches!(sent, Sent::Done));
+        assert!(matches!(session.read_back(), Ok(Readback::Same)));
+    }
+
+    #[test]
+    fn tells_the_radios_own_clean_up_from_a_change() {
+        let card = TestCard::new();
+        card.write(&card.read().replace("srcRaw: SA", "srcRaw: SL1"));
+        let session = Session::prepare(&card.folder, &card.model()).unwrap();
+        change_on_radio(&session, "srcRaw: SL1", "srcRaw: NONE");
+        assert!(matches!(session.read_back(), Ok(Readback::Same)));
+        // A real change that arrives together with the clean-up.
+        change_on_radio(&session, "weight: 100", "weight: 90");
+        let Ok(Readback::Changed(model)) = session.read_back() else {
+            panic!("the change went unnoticed");
+        };
+        assert_eq!(model.mixes()[0].weight, Amount::Percent(90));
+        assert_eq!(model.mixes()[1].source.to_string(), "SL1");
+    }
+
+    #[test]
+    fn notices_another_model_on_the_radio() {
+        let card = TestCard::new();
+        let session = Session::prepare(&card.folder, &card.model()).unwrap();
+        let radio = session.card.path().join("RADIO/radio.yml");
+        let text = fs::read_to_string(&radio).unwrap();
+        fs::write(&radio, text.replace("model1.yml", "model2.yml")).unwrap();
+        assert!(matches!(
+            session.read_back(),
+            Ok(Readback::OtherModel(name)) if name == "model2.yml"
+        ));
+    }
+
+    #[test]
+    fn a_module_that_does_not_start_leaves_the_old_one_in_use() {
+        let folder = own_folder();
+        let places = Places {
+            modules: folder.join("modules"),
+            cache: folder.join("cache"),
+        };
+        let chosen = folder.join("chosen.wasm");
+        fs::write(&chosen, &*STAND_IN).unwrap();
+        places.install(|store| store.import(&chosen)).unwrap();
+        let old = fs::read(places.store().current().unwrap()).unwrap();
+
+        fs::write(&chosen, b"\0asm not really").unwrap();
+        assert!(places.install(|store| store.import(&chosen)).is_err());
+        assert_eq!(fs::read(places.store().current().unwrap()).unwrap(), old);
+        assert!(places.load().is_ok());
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// A folder of its own for one test.
+    pub fn own_folder() -> PathBuf {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let folder = std::env::temp_dir().join(format!(
+            "tx-workshop-places-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+}

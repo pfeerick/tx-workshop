@@ -58,6 +58,7 @@ pub struct RadioSettings {
     groups: Vec<SettingGroup>,
     selected_model: Option<String>,
     board: Option<String>,
+    stick_mode: Option<u8>,
 }
 
 impl RadioSettings {
@@ -120,6 +121,9 @@ impl RadioSettings {
             groups,
             selected_model: text("currModelFilename"),
             board: text("board"),
+            stick_mode: text("stickMode")
+                .and_then(|mode| mode.parse().ok())
+                .filter(|mode| *mode < 4),
         }
     }
 
@@ -136,6 +140,11 @@ impl RadioSettings {
     /// The radio that wrote the file. It is `t15` for the Jumper T15.
     pub fn board(&self) -> Option<&str> {
         self.board.as_deref()
+    }
+
+    /// What the sticks control, from 0 for mode 1 to 3 for mode 4.
+    pub fn stick_mode(&self) -> Option<u8> {
+        self.stick_mode
     }
 }
 

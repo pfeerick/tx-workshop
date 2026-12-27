@@ -57,6 +57,7 @@ fn shows_readable_values() {
     let settings = read(RADIO);
     assert_eq!(settings.selected_model(), Some("model1.yml"));
     assert_eq!(settings.board(), Some("t15"));
+    assert_eq!(settings.stick_mode(), Some(1));
     for (key, label, value) in [
         (
             "stickMode",
