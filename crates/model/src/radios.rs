@@ -4,6 +4,7 @@
 //! radio to another is described here, once.
 
 use crate::names::{Knob, Position, Switch, SwitchKind, SwitchLetter, TrimButton};
+use crate::special_function::{Action, PlainAction};
 
 /// How a switch is built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +74,10 @@ pub struct RadioType {
     /// How many buttons the model can set up, from SW1 on.
     pub buttons: u8,
     pub global_variables: u8,
+    /// Whether special functions can run its lights.
+    pub has_lights: bool,
+    /// Whether special functions can turn off the speaker's amplifier.
+    pub can_mute_amplifier: bool,
     /// Longest name of a model.
     pub model_name_bytes: usize,
     /// Longest name of a timer.
@@ -101,6 +106,8 @@ pub static T15: RadioType = RadioType {
     trims: 4,
     buttons: 6,
     global_variables: 9,
+    has_lights: false,
+    can_mute_amplifier: true,
     model_name_bytes: 15,
     timer_name_bytes: 8,
     keys: &[
@@ -151,6 +158,8 @@ pub static TX16S_MK3: RadioType = RadioType {
     trims: 6,
     buttons: 6,
     global_variables: 15,
+    has_lights: true,
+    can_mute_amplifier: false,
     model_name_bytes: 15,
     timer_name_bytes: 8,
     keys: &[
@@ -193,6 +202,8 @@ impl RadioType {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hardware {
     pub radio: &'static RadioType,
+    /// Whether the settings let the radio lock its keys.
+    pub has_key_lock: bool,
     switches: Vec<SwitchType>,
     knobs: Vec<Knob>,
 }
@@ -204,6 +215,7 @@ impl Hardware {
         radio: &'static RadioType,
         switch_type: impl Fn(&str) -> Option<String>,
         knob_type: impl Fn(&str) -> Option<String>,
+        has_key_lock: bool,
     ) -> Hardware {
         let switches = (SwitchLetter::ALL.iter().zip(radio.switches))
             .map(|(letter, built)| {
@@ -221,6 +233,7 @@ impl Hardware {
             .collect();
         Hardware {
             radio,
+            has_key_lock,
             switches,
             knobs,
         }
@@ -233,6 +246,20 @@ impl Hardware {
     /// The switches that there are, from SA on.
     pub fn switches(&self) -> impl Iterator<Item = SwitchLetter> {
         (SwitchLetter::ALL.into_iter()).filter(|letter| self.switch(*letter) != SwitchType::None)
+    }
+
+    /// Whether the radio has this function in its list. Keep one that it hasn't
+    /// if a model has it already.
+    pub fn offers(&self, action: &Action) -> bool {
+        match action {
+            Action::Plain(PlainAction::Test | PlainAction::RangeCheck | PlainAction::Bind)
+            | Action::Unknown { .. } => false,
+            Action::Plain(PlainAction::DisableAmplifier) => self.radio.can_mute_amplifier,
+            Action::Plain(PlainAction::DisableKeys) => self.has_key_lock,
+            Action::RunLights { .. } => self.radio.has_lights,
+            Action::PressButton { .. } => self.radio.buttons > 0,
+            _ => true,
+        }
     }
 
     /// Whether a switch goes back up when it is let go.
