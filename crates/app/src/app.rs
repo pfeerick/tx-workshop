@@ -2,19 +2,36 @@
 
 //! Starts the app and shows its main window.
 
+use std::path::PathBuf;
+
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, KeyBinding, Menu, MenuItem, Task, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
+    App, Bounds, KeyBinding, Menu, MenuItem, Task, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, actions, prelude::*, px, size,
 };
+use gpui_component::{Root, Theme, ThemeRegistry};
+
+use crate::workspace::{Command, MainWindow};
 
 pub const APP_NAME: &str = "TX Workshop";
 
 /// Matches the bundle identifier on macOS and the desktop file on Linux.
 const APP_ID: &str = "io.github.pfeerick.tx-workshop";
 
-actions!(tx_workshop, [Quit]);
+actions!(tx_workshop, [OpenCard, Save, Undo, Redo, Quit]);
 
-/// Sets up the app and opens its main window.
+/// A shortcut with the system's usual modifier key.
+macro_rules! command {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+
+/// Sets up the app and opens its main window. A folder named on the command
+/// line is opened as a card.
 ///
 /// Exits with an error if the window can't be opened, because the app would
 /// otherwise keep running with nothing to see.
@@ -26,9 +43,16 @@ pub fn start(cx: &mut App) {
 
     set_up(cx);
     let window = open_main_window(cx);
-    cx.spawn(async move |_| {
-        if let Err(error) = window.await {
-            exit_without_window(&format!("{error:#}"));
+    let folder = std::env::args_os().nth(1).map(PathBuf::from);
+    cx.spawn(async move |cx| {
+        let window = match window.await {
+            Ok(window) => window,
+            Err(error) => exit_without_window(&format!("{error:#}")),
+        };
+        if let Some(folder) = folder {
+            update_main_window(window, cx, |main, window, cx| {
+                main.open_card(folder, window, cx);
+            });
         }
     })
     .detach();
@@ -40,16 +64,32 @@ fn exit_without_window(reason: &str) -> ! {
     std::process::exit(1);
 }
 
-fn set_up(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| cx.quit());
-    let quit_keys = if cfg!(target_os = "macos") {
-        "cmd-q"
-    } else {
-        "ctrl-q"
-    };
-    cx.bind_keys([KeyBinding::new(quit_keys, Quit, None)]);
+pub fn set_up(cx: &mut App) {
+    gpui_component::init(cx);
+    set_up_theme(cx);
+    // These are for the whole app, so that they work wherever the focus is.
+    cx.on_action(|_: &OpenCard, cx| command(Command::OpenCard, cx));
+    cx.on_action(|_: &Save, cx| command(Command::Save, cx));
+    cx.on_action(|_: &Undo, cx| command(Command::Undo, cx));
+    cx.on_action(|_: &Redo, cx| command(Command::Redo, cx));
+    cx.on_action(|_: &Quit, cx| command(Command::Quit, cx));
+    cx.bind_keys([
+        KeyBinding::new(command!("q"), Quit, None),
+        KeyBinding::new(command!("o"), OpenCard, None),
+        KeyBinding::new(command!("s"), Save, None),
+        KeyBinding::new(command!("z"), Undo, None),
+        KeyBinding::new(command!("shift-z"), Redo, None),
+    ]);
     cx.set_menus(vec![
         Menu::new(APP_NAME).items([MenuItem::action(format!("Quit {APP_NAME}"), Quit)]),
+        Menu::new("File").items([
+            MenuItem::action("Open Card…", OpenCard),
+            MenuItem::action("Save", Save),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::action("Undo", Undo),
+            MenuItem::action("Redo", Redo),
+        ]),
     ]);
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
@@ -59,11 +99,53 @@ fn set_up(cx: &mut App) {
     .detach();
 }
 
-fn open_main_window(cx: &mut App) -> Task<gpui::Result<AnyWindowHandle>> {
-    let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
+fn set_up_theme(cx: &mut App) {
+    let registry = ThemeRegistry::global_mut(cx);
+    registry
+        .load_themes_from_str(include_str!("../assets/theme.json"))
+        .expect("the app's own theme file is valid");
+    let theme = |name| registry.themes()[name].clone();
+    let (light, dark) = (theme("TX Workshop Light"), theme("TX Workshop Dark"));
+    Theme::update(cx, |theme| {
+        theme.light_theme = light;
+        theme.dark_theme = dark;
+    });
+    Theme::sync_system_appearance(None, cx);
+}
+
+fn command(command: Command, cx: &mut App) {
+    // The action can arrive while the window is being updated, which would keep
+    // it out of reach here.
+    cx.defer(move |cx| {
+        let window = cx.windows().first().and_then(|w| w.downcast::<Root>());
+        match window {
+            Some(window) => update_main_window(window, cx, |main, window, cx| {
+                main.command(command, window, cx);
+            }),
+            None if command == Command::Quit => cx.quit(),
+            None => {}
+        }
+    });
+}
+
+fn update_main_window<C: gpui::AppContext>(
+    window: WindowHandle<Root>,
+    cx: &mut C,
+    update: impl FnOnce(&mut MainWindow, &mut gpui::Window, &mut gpui::Context<MainWindow>),
+) {
+    // This only fails if the window has just closed.
+    let _ = window.update(cx, |root, window, cx| {
+        if let Ok(main) = root.view().clone().downcast::<MainWindow>() {
+            main.update(cx, |main, cx| update(main, window, cx));
+        }
+    });
+}
+
+fn open_main_window(cx: &mut App) -> Task<gpui::Result<WindowHandle<Root>>> {
+    let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(640.), px(400.))),
+        window_min_size: Some(size(px(800.), px(480.))),
         titlebar: Some(TitlebarOptions {
             title: Some(APP_NAME.into()),
             ..Default::default()
@@ -71,31 +153,10 @@ fn open_main_window(cx: &mut App) -> Task<gpui::Result<AnyWindowHandle>> {
         app_id: Some(APP_ID.into()),
         ..Default::default()
     };
-    let window = cx.open_window(options, |_, cx| cx.new(|_| MainWindow));
-    cx.spawn(async move |_| Ok(window.await?.into()))
-}
-
-/// The app's main window. It has nothing to edit yet.
-struct MainWindow;
-
-impl Render for MainWindow {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .bg(rgb(0xf6f7f9))
-            .text_color(rgb(0x1f2933))
-            .child(div().text_3xl().child(APP_NAME))
-            .child(
-                div()
-                    .text_color(rgb(0x52606d))
-                    .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
-            )
-    }
+    cx.open_window(options, |window, cx| {
+        let main = cx.new(|cx| MainWindow::new(window, cx));
+        cx.new(|cx| Root::new(main, window, cx))
+    })
 }
 
 #[cfg(test)]
@@ -108,7 +169,6 @@ mod tests {
         cx.update(set_up);
         let window = cx.update(open_main_window).await.unwrap();
 
-        assert_eq!(cx.windows(), [window]);
-        assert!(window.downcast::<MainWindow>().is_some());
+        assert_eq!(cx.windows(), [window.into()]);
     }
 }
