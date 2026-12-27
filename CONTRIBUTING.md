@@ -119,6 +119,7 @@ cargo deny check licenses bans sources
 | --- | --- |
 | `crates/app` | The app itself, package `tx-workshop` |
 | `crates/model` | Reads and edits model files, and reads the radio's settings. No user interface. |
+| `crates/download` | Downloads a file, for the other library crates |
 | `crates/simulator` | Loads and runs the simulator module, without a user interface |
 | `packaging` | Files that go into the ready-to-run apps |
 | `scripts` | Scripts to pack the app, collect its libraries' licences and check that it starts |

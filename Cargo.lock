@@ -7260,6 +7260,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tx-workshop-download"
+version = "0.1.0"
+dependencies = [
+ "rustls",
+ "thiserror 2.0.24",
+ "ureq",
+]
+
+[[package]]
 name = "tx-workshop-model"
 version = "0.1.0"
 
@@ -7270,10 +7279,9 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "getrandom 0.3.4",
- "rustls",
  "tempfile",
  "thiserror 2.0.24",
- "ureq",
+ "tx-workshop-download",
  "wasm-encoder",
  "wasmparser",
  "wasmtime",
