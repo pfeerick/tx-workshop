@@ -215,9 +215,14 @@ pub struct Keeper {
 
 impl Keeper {
     pub fn new(which: Which, window: &mut Window, cx: &mut Context<Self>) -> Keeper {
+        let saved = read(&cx.global::<Places>().windows, which);
+        let bounds = match saved {
+            Some(place) if mode(window) != Mode::Windowed => place.bounds,
+            _ => bounds_to_open(window),
+        };
         Keeper {
             which,
-            bounds: bounds_to_open(window),
+            bounds,
             _settled: None,
             _changes: cx.observe_window_bounds(window, |this, window, cx| {
                 this._settled = Some(cx.spawn_in(window, async move |this, cx| {
@@ -229,11 +234,7 @@ impl Keeper {
     }
 
     fn save(&mut self, window: &Window, cx: &App) {
-        let mode = match window.window_bounds() {
-            WindowBounds::Windowed(_) => Mode::Windowed,
-            WindowBounds::Maximized(_) => Mode::Maximized,
-            WindowBounds::Fullscreen(_) => Mode::Fullscreen,
-        };
+        let mode = mode(window);
         if mode == Mode::Windowed {
             self.bounds = bounds_to_open(window);
         }
@@ -246,6 +247,16 @@ impl Keeper {
         if let Err(error) = write(&cx.global::<Places>().windows, self.which, &place) {
             eprintln!("The window's place wasn't saved: {error}");
         }
+    }
+}
+
+fn mode(window: &Window) -> Mode {
+    match window.window_bounds() {
+        WindowBounds::Fullscreen(_) => Mode::Fullscreen,
+        WindowBounds::Maximized(_) => Mode::Maximized,
+        // GPUI doesn't say it in the bounds on macOS.
+        WindowBounds::Windowed(_) if window.is_maximized() => Mode::Maximized,
+        WindowBounds::Windowed(_) => Mode::Windowed,
     }
 }
 

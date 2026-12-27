@@ -3,9 +3,9 @@
 //! The parts of a model in words.
 
 use tx_workshop_model::{
-    Amount, Curve, CurveFunction, DEFAULT_CENTER, FlightMode, GlobalVariable, InputLine, InputTrim,
-    Limit, LogicalSwitch, Mix, Model, Multiplex, Output, Part, RadioType, Side, Source, SourceKind,
-    SourceNames, SpecialFunction, Support, Switch, TimeUnit,
+    Amount, Curve, CurveFunction, DEFAULT_CENTER, FlightMode, GlobalVariable, Hardware, InputLine,
+    InputTrim, Limit, LogicalSwitch, Mix, Model, Multiplex, Output, Part, RadioType, Side, Source,
+    SourceKind, SourceNames, SpecialFunction, Support, Switch, TimeUnit,
 };
 
 use crate::parts;
@@ -27,11 +27,14 @@ pub struct Described {
     pub special_functions: Vec<SpecialFunction>,
     /// The radio that the model is for.
     pub radio: &'static RadioType,
+    /// The same with how it is set up.
+    pub hardware: Hardware,
 }
 
 impl Described {
     /// `radio_names` are the ones in the radio's settings.
-    pub fn new(model: &Model, radio_names: &SourceNames, radio: &'static RadioType) -> Described {
+    pub fn new(model: &Model, radio_names: &SourceNames, hardware: &Hardware) -> Described {
+        let radio = hardware.radio;
         let names = model.source_names(radio_names);
         let mixes = lines(model, &names);
         Described {
@@ -46,6 +49,7 @@ impl Described {
             logical_switches: model.logical_switches(),
             special_functions: model.special_functions(),
             radio,
+            hardware: hardware.clone(),
         }
     }
 }
@@ -566,7 +570,7 @@ mixData:
         let radio = "switchConfig:\n  SA:\n    name: Flaps\n  SB:\n    name: \"\"\n";
         let radio = RadioSettings::from_bytes(radio.as_bytes());
         let model = Model::from_bytes("model1.yml", text.into());
-        Described::new(&model, radio.names(), radio.hardware().radio)
+        Described::new(&model, radio.names(), radio.hardware())
     }
 
     #[test]

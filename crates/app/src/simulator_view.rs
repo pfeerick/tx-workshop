@@ -25,7 +25,7 @@ use crate::simulator_panel::{Drag, PanelEvent, Press, SimulatorPanel, Sync};
 const WIDTH: Pixels = px(512.);
 const NARROW_WIDTH: Pixels = px(380.);
 /// Below this, the table needs the room more.
-const WIDE_WINDOW: Pixels = px(1180.);
+const WIDE_WINDOW: Pixels = px(1330.);
 /// The most of the window's height that the radio's screen takes.
 const SCREEN_PART: f32 = 0.6;
 const PAD: Pixels = px(116.);
