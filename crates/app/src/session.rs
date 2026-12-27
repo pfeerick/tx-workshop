@@ -24,27 +24,27 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-/// Where the app keeps the simulator module.
+/// Where the app keeps its own files.
 #[derive(Clone, Debug)]
 pub struct Places {
     pub modules: PathBuf,
     /// Compiled modules. The system may delete them.
     pub cache: PathBuf,
+    /// The list of cards that were opened last.
+    pub recent: PathBuf,
 }
 
 impl gpui::Global for Places {}
 
 impl Places {
     pub fn of_this_computer() -> Places {
-        let folder = |place: Option<PathBuf>| {
-            place
-                .unwrap_or_else(std::env::temp_dir)
-                .join("tx-workshop")
-                .join("simulator")
-        };
+        let folder =
+            |place: Option<PathBuf>| place.unwrap_or_else(std::env::temp_dir).join("tx-workshop");
+        let data = folder(dirs::data_local_dir());
         Places {
-            modules: folder(dirs::data_local_dir()),
-            cache: folder(dirs::cache_dir()).join("compiled"),
+            modules: data.join("simulator"),
+            cache: folder(dirs::cache_dir()).join("simulator/compiled"),
+            recent: data.join("recent-cards.txt"),
         }
     }
 
@@ -184,7 +184,8 @@ pub struct Session {
 }
 
 impl Session {
-    /// Copies the card and puts the table's mixes on the copy.
+    /// Copies the card, and on the copy selects the table's model and puts the
+    /// table's mixes in it.
     pub fn prepare(folder: &Path, table: &Model) -> Result<Session> {
         let card = WorkingCard::copy_of(folder).map_err(text)?;
         let file = table.path().file_name().unwrap_or_default();
@@ -193,12 +194,9 @@ impl Session {
             file: file.to_string_lossy().into_owned(),
             sent: None,
         };
-        if let Some(other) = session.other_model()? {
-            return Err(format!(
-                "The card now has {other} selected, which isn't the model in the table. Open the \
-                 card again first."
-            ));
-        }
+        Card::open(session.card.path())
+            .and_then(|card| card.select_for_simulator(&session.file))
+            .map_err(text)?;
         if table.mix_list_problem().is_none() {
             session.write(table)?;
         }
@@ -410,6 +408,26 @@ pub mod tests {
     }
 
     #[test]
+    fn runs_the_model_in_the_table_and_not_the_selected_one() {
+        let card = TestCard::new();
+        card.add_model("model12.yml", "Other");
+        let settings = card.folder.join("RADIO/radio.yml");
+        let original = fs::read_to_string(&settings).unwrap();
+        let original = format!("checksum: 123\n{original}");
+        fs::write(&settings, &original).unwrap();
+        let table = Model::open(card.folder.join("MODELS/model12.yml")).unwrap();
+        let session = Session::prepare(&card.folder, &with_weight(&table, 70)).unwrap();
+        assert!(session.model_path().ends_with("model12.yml"));
+        assert!(matches!(session.read_back(), Ok(Readback::Same)));
+        let copy = fs::read_to_string(session.card.path().join("RADIO/radio.yml")).unwrap();
+        let expected = original
+            .replace("checksum: 123\n", "")
+            .replace("model1.yml", "\"model12.yml\"");
+        assert_eq!(copy, expected);
+        assert_eq!(fs::read_to_string(&settings).unwrap(), original);
+    }
+
+    #[test]
     fn notices_another_model_on_the_radio() {
         let card = TestCard::new();
         let session = Session::prepare(&card.folder, &card.model()).unwrap();
@@ -428,6 +446,7 @@ pub mod tests {
         let places = Places {
             modules: folder.join("modules"),
             cache: folder.join("cache"),
+            recent: folder.join("recent.txt"),
         };
         let chosen = folder.join("chosen.wasm");
         fs::write(&chosen, &*STAND_IN).unwrap();

@@ -118,6 +118,8 @@ pub struct SimulatorPanel {
     _subscriptions: [Subscription; 2],
 }
 
+const SWITCHING_ON: &str = "Switching on";
+
 impl EventEmitter<PanelEvent> for SimulatorPanel {}
 
 impl SimulatorPanel {
@@ -209,6 +211,13 @@ impl SimulatorPanel {
             .as_ref()
             .map(|(_, document)| document.read(cx).model().path().to_owned());
         let same = path.is_some() && path.as_deref() == self.table(cx).map(Model::path);
+        // A radio that is on goes on with another model of the same card.
+        let stays_on = !same
+            && (self.is_on() || self.busy.as_deref() == Some(SWITCHING_ON))
+            && match (&self.model, &opened) {
+                (Some(model), Some((folder, _))) => model.folder == *folder,
+                _ => false,
+            };
         if !same {
             self.reset(cx);
             self.error = None;
@@ -224,6 +233,9 @@ impl SimulatorPanel {
         });
         self.show_settings(settings, cx);
         self.compare(cx);
+        if stays_on {
+            self.start(cx);
+        }
     }
 
     /// Follows the settings that decide how the switches work.
@@ -385,7 +397,7 @@ impl SimulatorPanel {
         self.other_model = None;
         drop_later(self.session.take(), cx);
         self.run(
-            "Switching on",
+            SWITCHING_ON,
             move || -> Result<_> {
                 let firmware = firmware.map_or_else(|| places.load(), Ok)?;
                 let session = Session::prepare(&folder, &table)?;
@@ -962,6 +974,7 @@ mod tests {
         let places = Places {
             modules: folder.join("modules"),
             cache: folder.join("cache"),
+            recent: folder.join("recent.txt"),
         };
         if has_module {
             fs::create_dir_all(&places.modules).unwrap();
@@ -1013,6 +1026,22 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains(from));
         fs::write(&path, text.replacen(from, to, 1)).unwrap();
+    }
+
+    #[gpui::test]
+    async fn goes_on_with_another_model_of_the_card(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.add_model("model12.yml", "Other");
+        let (main, panel, cx) = open(&card, true, cx);
+        switch_on(&panel, cx);
+        main_window::open_model(&main, "model12.yml", cx);
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.error, None);
+            assert!(panel.is_on());
+            let path = panel.session.as_ref().unwrap().model_path();
+            assert!(path.ends_with("model12.yml"));
+            assert_eq!(panel.other_model, None);
+        });
     }
 
     #[gpui::test]

@@ -481,11 +481,26 @@ fn opens_a_card() {
     );
     fs::write(folder.0.join("MODELS/model2.yml"), radio()).unwrap();
     fs::write(folder.0.join("MODELS/model1.yml"), OTHER).unwrap();
+    fs::write(folder.0.join("MODELS/model10.yml"), "").unwrap();
     fs::write(folder.0.join("MODELS/labels.yml"), "x: 1\n").unwrap();
     fs::write(folder.0.join("MODELS/._model1.yml"), "x: 1\n").unwrap();
 
     let card = Card::open(&folder.0).unwrap();
-    assert_eq!(card.model_files().unwrap(), ["model1.yml", "model2.yml"]);
+    assert_eq!(
+        card.model_files().unwrap(),
+        ["model1.yml", "model2.yml", "model10.yml"]
+    );
+    let models = card.models().unwrap().into_iter().map(|model| model.name);
+    assert_eq!(
+        models.collect::<Vec<_>>(),
+        [
+            Model::from_bytes("", OTHER.into()).name().as_str(),
+            "Test one",
+            ""
+        ]
+    );
+    let missing = Card::open(folder.0.join("missing"));
+    assert!(matches!(missing, Err(Error::NoSuchFolder(_))));
     let model = card.open_selected_model().unwrap();
     assert_eq!(model.name(), "Test one");
 

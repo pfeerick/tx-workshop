@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use crate::names::{Source, SourceKind, SourceNames, Stick, SwitchLetter};
-use crate::text::{Line, Node, find, in_each, parse, split_lines};
+use crate::text::{Line, Node, encode, find, in_each, join_lines, parse, split_lines};
 
 /// Settings that can identify a person.
 const PRIVATE: [&str; 2] = ["ownerRegistrationID", "bluetoothName"];
@@ -629,4 +629,25 @@ fn words(name: &str) -> String {
         previous_upper = c.is_uppercase();
     }
     out
+}
+
+/// The contents of a `radio.yml` with another model selected. Leaves out its
+/// `checksum`, which would no longer match.
+pub(crate) fn with_selected_model(bytes: &[u8], file: &str) -> Vec<u8> {
+    const SELECTED: &str = "currModelFilename";
+    let mut lines = split_lines(bytes);
+    let nodes = parse(&lines);
+    let ending = lines.first().map_or("\n", |line| line.ending);
+    let line = Line {
+        text: [SELECTED.as_bytes(), b": ", &encode(file, true)].concat(),
+        ending,
+    };
+    match find(&nodes, SELECTED) {
+        Some(node) => lines[node.line] = line,
+        None => lines.push(line),
+    }
+    if let Some(checksum) = find(&nodes, "checksum") {
+        lines.remove(checksum.line);
+    }
+    join_lines(lines.iter(), ending)
 }
