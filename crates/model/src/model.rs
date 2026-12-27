@@ -56,9 +56,11 @@ use crate::telemetry::{
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
 use crate::timer::{TIMER_DATA, TIMERS, Timer, TimerEdit};
 use crate::trainer::{TRAINER_DATA, Trainer, TrainerEdit, TrainerMode};
+use crate::usb_joystick::{UsbEdit, UsbSetup};
 use crate::{
     button, custom_curve, flight_mode, global_variable, helicopter, input, logical_switch, mix,
     module_setup, output, preflight, setup, special_function, telemetry, timer, trainer,
+    usb_joystick,
 };
 
 pub const CHANNELS: u32 = 32;
@@ -194,7 +196,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 43] = [
+static KINDS: [(Part, Kind); 48] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -241,6 +243,11 @@ static KINDS: [(Part, Kind); 43] = [
     (Part::Transmitter, Kind::Section(&FAILSAFE_DATA)),
     (Part::Transmitter, Kind::Section(&TRAINER_DATA)),
     (Part::Helicopter, Kind::Section(&HELICOPTER_DATA)),
+    (Part::Usb, Kind::Section(&usb_joystick::USB_MODE)),
+    (Part::Usb, Kind::Section(&usb_joystick::HAS_ROLES)),
+    (Part::Usb, Kind::Section(&usb_joystick::JOYSTICK_KIND)),
+    (Part::Usb, Kind::Section(&usb_joystick::CIRCLES)),
+    (Part::Usb, Kind::Section(&usb_joystick::ROLES)),
 ];
 
 /// A model file, with its mixes, inputs, outputs, curves, flight modes,
@@ -1244,6 +1251,21 @@ impl Model {
         edit.apply(self.section_mut(&HELICOPTER_DATA), radio)
     }
 
+    /// What the radio does when it is plugged into a computer.
+    pub fn usb(&self) -> UsbSetup {
+        UsbSetup::read(&self.read_setting())
+    }
+
+    pub fn edit_usb(&mut self, edit: UsbEdit) -> Result<(), Error> {
+        self.check_editable(Part::Usb)?;
+        let changes = edit.changes(&self.read_setting())?;
+        for (kind, path, value) in changes {
+            let path: Vec<_> = path.iter().map(String::as_str).collect();
+            self.section_mut(kind).set(&path, &value);
+        }
+        Ok(())
+    }
+
     /// Sets the values of timers and sensors that the radio has stored in the
     /// model to 0.
     pub(crate) fn reset_stored_values(&mut self) -> Result<(), Error> {
@@ -1317,6 +1339,11 @@ impl Model {
                     if setup::is_throttle_after_saving(sent, section, radio) {
                         section.replace(sent);
                     }
+                }
+                (Block::Section(section), Some(Block::Section(sent)))
+                    if usb_joystick::is_value_after_saving(sent, section) =>
+                {
+                    section.replace(sent);
                 }
                 (Block::Section(section), Some(Block::Section(sent))) => {
                     for entry in sent.entries() {
@@ -1598,6 +1625,8 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &R
         telemetry::is_after_saving(sent, saved, entry, radio)
     } else if sent.kind.key == MODULE_DATA.key {
         module_setup::is_after_saving(sent, saved, entry, radio)
+    } else if sent.kind.key == usb_joystick::ROLES.key {
+        usb_joystick::is_after_saving(sent, saved, entry)
     } else if sent.kind.key == FAILSAFE_DATA.key {
         number >= CHANNELS && !saved.entries().iter().any(|other| other == entry)
     } else {
