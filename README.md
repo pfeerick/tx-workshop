@@ -1,6 +1,6 @@
 # TX Workshop
 
-TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and edits the radio's models, shows the radio's settings read-only, and runs the models in a simulated radio. It knows the Jumper T15 and the RadioMaster TX16S MK3. It runs on Windows, Linux and macOS, on x64 and arm64.
+TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and edits the radio's models, shows the radio's settings read-only, and runs the models in a simulated radio. It knows the 29 radios with a colour screen that EdgeTX has a simulator for, such as the Jumper T15 and the RadioMaster TX16S. It runs on Windows, Linux and macOS, on x64 and arm64.
 
 **This is an independent project. It is not part of EdgeTX, and the EdgeTX project does not endorse or support it.** It is written from scratch and contains no code from EdgeTX, OpenTX or Companion.
 
@@ -8,7 +8,7 @@ TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and
 
 Development has just started. The app can already:
 
-- open the folder of a Jumper T15's or RadioMaster TX16S MK3's SD card, and keep a list of your transmitters, each with a name and its card's folder
+- open the folder of a radio's SD card, and keep a list of your transmitters, each with a name and its card's folder
 - make a new transmitter without a card, with your stick mode, channel order and internal module
 - show the mixes of any model on the card. Choosing one here doesn't change which one is selected on the radio
 - edit, add, move and delete mixes and input lines, and save them without touching any other setting in the file
@@ -21,7 +21,7 @@ Development has just started. The app can already:
 - run the model in a simulated radio next to the table, with its screen, keys, sticks, switches, knobs, buttons and channel outputs
 - send the edited model to the simulated radio, and take over what was changed on it
 
-It hasn't been tried with a real radio's card yet, so work on a copy of yours.
+Nearly all of these radios have only been tried in the simulator, not with a real radio's card, so work on a copy of yours.
 
 ### The simulated radio
 

@@ -21,7 +21,7 @@ mod store;
 mod wasi;
 
 pub use card::WorkingCard;
-pub use controls::{Analog, Controls, Key, Position, Switch, fixed_position};
+pub use controls::{Analog, Controls, Key, Position, Switch, fixed_position, position_of};
 pub use error::{Error, Result};
 pub use firmware::Firmware;
 pub use screen::Screen;

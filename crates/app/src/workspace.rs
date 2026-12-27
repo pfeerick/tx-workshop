@@ -396,6 +396,12 @@ impl MainWindow {
         self.open.as_ref()?.model.as_ref().ok()
     }
 
+    /// Whether the radio has buttons that a model can set up.
+    fn has_buttons(&self, cx: &App) -> bool {
+        let radio = |model: &OpenModel| model.document.read(cx).hardware().radio;
+        self.model().is_none_or(|model| radio(model).buttons > 0)
+    }
+
     fn has_changes(&self, cx: &App) -> bool {
         self.model()
             .is_some_and(|model| model.document.read(cx).model().has_changes())
@@ -672,6 +678,9 @@ impl MainWindow {
                 }
             }),
         });
+        if self.screen == Screen::Buttons && !self.has_buttons(cx) {
+            self.screen = Screen::ModelSettings;
+        }
         let opened = self.open.as_ref().and_then(|open| {
             let model = open.model.as_ref().ok()?;
             Some((open.card.folder().to_owned(), model.document.clone()))
@@ -1224,11 +1233,15 @@ impl MainWindow {
     /// The list of screens at the side.
     fn side_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let has_buttons = self.has_buttons(cx);
         let mut groups = Vec::new();
         for (title, screens) in SCREENS {
             let mut items = Vec::new();
             for (label, screen) in screens {
                 let (label, screen) = (*label, *screen);
+                if screen == Screen::Buttons && !has_buttons {
+                    continue;
+                }
                 let selected = self.screen == screen;
                 let item = h_flex()
                     .id(label)
@@ -1696,12 +1709,10 @@ fn transmitter_line(entry: &transmitters::Entry, cx: &App) -> impl IntoElement +
 impl Render for MainWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let board = self.open.as_ref().and_then(|open| open.board.clone());
-        let known: Vec<_> = RadioType::ALL.iter().map(|radio| radio.name).collect();
         let other_radio = board.filter(|board| RadioType::for_board(board).is_none()).map(|board| {
             format!(
-                "This card is from another radio ({board}). The app only knows the {} so far, so \
-                 some names and settings may be wrong.",
-                known.join(" and the ")
+                "This card is from a radio that the app doesn't know yet ({board}), so some names \
+                 and settings may be wrong."
             )
         });
         let banners: Vec<SharedString> = [

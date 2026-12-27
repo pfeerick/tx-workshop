@@ -16,8 +16,8 @@ use gpui_component::{
     switch::Switch as Toggle,
     v_flex,
 };
-use tx_workshop_model::{self as model, RadioType, SwitchLetter};
-use tx_workshop_simulator::{Analog, Key, Position};
+use tx_workshop_model::{self as model, KnobType, RadioType, SwitchLetter};
+use tx_workshop_simulator::{Analog, Key, Position, fixed_position, position_of};
 
 use crate::simulator_panel::{Drag, PanelEvent, Press, SimulatorPanel, Sync};
 
@@ -28,8 +28,11 @@ const NARROW_WIDTH: Pixels = px(380.);
 const WIDE_WINDOW: Pixels = px(1330.);
 /// The most of the window's height that the radio's screen takes.
 const SCREEN_PART: f32 = 0.6;
+const UPRIGHT_SCREEN_PART: f32 = 0.5;
 const PAD: Pixels = px(116.);
 const HANDLE: Pixels = px(18.);
+/// Knobs and sliders.
+const MOST_BETWEEN_STICKS: usize = 4;
 /// Scrolling this far turns the radio's wheel by one step.
 const WHEEL_STEP: f32 = 24.;
 
@@ -56,7 +59,12 @@ impl Render for SimulatorPanel {
         };
         // In a wide window, leave room for the controls below the screen.
         let (across, down) = self.hardware.radio.screen;
-        let tallest = room.height * SCREEN_PART;
+        let part = if down > across {
+            UPRIGHT_SCREEN_PART
+        } else {
+            SCREEN_PART
+        };
+        let tallest = room.height * part;
         let screen_width = (width - px(32.)).min(tallest * (f32::from(across) / f32::from(down)));
         let error = self.error.clone().map(|error| note(error, true, cx));
         let (top, rest) = if self.is_ready(cx) {
@@ -67,10 +75,10 @@ impl Render for SimulatorPanel {
             );
             let rest = v_flex()
                 .gap_3()
-                .child(self.keys(cx))
+                .children(self.keys(cx))
                 .child(self.sticks(cx))
                 .child(self.switches(cx))
-                .child(self.custom_buttons(cx))
+                .children(self.custom_buttons(cx))
                 .child(self.outputs(cx))
                 .child(self.module(cx));
             (Some(top), rest)
@@ -420,7 +428,11 @@ impl SimulatorPanel {
             }))
     }
 
-    fn keys(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn keys(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        // Those without keys have only their touch screen.
+        if self.hardware.radio.keys.is_empty() {
+            return None;
+        }
         let wheel = |id: &'static str, label: &'static str, steps: i32| {
             Button::new(id)
                 .small()
@@ -433,15 +445,17 @@ impl SimulatorPanel {
             wheel("wheel-back", "Wheel −", -1),
             wheel("wheel-forward", "Wheel +", 1),
         );
-        h_flex()
-            .flex_wrap()
-            .gap_1()
-            .children(
-                (self.hardware.radio.keys.iter())
-                    .map(|(label, key)| self.hold_button(label, Press::Key(Key(*key)), false, cx)),
-            )
-            .child(back)
-            .child(forward)
+        let keys: Vec<_> = (self.hardware.radio.keys.iter())
+            .map(|(label, key)| self.hold_button(label, Press::Key(Key(*key)), false, cx))
+            .collect();
+        Some(
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .children(keys)
+                .child(back)
+                .child(forward),
+        )
     }
 
     /// A button that stays down for as long as the mouse does, for long presses.
@@ -523,10 +537,49 @@ impl SimulatorPanel {
             3 => [["Ail", "Thr"], ["Rud", "Ele"]],
             _ => [["Rud", "Thr"], ["Ail", "Ele"]],
         };
-        let knobs: Vec<_> = (self.hardware.knobs())
-            .map(|(number, place)| self.knob(place.label, number as u8, cx))
+        let mut knobs: Vec<_> = (self.hardware.knobs())
+            .map(|(number, place)| {
+                let knob = number as u8;
+                match self.hardware.knob_type(number) {
+                    KnobType::SixPositions => self
+                        .fixed_positions(place.label, knob, cx)
+                        .into_any_element(),
+                    _ => self
+                        .slider(place.label, Analog::Knob(knob), cx)
+                        .into_any_element(),
+                }
+            })
             .collect();
-        h_flex()
+        let is_car = self.hardware.radio.is_for_cars();
+        let hold = Toggle::new("hold-sticks")
+            .small()
+            .label(if is_car {
+                "Hold wheel and trigger"
+            } else {
+                "Hold sticks"
+            })
+            .checked(self.hold_sticks)
+            .on_change(cx.listener(|this, hold: &bool, _, cx| {
+                this.set_hold_sticks(*hold, cx);
+            }));
+        let grid = |sliders: Vec<AnyElement>| {
+            let grid = div().grid().grid_cols(2).gap_x_4().gap_y_3();
+            grid.children(sliders)
+        };
+        if is_car {
+            let wheel = self.slider("Steering", Analog::Steering, cx);
+            let trigger = self.slider("Throttle", Analog::Trigger, cx);
+            let mut sliders = vec![wheel.into_any_element(), trigger.into_any_element()];
+            sliders.append(&mut knobs);
+            return v_flex().gap_3().child(grid(sliders)).child(hold);
+        }
+        // More would make the space between the sticks much taller than they are.
+        let below = if knobs.len() > MOST_BETWEEN_STICKS {
+            std::mem::take(&mut knobs)
+        } else {
+            Vec::new()
+        };
+        let sticks = h_flex()
             .items_start()
             .justify_between()
             .gap_3()
@@ -537,22 +590,58 @@ impl SimulatorPanel {
                 cx,
             ))
             .child(
-                v_flex().flex_1().min_w_0().gap_3().children(knobs).child(
-                    Toggle::new("hold-sticks")
-                        .small()
-                        .label("Hold sticks")
-                        .checked(self.hold_sticks)
-                        .on_change(cx.listener(|this, hold: &bool, _, cx| {
-                            this.set_hold_sticks(*hold, cx);
-                        })),
-                ),
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_3()
+                    .children(knobs)
+                    .child(hold),
             )
             .child(self.stick(
                 Drag::RightStick,
                 [Analog::RightStickAcross, Analog::RightStickUp],
                 names[1],
                 cx,
-            ))
+            ));
+        v_flex()
+            .gap_3()
+            .child(sticks)
+            .when(!below.is_empty(), |all| all.child(grid(below)))
+    }
+
+    /// A knob with six fixed positions.
+    fn fixed_positions(
+        &self,
+        name: &'static str,
+        number: u8,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        const LABELS: [&str; 6] = ["1", "2", "3", "4", "5", "6"];
+        let input = Analog::Knob(number);
+        let now = position_of(self.controls.analog(input));
+        let panel = cx.entity().downgrade();
+        v_flex().gap_1().text_xs().child(name).child(
+            ButtonGroup::new(SharedString::from(format!("knob-{name}")))
+                .outline()
+                .compact()
+                .xsmall()
+                .children((0..).zip(LABELS).map(|(position, label)| {
+                    Button::new(label)
+                        .label(label)
+                        .accessibility_label(format!("{name} {label}"))
+                        .debug_selector(|| format!("{name}-{label}"))
+                        .selected(now == position)
+                }))
+                .on_click(move |selected: &Vec<usize>, _, cx| {
+                    if let Some(position) = selected.first() {
+                        let turned = fixed_position(*position as u8);
+                        let _ = panel.update(cx, |this, cx| {
+                            this.set_analog(input, turned);
+                            cx.notify();
+                        });
+                    }
+                }),
+        )
     }
 
     fn stick(
@@ -621,14 +710,14 @@ impl SimulatorPanel {
             )
     }
 
-    fn knob(
+    fn slider(
         &self,
         name: &'static str,
-        number: u8,
+        input: Analog,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let position = self.controls.analog(Analog::Knob(number));
-        let area = self.drag_area(Drag::Knob(number), cx);
+        let position = self.controls.analog(input);
+        let area = self.drag_area(Drag::Slider(input), cx);
         let theme = cx.theme();
         v_flex()
             .gap_1()
@@ -718,11 +807,19 @@ impl SimulatorPanel {
     }
 
     fn switches(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex().items_start().justify_between().children(
-            (self.hardware.switches())
-                .map(|switch| self.switch(switch, cx))
-                .collect::<Vec<_>>(),
-        )
+        let count = self.hardware.switches().count();
+        h_flex()
+            .items_start()
+            .flex_wrap()
+            .gap_2()
+            // A few would end up far apart.
+            .when(count < 5, |row| row.gap_6())
+            .when(count >= 5, |row| row.justify_between())
+            .children(
+                (self.hardware.switches())
+                    .map(|switch| self.switch(switch, cx))
+                    .collect::<Vec<_>>(),
+            )
     }
 
     fn switch(&self, switch: SwitchLetter, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -789,14 +886,15 @@ impl SimulatorPanel {
             .children(lock)
     }
 
-    fn custom_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn custom_buttons(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         const NAMES: [&str; 6] = ["SW1", "SW2", "SW3", "SW4", "SW5", "SW6"];
-        h_flex()
-            .gap_1()
-            .children((0..).zip(NAMES).map(|(number, name)| {
-                let lit = self.buttons.get(usize::from(number)) == Some(&true);
-                self.hold_button(name, Press::Button(number), lit, cx)
-            }))
+        let buttons = (0..self.hardware.radio.buttons).zip(NAMES);
+        let buttons = buttons.map(|(number, name)| {
+            let lit = self.buttons.get(usize::from(number)) == Some(&true);
+            self.hold_button(name, Press::Button(number), lit, cx)
+        });
+        let buttons: Vec<_> = buttons.collect();
+        (!buttons.is_empty()).then(|| h_flex().gap_1().children(buttons))
     }
 
     fn outputs(&self, cx: &mut Context<Self>) -> impl IntoElement {
