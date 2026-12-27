@@ -463,7 +463,37 @@ impl Control {
     where
         C: FnOnce(&mut Model) -> Result<(), Error> + 'static,
     {
-        let (mut choices, _) = form::switch_select(document, switch);
+        let switches = document.switch_choices();
+        Control::switch_among(title, document, switches, none, switch, change)
+    }
+
+    /// The same for what turns a special or global function on.
+    pub fn function_switch<C>(
+        title: &'static str,
+        document: &Document,
+        none: &'static str,
+        switch: &Switch,
+        change: impl Fn(Switch) -> C + 'static,
+    ) -> Control
+    where
+        C: FnOnce(&mut Model) -> Result<(), Error> + 'static,
+    {
+        let switches = document.function_switch_choices();
+        Control::switch_among(title, document, switches, none, switch, change)
+    }
+
+    fn switch_among<C>(
+        title: &'static str,
+        document: &Document,
+        switches: Vec<Switch>,
+        none: &'static str,
+        switch: &Switch,
+        change: impl Fn(Switch) -> C + 'static,
+    ) -> Control
+    where
+        C: FnOnce(&mut Model) -> Result<(), Error> + 'static,
+    {
+        let mut choices = form::switch_list(document, switches, switch);
         for choice in &mut choices {
             if choice.value == SwitchKind::None {
                 choice.label = none.into();
@@ -473,16 +503,13 @@ impl Control {
         let change = Rc::new(change);
         let pick = {
             let change = change.clone();
-            move |kind: SwitchKind| {
-                let inverted = inverted && kind != SwitchKind::None;
-                change(Switch { inverted, kind })
-            }
+            move |kind: SwitchKind| change(form::chosen_switch(kind, inverted))
         };
-        let is_none = kind == SwitchKind::None;
+        let is_off = form::is_not_off(switch);
         Control::choose(title, choices, &kind.clone(), pick).with_check(
             "Not",
             inverted,
-            is_none,
+            is_off,
             move |inverted| {
                 let kind = kind.clone();
                 change(Switch { inverted, kind })

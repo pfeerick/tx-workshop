@@ -529,7 +529,7 @@ fn form(document: &Document, number: u8) -> Layout {
     let now = &special.action;
 
     let change = move |switch| edit(SpecialFunctionEdit::Switch(switch));
-    let mut switch = Control::switch(
+    let mut switch = Control::function_switch(
         "Switch",
         document,
         "Choose a switch",

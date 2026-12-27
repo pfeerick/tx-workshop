@@ -652,16 +652,13 @@ where
     let choices = form::with_current(choices, kind.clone(), || {
         names.switch_label(&kind.clone().into())
     });
-    let is_none = kind == SwitchKind::None;
+    let is_off = form::is_not_off(now);
     let set = Rc::new(move |switch| set(ModuleEdit::ArmingSwitch(switch)));
     Control::choose("Arming switch", choices, &kind.clone(), {
         let set = set.clone();
-        move |kind: SwitchKind| {
-            let inverted = inverted && kind != SwitchKind::None;
-            set(Switch { inverted, kind })
-        }
+        move |kind: SwitchKind| set(form::chosen_switch(kind, inverted))
     })
-    .with_check("Not", inverted, is_none, move |inverted| {
+    .with_check("Not", inverted, is_off, move |inverted| {
         let kind = kind.clone();
         set(Switch { inverted, kind })
     })

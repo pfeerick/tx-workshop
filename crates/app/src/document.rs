@@ -103,11 +103,16 @@ impl Document {
         self.is_global
     }
 
-    /// Every condition worth offering.
+    /// Every condition worth offering, except for a function.
     pub fn switch_choices(&self) -> Vec<Switch> {
+        self.model.switch_choices(&self.hardware)
+    }
+
+    /// Every condition worth offering for a special or global function.
+    pub fn function_switch_choices(&self) -> Vec<Switch> {
         match self.is_global {
             true => self.hardware.global_switch_choices(),
-            false => self.model.switch_choices(&self.hardware),
+            false => self.model.function_switch_choices(&self.hardware),
         }
     }
 

@@ -85,7 +85,7 @@ fn choices(control: &RadioControl) -> Option<Vec<(RadioValue, String)>> {
 /// The number as it is typed, without its unit.
 fn typed(unit: RadioUnit, value: i32) -> String {
     match unit {
-        RadioUnit::Volts => format!("{}.{}", value / 10, value % 10),
+        RadioUnit::Volts | RadioUnit::Tenths => format!("{}.{}", value / 10, value % 10),
         _ => value.to_string(),
     }
 }
@@ -120,12 +120,12 @@ fn limits(number: &RadioNumber) -> String {
 fn parse_number(text: &str, number: &RadioNumber) -> Result<i32, String> {
     let text = text.trim();
     let value = match number.unit {
-        RadioUnit::Volts => {
-            let (volts, tenths) = text.split_once(['.', ',']).unwrap_or((text, "0"));
+        RadioUnit::Volts | RadioUnit::Tenths => {
+            let (whole, tenths) = text.split_once(['.', ',']).unwrap_or((text, "0"));
             let is_digits = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
             let tenths = if tenths.is_empty() { "0" } else { tenths };
-            (tenths.len() == 1 && is_digits(volts) && is_digits(tenths))
-                .then(|| format!("{volts}{tenths}").parse().ok())
+            (tenths.len() == 1 && is_digits(whole) && is_digits(tenths))
+                .then(|| format!("{whole}{tenths}").parse().ok())
                 .flatten()
         }
         _ => text.parse().ok(),
@@ -591,6 +591,9 @@ mod tests {
             let error = Err("Type a number from 3.0 to 12.0".into());
             assert_eq!(parse_number(text, &volts), error, "{text}");
         }
+        let times = number(0..=50, 1, RadioUnit::Tenths);
+        assert_eq!(parse_number("1.0", &times), Ok(10));
+        assert_eq!(typed(RadioUnit::Tenths, 10), "1.0");
         let hertz = number(300..=1100, 10, RadioUnit::Hertz);
         assert_eq!(parse_number("310", &hertz), Ok(310));
         let error = Err("Type a number from 300 to 1100, in steps of 10".into());

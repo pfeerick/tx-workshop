@@ -129,9 +129,18 @@ pub fn switch_select(
     document: &Document,
     switch: &Switch,
 ) -> (Vec<Choice<SwitchKind>>, Option<SwitchKind>) {
+    let choices = switch_list(document, document.switch_choices(), switch);
+    (choices, Some(switch.kind.clone()))
+}
+
+/// These switches as a list, and the current one if it isn't among them.
+pub fn switch_list(
+    document: &Document,
+    switches: Vec<Switch>,
+    switch: &Switch,
+) -> Vec<Choice<SwitchKind>> {
     let names = document.source_names();
-    let switches = document.switch_choices().into_iter();
-    let choices = switches.map(|switch| {
+    let choices = switches.into_iter().map(|switch| {
         let label = match switch.is_none() {
             true => "Always on".into(),
             false => names.switch_label(&switch),
@@ -139,10 +148,20 @@ pub fn switch_select(
         Choice::new(label, switch.kind)
     });
     let current = switch.kind.clone();
-    let choices = with_current(choices.collect(), current.clone(), || {
-        names.switch_label(&current.clone().into())
-    });
-    (choices, Some(current))
+    with_current(choices.collect(), current.clone(), || {
+        names.switch_label(&current.into())
+    })
+}
+
+/// A newly chosen switch. It stays turned round if the radio offers that.
+pub fn chosen_switch(kind: SwitchKind, inverted: bool) -> Switch {
+    let inverted = inverted && kind.has_opposite();
+    Switch { inverted, kind }
+}
+
+/// Whether "Not" can't be ticked. One that is ticked can always be unticked.
+pub fn is_not_off(switch: &Switch) -> bool {
+    !switch.inverted && !switch.kind.has_opposite()
 }
 
 /// The model's own curves, by their number.
@@ -906,6 +925,19 @@ pub fn side_by_side<T>(groups: Vec<Vec<T>>, count: usize) -> Vec<Vec<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_some_switches_have_an_opposite() {
+        assert!(chosen_switch(SwitchKind::Trainer, true).inverted);
+        for kind in [SwitchKind::On, SwitchKind::Once, SwitchKind::None] {
+            assert!(!chosen_switch(kind.clone(), true).inverted);
+            let old = |inverted| Switch {
+                inverted,
+                kind: kind.clone(),
+            };
+            assert!(is_not_off(&old(false)) && !is_not_off(&old(true)));
+        }
+    }
 
     #[test]
     fn a_paste_is_cut_to_fit() {
