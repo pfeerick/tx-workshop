@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The table for a part of a model that has a fixed number of entries, such as
+//! its 64 logical switches.
+
+use gpui::{
+    AnyElement, App, Context, Entity, IntoElement, ParentElement, Render, ScrollHandle,
+    SharedString, Styled, Subscription, Window, div, prelude::*, px,
+};
+use gpui_component::{
+    ActiveTheme, Icon, IconName, Sizable, h_flex, scroll::ScrollableElement, tag::Tag, v_flex,
+};
+use tx_workshop_model::Part;
+
+use crate::document::Document;
+use crate::entry_form::{EntryForm, Layout};
+use crate::form::{self, Closed};
+
+/// What sets one of these tables apart from the others.
+pub struct Page {
+    pub part: Part,
+    /// For the names of the rows in tests.
+    pub id: &'static str,
+    /// Their titles and widths. A width of 0 takes what is left.
+    pub columns: &'static [(&'static str, f32)],
+    /// Above the table.
+    pub heading: fn(&Document) -> String,
+    pub rows: fn(&Document) -> Vec<Row>,
+    pub form: fn(&Document, u8) -> Layout,
+}
+
+pub struct Row {
+    pub number: u8,
+    /// One for each column.
+    pub cells: Vec<String>,
+    /// After the last column.
+    pub tags: Vec<String>,
+    pub warnings: Vec<String>,
+    /// Whether the entry does anything.
+    pub used: bool,
+    /// The whole entry on one line.
+    pub summary: String,
+}
+
+pub struct EntryTable {
+    document: Entity<Document>,
+    page: &'static Page,
+    form: Option<(Entity<EntryForm>, Subscription)>,
+    scroll: ScrollHandle,
+    _observer: Subscription,
+}
+
+impl EntryTable {
+    pub fn new(
+        document: Entity<Document>,
+        page: &'static Page,
+        cx: &mut Context<Self>,
+    ) -> EntryTable {
+        let observer = cx.observe(&document, |_, _, cx| cx.notify());
+        EntryTable {
+            document,
+            page,
+            form: None,
+            scroll: ScrollHandle::new(),
+            _observer: observer,
+        }
+    }
+
+    /// Whether the open form holds something that isn't valid.
+    pub fn has_errors(&self, cx: &App) -> bool {
+        (self.form.as_ref()).is_some_and(|(form, _)| form.read(cx).has_errors())
+    }
+
+    fn open_number(&self, cx: &App) -> Option<u8> {
+        (self.form.as_ref()).map(|(form, _)| form.read(cx).number())
+    }
+
+    fn open(&mut self, number: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let (document, page) = (self.document.clone(), self.page);
+        let form = cx.new(|cx| EntryForm::new(document, page, number, window, cx));
+        let closed = cx.subscribe(&form, |this, _, _: &Closed, cx| {
+            this.form = None;
+            cx.notify();
+        });
+        self.form = Some((form, closed));
+        cx.notify();
+    }
+
+    /// Fills the open form again after the model changed outside it.
+    pub fn refresh_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(number) = self.open_number(cx) {
+            self.open(number, window, cx);
+        }
+    }
+
+    fn row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
+        let number = row.number;
+        let id = self.page.id;
+        let open = self.open_number(cx) == Some(number);
+        let muted = cx.theme().muted_foreground;
+        let cells = (self.page.columns.iter().zip(row.cells).enumerate()).map(
+            |(index, ((_, width), text))| {
+                div()
+                    .map(|cell| match *width {
+                        0. => cell.flex_1().min_w_0(),
+                        width => cell.w(px(width)).flex_none(),
+                    })
+                    .pr_2()
+                    .truncate()
+                    .when(index == 0, |cell| cell.pl_3())
+                    .when(index == 0 && row.used, |cell| {
+                        cell.font_weight(gpui::FontWeight::SEMIBOLD)
+                    })
+                    .when(!row.used, |cell| cell.text_color(muted))
+                    .child(text)
+            },
+        );
+        let cells: Vec<_> = cells.collect();
+        let tags = (row.tags.into_iter()).map(|text| Tag::secondary().small().child(text));
+        let tags: Vec<_> = tags.collect();
+        let warning = (!row.warnings.is_empty()).then(|| {
+            let id = SharedString::from(format!("{id}-warning-{number}"));
+            form::sign(id, row.warnings.join(" "), cx)
+        });
+        // One that takes what is left must not share that with the tags.
+        let has_wide = self.page.columns.iter().any(|(_, width)| *width == 0.);
+        let form = (self.form.as_ref())
+            .filter(|_| open)
+            .map(|(form, _)| form.clone());
+
+        v_flex()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("{id}-{number}")))
+                    .debug_selector(move || format!("{id}-{number}"))
+                    .min_h(px(36.))
+                    .pr_3()
+                    .cursor_pointer()
+                    .tab_index(0)
+                    .aria_label(SharedString::from(row.summary))
+                    .hover(|row| row.bg(cx.theme().accent.opacity(0.6)))
+                    .focus_visible(|row| row.bg(cx.theme().accent))
+                    .when(open, |row| row.bg(cx.theme().accent))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.open_number(cx) == Some(number) {
+                            this.form = None;
+                            cx.notify();
+                        } else {
+                            this.open(number, window, cx);
+                        }
+                    }))
+                    .children(cells)
+                    .child(
+                        h_flex()
+                            .when(!has_wide, |more| more.flex_1().min_w_0().flex_wrap())
+                            .gap_1()
+                            .children(warning)
+                            .children(tags),
+                    )
+                    .child(
+                        Icon::new(if open {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .small()
+                        .text_color(muted),
+                    ),
+            )
+            .children(form)
+            .into_any_element()
+    }
+}
+
+impl Render for EntryTable {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let document = self.document.read(cx);
+        if let Some(problem) = document.model().problem(self.page.part) {
+            return form::problem(problem, cx);
+        }
+        let heading = (self.page.heading)(document);
+        let rows = (self.page.rows)(document);
+        let muted = cx.theme().muted_foreground;
+        let rows: Vec<_> = rows.into_iter().map(|row| self.row(row, cx)).collect();
+        let titles = (self.page.columns.iter().enumerate()).map(|(index, (title, width))| {
+            div()
+                .map(|cell| match *width {
+                    0. => cell.flex_1().min_w_0(),
+                    width => cell.w(px(width)).flex_none(),
+                })
+                .when(index == 0, |cell| cell.pl_3())
+                .child(*title)
+        });
+
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(heading),
+            )
+            .child(
+                h_flex()
+                    .py_1p5()
+                    .pr_3()
+                    .border_y_1()
+                    .border_color(cx.theme().border)
+                    .text_xs()
+                    .text_color(muted)
+                    .children(titles),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        v_flex()
+                            .id(self.page.id)
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .children(rows),
+                    )
+                    .vertical_scrollbar(&self.scroll),
+            )
+    }
+}

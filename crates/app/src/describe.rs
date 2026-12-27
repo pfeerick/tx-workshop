@@ -3,13 +3,15 @@
 //! The parts of a model in words.
 
 use tx_workshop_model::{
-    Amount, Curve, CurveFunction, DEFAULT_CENTER, InputLine, InputTrim, Limit, Mix, Model,
-    Multiplex, Output, Part, Side, SourceKind, SourceNames, TimeUnit,
+    Amount, Curve, CurveFunction, DEFAULT_CENTER, FlightMode, GlobalVariable, InputLine, InputTrim,
+    Limit, LogicalSwitch, Mix, Model, Multiplex, Output, Part, RadioType, Side, Source, SourceKind,
+    SourceNames, SpecialFunction, Support, Switch, TimeUnit,
 };
 
 use crate::parts;
 use crate::percent;
 use crate::times::seconds;
+use crate::{flight_modes, global_variables, logical_switches, special_functions};
 
 /// Everything that the app shows of a model.
 pub struct Described {
@@ -18,11 +20,18 @@ pub struct Described {
     pub inputs: Vec<InputRow>,
     pub outputs: Vec<OutputRow>,
     pub extended_limits: bool,
+    pub flight_modes: Vec<FlightMode>,
+    pub extended_trims: bool,
+    pub variables: Vec<GlobalVariable>,
+    pub logical_switches: Vec<LogicalSwitch>,
+    pub special_functions: Vec<SpecialFunction>,
+    /// The radio that the model is for.
+    pub radio: &'static RadioType,
 }
 
 impl Described {
     /// `radio_names` are the ones in the radio's settings.
-    pub fn new(model: &Model, radio_names: &SourceNames) -> Described {
+    pub fn new(model: &Model, radio_names: &SourceNames, radio: &'static RadioType) -> Described {
         let names = model.source_names(radio_names);
         let mixes = lines(model, &names);
         Described {
@@ -31,6 +40,12 @@ impl Described {
             mixes,
             names,
             extended_limits: model.extended_limits(),
+            flight_modes: model.flight_modes(),
+            extended_trims: model.extended_trims(),
+            variables: model.global_variables(radio),
+            logical_switches: model.logical_switches(),
+            special_functions: model.special_functions(),
+            radio,
         }
     }
 }
@@ -49,6 +64,19 @@ pub struct Line {
     pub offset: String,
     /// The condition. `None` if the mix is always on.
     pub switch: Option<String>,
+}
+
+/// The names of those that the radio doesn't have.
+pub fn missing(sources: &[&Source], switches: &[&Switch], radio: &RadioType) -> Vec<String> {
+    let sources = (sources.iter())
+        .filter(|source| source.support(radio) == Support::Missing)
+        .map(|source| source.to_string());
+    let switches = (switches.iter())
+        .filter(|switch| switch.support(radio) == Support::Missing)
+        .map(|switch| switch.to_string());
+    let mut names: Vec<_> = sources.chain(switches).collect();
+    names.dedup();
+    names
 }
 
 fn amount_text(amount: &Amount, names: &SourceNames) -> String {
@@ -440,6 +468,42 @@ fn texts(model: &Described, part: Part) -> Vec<Text> {
             });
             std::iter::once(limits).chain(outputs).collect()
         }
+        Part::FlightModes => {
+            let furthest = if model.extended_trims { 512 } else { 128 };
+            let trims = (0, "Trims".into(), format!("Up to {furthest}"));
+            let modes = model.flight_modes.iter().flat_map(|mode| {
+                let place = u32::from(mode.number) + 1;
+                let label = format!("FM{}", mode.number);
+                std::iter::once(flight_modes::summary(mode, model))
+                    .chain(flight_modes::variables(mode, model))
+                    .map(move |text| (place, label.clone(), text))
+            });
+            std::iter::once(trims).chain(modes).collect()
+        }
+        Part::GlobalVariables => (model.variables.iter())
+            .map(|variable| {
+                let place = u32::from(variable.number) + 1;
+                (
+                    place,
+                    format!("GV{place}"),
+                    global_variables::summary(variable),
+                )
+            })
+            .collect(),
+        Part::LogicalSwitches => (model.logical_switches.iter())
+            .map(|switch| {
+                let label = logical_switches::title(switch.number, model);
+                let text = logical_switches::summary(switch, model);
+                (switch.number.into(), label, text)
+            })
+            .collect(),
+        Part::SpecialFunctions => (model.special_functions.iter())
+            .map(|function| {
+                let label = format!("SF{}", function.number);
+                let text = special_functions::summary(function, model);
+                (function.number.into(), label, text)
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -501,7 +565,8 @@ mixData:
     fn model(text: &str) -> Described {
         let radio = "switchConfig:\n  SA:\n    name: Flaps\n  SB:\n    name: \"\"\n";
         let radio = RadioSettings::from_bytes(radio.as_bytes());
-        Described::new(&Model::from_bytes("model1.yml", text.into()), radio.names())
+        let model = Model::from_bytes("model1.yml", text.into());
+        Described::new(&model, radio.names(), radio.hardware().radio)
     }
 
     #[test]
@@ -610,5 +675,126 @@ limitData:
         );
         assert_eq!(found[0].mine[0], "Named “Roll”");
         assert_eq!(found[1].theirs, ["Up to 100%"]);
+    }
+
+    const LOGIC: &str = "\
+extendedTrims: 1
+flightModeData:
+  0:
+    gvars:
+      0:
+        val: 30
+  1:
+    name: Land
+    swtch: SB2
+    fadeIn: 5
+    trim:
+      0:
+        value: -7
+        mode: 1
+      1:
+        mode: 31
+    gvars:
+      0:
+        val: -20
+gvars:
+  0:
+    name: Rat
+    min: 924
+    max: 924
+    prec: 1
+    unit: 1
+logicalSw:
+  0:
+    func: FUNC_VPOS
+    def: \"I0,50\"
+    andsw: SB0
+    delay: 5
+  1:
+    func: FUNC_DIFFEGREATER
+    def: \"gv(0),-15\"
+  2:
+    func: FUNC_EDGE
+    def: \"SA0,5,-\"
+    duration: 20
+  3:
+    func: FUNC_VNEG
+    def: \"TX_VOLTAGE,74\"
+  4:
+    func: FUNC_XOR
+    def: \"!SA0,L1\"
+  5:
+    func: FUNC_STICKY
+    def: \"SB0,SB2\"
+    lsPersist: 1
+customFn:
+  0:
+    swtch: SB2
+    func: OVERRIDE_CHANNEL
+    def: \"2,-100,0\"
+  1:
+    swtch: SA0
+    func: PLAY_TRACK
+    def: \"gearup,1,10\"
+  2:
+    swtch: SA0
+    func: ADJUST_GVAR
+    def: \"0,IncDec,-5,1\"
+  3:
+    swtch: SA0
+    func: SET_TIMER
+    def: \"Tmr2,90,1\"
+  4:
+    swtch: SA0
+    func: MAKE_TEA
+    def: \"1,2\"
+";
+
+    #[test]
+    fn describes_the_logic() {
+        let model = model(LOGIC);
+        let texts = |part| -> Vec<String> {
+            let texts = texts(&model, part).into_iter();
+            texts
+                .map(|(_, label, text)| format!("{label}: {text}"))
+                .collect()
+        };
+        assert_eq!(
+            texts(Part::FlightModes)[..5],
+            [
+                "Trims: Up to 512",
+                "FM0: Used when no other mode is",
+                "FM0: GV1 3%",
+                "FM1: when SB↓, fade in 0.5 s, Trim Rud: FM0 -7, Trim Ele: none, “Land”",
+                "FM1: GV1 -2%",
+            ]
+        );
+        assert_eq!(
+            texts(Part::GlobalVariables)[0],
+            "GV1: -10% to 10%, one decimal, “Rat”"
+        );
+        assert_eq!(
+            texts(Part::LogicalSwitches)[..7],
+            [
+                "L01: a>x: I01 is above 50%, and SB↑, delay 0.5 s",
+                "L02: Δ≥x: GV1 Rat goes down by 1.5% or more",
+                "L03: Edge: SA↑ Flaps released after 0.5 s or more, duration 2 s",
+                "L04: a<x: Batt is below 7.4 V",
+                "L05: XOR: Either !SA↑ Flaps or L01, not both",
+                "L06: Sticky: From SB↑ until SB↓, keeps its state",
+                "L07: ---",
+            ]
+        );
+        assert_eq!(
+            texts(Part::SpecialFunctions)[..6],
+            [
+                "SF1: Override: CH3 with -100%, when SB↓, turned off",
+                "SF2: Play Track: “gearup”, when SA↑ Flaps, every 10 s",
+                "SF3: Adjust: GV1 Rat down by 0.5%, when SA↑ Flaps",
+                "SF4: Set: Tmr2 to 1:30, when SA↑ Flaps",
+                "SF5: Unknown: MAKE_TEA 1,2, when SA↑ Flaps",
+                "SF6: ---",
+            ]
+        );
     }
 }

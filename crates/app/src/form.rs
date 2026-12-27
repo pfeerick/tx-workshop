@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Controls that the forms for mixes, inputs and outputs share.
+//! Controls that the forms share.
 
 use std::collections::BTreeMap;
 
@@ -279,7 +279,7 @@ impl Inputs {
     }
 }
 
-fn text_field(
+pub fn text_field(
     input: &Entity<InputState>,
     title: &'static str,
     unit: &'static str,
@@ -749,4 +749,15 @@ pub fn bar(percent: i32, cx: &App) -> gpui::Div {
                 .w(gpui::relative(length))
                 .bg(cx.theme().primary),
         )
+}
+/// Puts groups of controls next to each other, so many in a row.
+pub fn side_by_side<T>(groups: Vec<Vec<T>>, count: usize) -> Vec<Vec<T>> {
+    let mut rows: Vec<Vec<T>> = Vec::new();
+    for (index, group) in groups.into_iter().enumerate() {
+        match rows.last_mut() {
+            Some(row) if index % count != 0 => row.extend(group),
+            _ => rows.push(group),
+        }
+    }
+    rows
 }
