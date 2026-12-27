@@ -29,10 +29,12 @@ pub enum Part {
     Checks,
     /// The buttons SW1 and so on, with their groups.
     Buttons,
+    /// The telemetry sensors, and the alarms and climb tones that use them.
+    Telemetry,
 }
 
 impl Part {
-    pub const ALL: [Part; 12] = [
+    pub const ALL: [Part; 13] = [
         Part::Mixes,
         Part::Inputs,
         Part::Outputs,
@@ -45,6 +47,7 @@ impl Part {
         Part::Setup,
         Part::Checks,
         Part::Buttons,
+        Part::Telemetry,
     ];
 }
 
@@ -64,6 +67,7 @@ impl fmt::Display for Part {
             Part::Setup => "main settings",
             Part::Checks => "checks before flight",
             Part::Buttons => "buttons",
+            Part::Telemetry => "telemetry",
         })
     }
 }

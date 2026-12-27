@@ -26,7 +26,10 @@ use crate::logical_switch::{
     NumberLimits, entry, number_range,
 };
 use crate::mix::{FLIGHT_MODES, MIXES, Mix, MixEdit, MixId, new_mix, shorten};
-use crate::names::{MOST_GLOBAL_VARIABLES, MOST_SENSORS, Reading, Source, SourceKind, SourceNames};
+use crate::names::{
+    MOST_GLOBAL_VARIABLES, MOST_SENSORS, Reading, Source, SourceKind, SourceNames, Switch,
+    SwitchKind,
+};
 use crate::output::{EXTENDED_LIMITS, OUTPUTS, Output, OutputEdit};
 use crate::part::{Part, PartProblem, ProblemKind};
 use crate::preflight::{
@@ -37,14 +40,18 @@ use crate::radios::{Hardware, RadioType};
 use crate::section::{Section, SectionKind};
 use crate::setup::{HEADER, ModelSetup, SetupEdit, THROTTLE_SOURCE};
 use crate::special_function::{
-    Limits, SPECIAL_FUNCTION_DATA, SPECIAL_FUNCTIONS, SpecialFunction, SpecialFunctionEdit,
+    Action, Limits, ResetTarget, SPECIAL_FUNCTION_DATA, SPECIAL_FUNCTIONS, SpecialFunction,
+    SpecialFunctionEdit,
 };
 use crate::storage::{read_settled, replace};
+use crate::telemetry::{
+    Calculation, SENSOR_DATA, Sensor, SensorEdit, SensorKind, TelemetryEdit, TelemetrySetup,
+};
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
 use crate::timer::{TIMER_DATA, TIMERS, Timer, TimerEdit};
 use crate::{
     button, custom_curve, flight_mode, global_variable, input, logical_switch, mix, output,
-    preflight, setup, special_function, timer,
+    preflight, setup, special_function, telemetry, timer,
 };
 
 pub const CHANNELS: u32 = 32;
@@ -112,6 +119,24 @@ impl Block {
         KINDS.iter().find(|(_, k)| k.key() == key).map(|(p, _)| *p)
     }
 
+    /// Every setting that has a single value, with its key.
+    fn settings(&self) -> Vec<(String, String)> {
+        fn add(nodes: &[Node], lines: &[Line], settings: &mut Vec<(String, String)>) {
+            for node in nodes {
+                if let Some(key) = &node.key
+                    && node.children.is_empty()
+                {
+                    settings.push((key.clone(), node.text(lines)));
+                }
+                add(&node.children, lines, settings);
+            }
+        }
+        let lines = self.lines();
+        let mut settings = Vec::new();
+        add(&parse(&lines), &lines, &mut settings);
+        settings
+    }
+
     fn has_changes(&self) -> bool {
         match self {
             Block::Other(_) => false,
@@ -162,7 +187,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 33] = [
+static KINDS: [(Part, Kind); 39] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -199,6 +224,12 @@ static KINDS: [(Part, Kind); 33] = [
     (Part::Checks, Kind::Section(&preflight::CHECKLIST_BOXES)),
     (Part::Buttons, Kind::Section(&BUTTON_DATA)),
     (Part::Buttons, Kind::Section(&BUTTON_GROUP_DATA)),
+    (Part::Telemetry, Kind::Section(&telemetry::SENSOR_DATA)),
+    (Part::Telemetry, Kind::Section(&telemetry::SIGNAL_ALARMS)),
+    (Part::Telemetry, Kind::Section(&telemetry::CLIMB_TONES)),
+    (Part::Telemetry, Kind::Section(&telemetry::NO_ALARMS)),
+    (Part::Telemetry, Kind::Section(&telemetry::IGNORE_INSTANCES)),
+    (Part::Telemetry, Kind::Section(&telemetry::SHOW_INSTANCES)),
 ];
 
 /// A model file, with its mixes, inputs, outputs, curves, flight modes,
@@ -371,6 +402,17 @@ impl Model {
             }
         }
         choices
+    }
+
+    /// Every condition worth offering: those of the radio, and the model's
+    /// telemetry.
+    pub fn switch_choices(&self, hardware: &Hardware) -> Vec<Switch> {
+        let sensors = self.sensors().into_iter();
+        let sensors = sensors.map(|sensor| SwitchKind::Sensor(sensor.number));
+        (hardware.switch_choices().into_iter())
+            .chain([SwitchKind::Telemetry.into()])
+            .chain(sensors.map(Switch::from))
+            .collect()
     }
 
     /// The names that the person gave to sources in this model, and those in
@@ -937,6 +979,103 @@ impl Model {
         Ok(())
     }
 
+    /// The telemetry sensors, in the order of their numbers.
+    pub fn sensors(&self) -> Vec<Sensor> {
+        telemetry::read(self.section(&SENSOR_DATA))
+    }
+
+    /// Changes one setting of a sensor, counted from 1.
+    pub fn edit_sensor(
+        &mut self,
+        number: u8,
+        edit: SensorEdit,
+        radio: &RadioType,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::Telemetry)?;
+        edit.apply(self.section_mut(&SENSOR_DATA), number, radio)
+    }
+
+    /// Adds a sensor that is worked out from others, and returns its number.
+    /// The radio finds received ones itself.
+    pub fn add_sensor(
+        &mut self,
+        name: &str,
+        calculation: Calculation,
+        radio: &RadioType,
+    ) -> Result<u8, Error> {
+        self.check_editable(Part::Telemetry)?;
+        telemetry::add(self.section_mut(&SENSOR_DATA), name, &calculation, radio)
+    }
+
+    /// Copies a sensor to the first free number, and returns that.
+    pub fn copy_sensor(&mut self, number: u8, radio: &RadioType) -> Result<u8, Error> {
+        self.check_editable(Part::Telemetry)?;
+        telemetry::copy(self.section_mut(&SENSOR_DATA), number, radio)
+    }
+
+    /// Removes a sensor. The others keep their numbers, and what used this one
+    /// still does, so check [`sensor_uses`](Model::sensor_uses) first.
+    pub fn delete_sensor(&mut self, number: u8) -> Result<(), Error> {
+        self.check_editable(Part::Telemetry)?;
+        telemetry::delete(self.section_mut(&SENSOR_DATA), number)
+    }
+
+    /// The parts of the model that use a sensor, counted from 1.
+    pub fn sensor_uses(&self, number: u8) -> Vec<Part> {
+        let is_source = |source: &Source| {
+            matches!(source.kind,
+                SourceKind::Telemetry { sensor, .. } if sensor.checked_add(1) == Some(number))
+        };
+        let is_switch = |switch: &Switch| switch.kind == SwitchKind::Sensor(number);
+        let is_used = |part| match part {
+            Part::Telemetry => {
+                let others = self.sensors().into_iter().any(|sensor| match sensor.kind {
+                    SensorKind::Calculated(calculation) => calculation.sensors().contains(&number),
+                    _ => false,
+                });
+                others || self.telemetry().climb_tones.sensor == Some(number)
+            }
+            Part::LogicalSwitches => self.logical_switches().iter().any(|switch| {
+                is_switch(&switch.and_switch) || switch.condition.uses(is_source, is_switch)
+            }),
+            _ => {
+                let resets = part == Part::SpecialFunctions
+                    && (self.special_functions().iter()).any(|function| {
+                        matches!(function.action,
+                            Action::Reset(ResetTarget::Sensor(sensor))
+                                if sensor.checked_add(1) == Some(number))
+                    });
+                let mut settings = (self.blocks.iter())
+                    .filter(|block| block.part() == Some(part))
+                    .flat_map(Block::settings);
+                resets
+                    || settings.any(|(key, value)| match key.as_str() {
+                        "swtch" => is_switch(&Switch::parse(&value)),
+                        "name" => false,
+                        _ => (value.split(',')).any(|name| is_source(&Source::parse(name.trim()))),
+                    })
+            }
+        };
+        let mut parts = Part::ALL.to_vec();
+        parts.retain(|part| is_used(*part));
+        parts
+    }
+
+    /// What applies to all of telemetry.
+    pub fn telemetry(&self) -> TelemetrySetup {
+        TelemetrySetup::read(&self.read_setting())
+    }
+
+    pub fn edit_telemetry(&mut self, edit: TelemetryEdit) -> Result<(), Error> {
+        self.check_editable(Part::Telemetry)?;
+        let change = edit.change(&self.read_setting(), &self.sensors())?;
+        if let Some((kind, path, value)) = change {
+            let path: Vec<_> = path.iter().map(String::as_str).collect();
+            self.section_mut(kind).set(&path, &value);
+        }
+        Ok(())
+    }
+
     /// How many main screens the model has.
     pub fn screens(&self) -> u8 {
         let lines = self.lines();
@@ -1264,6 +1403,8 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &R
         special_function::is_after_saving(sent, saved, entry, radio)
     } else if sent.kind.key == TIMER_DATA.key {
         timer::is_after_saving(sent, saved, entry, radio)
+    } else if sent.kind.key == SENSOR_DATA.key {
+        telemetry::is_after_saving(sent, saved, entry, radio)
     } else {
         false
     }
