@@ -270,10 +270,13 @@ mod tests {
         // The first waits to see whether someone listens.
         sound.push(&[2; BLOCK]);
         assert!(started.elapsed() >= TOO_OLD);
-        let started = Instant::now();
         sound.push(&[3; 20 * BLOCK]);
-        assert!(started.elapsed() > Duration::from_millis(150));
-        assert!(started.elapsed() < Duration::from_millis(450));
+        // All of it counts from the start, because the radio catches up if the
+        // computer slept too long after the first.
+        assert!(started.elapsed() >= TOO_OLD + play_time(21 * BLOCK));
+        // It doesn't wait for a listener again each time. A busy computer can
+        // be late.
+        assert!(started.elapsed() < 6 * TOO_OLD);
         // Someone who comes late can go on with what the radio plays by then.
         assert_eq!(sound.waiting(), USUAL_ROOM);
         sound.skip_old();
