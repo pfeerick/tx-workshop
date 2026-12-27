@@ -28,6 +28,8 @@ pub enum Error {
     TooManyMixes,
     /// The model already has as many input lines as the radio allows.
     TooManyInputLines,
+    /// The model's curves would have more numbers together than the radio allows.
+    TooManyCurvePoints,
     /// The input line is not in this model, for example because it was deleted.
     NoSuchInputLine,
     /// The mix is not in this model, for example because it was deleted.
@@ -69,6 +71,10 @@ impl fmt::Display for Error {
             Error::NotEditable(problem) => problem.fmt(f),
             Error::TooManyMixes => f.write_str("the model already has 64 mixes"),
             Error::TooManyInputLines => f.write_str("the model already has 64 input lines"),
+            Error::TooManyCurvePoints => f.write_str(
+                "the radio has no room for more curve points. Use fewer points in another curve, or \
+                 space them evenly",
+            ),
             Error::NoSuchInputLine => f.write_str("the input line is no longer in the model"),
             Error::NoSuchMix => f.write_str("the mix is no longer in the model"),
             Error::BadValue(what) => f.write_str(what),

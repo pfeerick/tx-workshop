@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::amount::{Amount, source_after_saving};
+use crate::curve::Curve;
 use crate::error::Error;
 use crate::item::{Item, ListKind, check_name};
 use crate::names::{Source, Support, Switch};
@@ -132,7 +133,9 @@ pub struct Mix {
     pub includes_trim: bool,
     /// Warning sound, or 0 for none.
     pub warning: i32,
-    /// The line has a curve. It is kept, but can't be shown or edited yet.
+    /// What the line does to its value before the weight.
+    pub curve: Curve,
+    /// The file says something about a curve, even if it is a straight line.
     pub has_curve: bool,
 }
 
@@ -161,6 +164,7 @@ impl Mix {
             speed_unit: unit("speedPrec"),
             includes_trim: number("carryTrim") == 0,
             warning: number("mixWarn"),
+            curve: Curve::read(item),
             has_curve: (item.meaning().keys())
                 .any(|key| key == "curve" || key.starts_with("curve.")),
         }
@@ -169,12 +173,9 @@ impl Mix {
     /// Names in this mix of things that the radio doesn't have. It
     /// replaces them when it saves the model.
     pub fn missing_on(&self, radio: &RadioType) -> Vec<String> {
-        missing_names(
-            &self.source,
-            &[&self.weight, &self.offset],
-            &self.switch,
-            radio,
-        )
+        let mut amounts = vec![&self.weight, &self.offset];
+        amounts.extend(self.curve.amount());
+        missing_names(&self.source, &amounts, &self.switch, radio)
     }
 }
 
@@ -184,6 +185,7 @@ pub enum MixEdit {
     Source(Source),
     Weight(Amount),
     Offset(Amount),
+    Curve(Curve),
     Multiplex(Multiplex),
     Switch(Switch),
     /// Whether the line works in each flight mode, FM0 first.
@@ -236,6 +238,7 @@ impl MixEdit {
                 amount.check(MAX_PERCENT, BAD_PERCENT)?;
                 ("offset", (amount.code(), *amount == now.offset))
             }
+            MixEdit::Curve(curve) => return curve.write(item, style),
             MixEdit::Multiplex(multiplex) => {
                 if matches!(multiplex, Multiplex::Unknown(_)) {
                     return Err(Error::BadValue("not a way to combine lines"));
@@ -285,15 +288,11 @@ impl MixEdit {
 /// Whether `saved` is what the radio makes of the mix `sent` when it saves it
 /// without anyone having changed it.
 pub(crate) fn is_after_saving(sent: &Item, saved: &Item, radio: &RadioType) -> bool {
-    let curve = |item: &Item| -> Vec<_> {
-        (item.meaning().into_iter())
-            .filter(|(key, _)| key == "curve" || key.starts_with("curve."))
-            .collect()
-    };
     let (mut given, view) = (Mix::read(sent), Mix::read(saved));
     if !source_after_saving(&given.source, &view.source, radio)
         || !given.weight.is_after_saving(&view.weight, radio)
         || !given.offset.is_after_saving(&view.offset, radio)
+        || !given.curve.is_after_saving(&view.curve, radio)
         || !switch_after_saving(&given.switch, &view.switch, radio)
     {
         return false;
@@ -307,8 +306,10 @@ pub(crate) fn is_after_saving(sent: &Item, saved: &Item, radio: &RadioType) -> b
     given.source = view.source.clone();
     given.weight = view.weight.clone();
     given.offset = view.offset.clone();
+    given.curve = view.curve.clone();
+    given.has_curve = view.has_curve;
     given.switch = view.switch.clone();
-    given == view && curve(sent) == curve(saved)
+    given == view
 }
 
 pub(crate) fn switch_after_saving(given: &Switch, saved: &Switch, radio: &RadioType) -> bool {
