@@ -138,3 +138,33 @@ fn restores_what_the_radio_loses() {
     saved.restore_lost_settings(&sent, &T15);
     assert_eq!(saved.differences(&sent), [Part::Helicopter]);
 }
+
+#[test]
+fn the_mt12_has_no_helicopter_mix() {
+    let find = |board| {
+        let mut radios = RadioType::DESCRIBED.iter();
+        *radios.find(|radio| radio.board == board).unwrap()
+    };
+    let without: Vec<_> = (RadioType::DESCRIBED.iter())
+        .filter(|radio| !Page::Helicopter.is_on(radio))
+        .map(|radio| radio.board)
+        .collect();
+    assert_eq!(without, ["mt12"]);
+    let mut edited = model(MODEL);
+    let ring = HelicopterEdit::Ring(10);
+    assert!(edited.edit_helicopter(ring.clone(), find("mt12")).is_err());
+    edited.edit_helicopter(ring, find("gx12")).unwrap();
+    // What a file has can still be turned off there.
+    let off = HelicopterEdit::Swashplate(Swashplate::Off);
+    edited.edit_helicopter(off, find("mt12")).unwrap();
+}
+
+#[test]
+fn finds_sources_that_a_radio_misreads() {
+    let gx12 = RadioType::DESCRIBED
+        .iter()
+        .find(|radio| radio.board == "gx12");
+    let mix = model(&MODEL.replace("Thr", "\"ch(26)\"")).helicopter();
+    assert_eq!(mix.misread_controls(&T15), [SwashControl::Collective]);
+    assert!(mix.misread_controls(gx12.unwrap()).is_empty());
+}
