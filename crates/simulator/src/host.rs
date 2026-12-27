@@ -3,14 +3,14 @@
 //! What the module's threads share, and the functions that the app gives it.
 
 use std::fmt::Display;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use wasmtime::{Caller, Engine, InstancePre, Linker, Store, UpdateDeadline};
 
-use crate::controls::Controls;
+use crate::controls::{Controls, Key};
 use crate::memory::GuestMemory;
 use crate::simulator::{Command, Event};
 use crate::wasi::Wasi;
@@ -28,6 +28,9 @@ const LAST_THREAD_ID: i32 = 0x1FFF_FFFF;
 const TRACE_LIMIT: usize = 4096;
 /// How often a sleeping thread checks whether it has to end.
 const SLEEP_SLICE: Duration = Duration::from_millis(50);
+/// How long to press EXIT, and to wait before and between presses, while a radio
+/// is switching off. Most have finished before the first press.
+const EXIT_PRESS: Duration = Duration::from_millis(150);
 
 pub struct Shared {
     pub engine: Engine,
@@ -38,6 +41,10 @@ pub struct Shared {
     pub instance: OnceLock<InstancePre<ThreadState>>,
     pub screen_changed: AtomicBool,
     analogs: [AtomicU16; ANALOG_COUNT],
+    /// When the radio was told to switch off.
+    stopping: OnceLock<Instant>,
+    /// EXIT is pressed in odd steps from then on, and released in even ones.
+    exit_step: AtomicU32,
     ending: AtomicBool,
     failure: Mutex<Option<String>>,
     threads: AtomicUsize,
@@ -61,6 +68,8 @@ impl Shared {
             instance: OnceLock::new(),
             screen_changed: AtomicBool::new(false),
             analogs: [const { AtomicU16::new(ANALOG_CENTRE) }; ANALOG_COUNT],
+            stopping: OnceLock::new(),
+            exit_step: AtomicU32::new(0),
             ending: AtomicBool::new(false),
             failure: Mutex::new(None),
             threads: AtomicUsize::new(0),
@@ -72,6 +81,19 @@ impl Shared {
         for (analog, value) in self.analogs.iter().zip(controls.raw_analogs()) {
             analog.store(value, Ordering::Relaxed);
         }
+    }
+
+    /// Has the radio leave a screen that it shows when it is switched off.
+    pub fn start_stopping(&self) {
+        let _ = self.stopping.set(Instant::now());
+    }
+
+    /// Whether to press (`true`) or release EXIT now. `None` most of the time.
+    fn exit_key(&self) -> Option<bool> {
+        let elapsed = self.stopping.get()?.elapsed();
+        let step = (elapsed.as_millis() / EXIT_PRESS.as_millis()) as u32;
+        let is_new = self.exit_step.swap(step, Ordering::SeqCst) != step;
+        is_new.then_some(step % 2 == 1)
     }
 
     pub fn trace(&self, text: &str) {
@@ -237,13 +259,30 @@ pub fn add_to_linker(linker: &mut Linker<ThreadState>) -> wasmtime::Result<()> {
                 i32::from(analog.load(Ordering::Relaxed))
             })
     })?;
-    linker.func_wrap("env", "simuLcdNotify", |caller: Call<'_>| {
-        let shared = &caller.data().shared;
-        // One waiting command is enough, however often the screen changes.
-        if !shared.screen_changed.swap(true, Ordering::SeqCst) {
-            let _ = shared.commands.send(Command::Wake);
-        }
-    })?;
+    linker.func_wrap(
+        "env",
+        "simuLcdNotify",
+        |mut caller: Call<'_>| -> wasmtime::Result<()> {
+            let shared = caller.data().shared.clone();
+            // One waiting command is enough, however often the screen changes.
+            if !shared.screen_changed.swap(true, Ordering::SeqCst) {
+                let _ = shared.commands.send(Command::Wake);
+            }
+            // The V16 shows that it is charging when it is switched off, and
+            // simuStop only returns once someone has left that screen. The
+            // thread that called simuStop can't press a key, but this one can.
+            if let Some(down) = shared.exit_key()
+                && let Some(set_key) = caller.get_export("simuSetKey")
+                && let Some(set_key) = set_key.into_func()
+            {
+                let key = i32::from(Key::EXIT.0);
+                set_key
+                    .typed::<(i32, i32), ()>(&caller)?
+                    .call(&mut caller, (key, i32::from(down)))?;
+            }
+            Ok(())
+        },
+    )?;
     linker.func_wrap(
         "env",
         "simuTrace",
