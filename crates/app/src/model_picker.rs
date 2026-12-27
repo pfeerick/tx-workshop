@@ -164,6 +164,7 @@ mod tests {
         let entry = |file: &str, name: &str| ModelEntry {
             file: file.into(),
             name: name.into(),
+            ..Default::default()
         };
         let models = vec![
             entry("model1.yml", "Big Wing"),
