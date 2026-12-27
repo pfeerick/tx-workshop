@@ -13,12 +13,7 @@ cap-std = "4"
 getrandom = "0.3"
 tempfile = "3"
 thiserror = "2"
-# Named so that ureq doesn't bring its own list of root certificates.
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
-ureq = { version = "3", default-features = false, features = [
-    "platform-verifier",
-    "rustls-no-provider",
-] }
+tx-workshop-download.workspace = true
 # The same versions as Wasmtime and wat use.
 wasm-encoder = { version = "0.264", features = ["wasmparser"] }
 wasmparser = "0.264"

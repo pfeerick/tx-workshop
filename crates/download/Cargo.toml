@@ -1,0 +1,17 @@
+[package]
+name = "tx-workshop-download"
+description = "Downloads files for TX Workshop, with limits and progress"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = "2"
+# Named so that ureq doesn't bring its own list of root certificates.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+ureq = { version = "3", default-features = false, features = [
+    "platform-verifier",
+    "rustls-no-provider",
+] }
