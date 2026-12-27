@@ -49,6 +49,8 @@ pub enum PanelEvent {
     Compare(RadioChanges),
     /// Show the list of simulator modules.
     ShowSimulators,
+    /// Show where to get a voice.
+    ShowPacks,
     /// Show the panel in a window of its own.
     PopOut,
     /// Show the panel next to the table again.
@@ -477,7 +479,8 @@ impl SimulatorPanel {
             SWITCHING_ON,
             move || -> Result<_> {
                 let firmware = firmware.map_or_else(|| places.load(radio), Ok)?;
-                let session = Session::prepare(&folder, &table, &settings, radio)?;
+                let mut session = Session::prepare(&folder, &table, &settings, radio)?;
+                session.give_voice(&places.packs);
                 let radio = session.switch_on(&firmware, &controls, &[])?;
                 Ok((firmware, session, radio))
             },
@@ -727,6 +730,12 @@ impl SimulatorPanel {
             true => self.zooms.own_window,
             false => self.zooms.panel,
         }
+    }
+
+    /// The folder of the language that the running radio can't speak.
+    pub(crate) fn missing_voice(&self) -> Option<&'static str> {
+        self.radio.as_ref()?;
+        self.session.as_ref()?.missing_voice()
     }
 
     pub(crate) fn mute(&mut self, muted: bool, cx: &mut Context<Self>) {
@@ -1256,14 +1265,7 @@ mod tests {
         let folder = own_folder();
         let places = Places {
             cards: "/no/such/folder/cards".into(),
-            modules: folder.join("modules"),
-            cache: folder.join("cache"),
-            transmitters: folder.join("transmitters.txt"),
-            windows: folder.join("windows.txt"),
-            zoom: folder.join("zoom.txt"),
-            sound: folder.join("sound.txt"),
-            sections: folder.join("sections.txt"),
-            preferences: folder.join("preferences.txt"),
+            ..Places::in_folder(&folder)
         };
         if has_module {
             fs::create_dir_all(&places.modules).unwrap();

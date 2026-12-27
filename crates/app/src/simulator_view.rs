@@ -23,6 +23,7 @@ use tx_workshop_simulator::{Analog, Key, Position, fixed_position, position_of};
 
 use crate::buttons;
 use crate::form;
+use crate::packs::language_name;
 use crate::radio_document;
 use crate::simulator_panel::{Drag, PanelEvent, Press, SimulatorPanel, Sync};
 use crate::zoom::Zoom;
@@ -273,6 +274,25 @@ impl SimulatorPanel {
                     ),
             )
             .children(note.map(|note| form::hint(note, cx)))
+            .children(self.missing_voice().map(|language| {
+                h_flex()
+                    .gap_2()
+                    .debug_selector(|| "missing-voice".into())
+                    .child(div().flex_1().min_w_0().child(form::hint(
+                        format!(
+                            "The radio can't speak, because it has no {} voice.",
+                            language_name(language)
+                        ),
+                        cx,
+                    )))
+                    .child(
+                        Button::new("get-voice")
+                            .small()
+                            .outline()
+                            .label("Get a voice")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::ShowPacks))),
+                    )
+            }))
     }
 
     /// Moves the panel to its own window, or back.

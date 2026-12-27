@@ -24,7 +24,7 @@ use gpui_component::{
 };
 use tx_workshop_model::{
     Card, DiskState, Error, Model, ModelEntry, Overwrite, Page, Part, RadioFile, RadioSettings,
-    RadioType, SaveOutcome, SetupEdit,
+    RadioType, SaveOutcome, SetupEdit, T15,
 };
 
 use crate::app::{APP_NAME, Settings, open_window};
@@ -40,6 +40,8 @@ use crate::model_picker::ModelList;
 use crate::models::{self, Action, CardChange, CardModels, ModelForm};
 use crate::new_transmitter::{NewEvent, NewTransmitterForm};
 use crate::output_table::OutputTable;
+use crate::packs::Packs;
+use crate::packs_view::{CardChanged, PacksView};
 use crate::parts;
 use crate::preferences;
 use crate::radio_document::RadioDocument;
@@ -101,6 +103,7 @@ enum Screen {
     TelemetryScreens,
     Models,
     Settings,
+    Card,
 }
 
 /// The screens in the order of the list at the side. A model's are in the
@@ -111,6 +114,7 @@ const SCREENS: [(&str, &[(&str, Screen)]); 4] = [
         &[
             ("Models", Screen::Models),
             ("Radio settings", Screen::Settings),
+            ("SD card", Screen::Card),
         ],
     ),
     ("Model", &[("Model setup", Screen::Setup)]),
@@ -245,6 +249,9 @@ struct Open {
     settings_page: Entity<SectionPage>,
     /// The settings of the radio's list of models, for the Models screen.
     list_settings: Entity<RadioGroup>,
+    /// What EdgeTX's packs can add to the card.
+    packs_page: Entity<PacksView>,
+    _packs_observer: Subscription,
     board: Option<String>,
     models: CardModels,
     /// The model that is selected on the radio.
@@ -312,6 +319,7 @@ pub struct MainWindow {
     simulator_window: Option<WindowHandle<Root>>,
     _place: Entity<Keeper>,
     simulators: Entity<Simulators>,
+    packs: Entity<Packs>,
     loading: bool,
     saving: bool,
     /// Counts opened cards and saves, so that a slower read from before one of
@@ -367,6 +375,7 @@ impl MainWindow {
             simulator_window: None,
             _place: cx.new(|cx| Keeper::new(Which::Main, window, cx)),
             simulators,
+            packs: cx.new(|cx| Packs::new(cx)),
             loading: false,
             saving: false,
             changes: 0,
@@ -424,8 +433,8 @@ impl MainWindow {
 
     /// Shows the form for a transmitter that has no card yet.
     fn make_transmitter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let simulators = self.simulators.clone();
-        let form = cx.new(|cx| NewTransmitterForm::new(simulators, window, cx));
+        let (simulators, packs) = (self.simulators.clone(), self.packs.clone());
+        let form = cx.new(|cx| NewTransmitterForm::new(simulators, packs, window, cx));
         let done = |this: &mut MainWindow,
                     _: &Entity<NewTransmitterForm>,
                     event: &NewEvent,
@@ -990,12 +999,22 @@ impl MainWindow {
             self.ticked_labels.clear();
         }
         // Changes to the radio's settings stay with another model of the card.
-        let radio = match self.open.take() {
+        let (radio, packs_page) = match self.open.take() {
             Some(open) if was_there(&open) => {
                 (open.radio).update(cx, |radio, _| radio.take_from_disk(contents.radio));
-                open.radio
+                // It may be busy with the card.
+                (open.radio, open.packs_page)
             }
-            _ => cx.new(|_| RadioDocument::new(contents.radio)),
+            _ => {
+                let radio = cx.new(|_| RadioDocument::new(contents.radio));
+                let (packs, document) = (self.packs.clone(), radio.clone());
+                let folder = contents.card.folder().to_owned();
+                let page = cx.new(|cx| PacksView::of_card(packs, folder, document, window, cx));
+                if page.read(cx).is_interrupted() {
+                    self.screen = Screen::Card;
+                }
+                (radio, page)
+            }
         };
         labels::still_there(&mut self.ticked_labels, &contents.models);
         let card_labels = contents.models.list.labels.clone();
@@ -1006,6 +1025,12 @@ impl MainWindow {
         let settings = radio.read(cx).settings().clone();
         let model = contents.model.map_err(|error| sentence(&error));
         self.open = Some(Open {
+            _packs_observer: cx.subscribe_in(
+                &packs_page,
+                window,
+                |this, _, _: &CardChanged, window, cx| this.look_for_changes(window, cx),
+            ),
+            packs_page,
             card: contents.card,
             board: contents.settings.board().map(str::to_owned),
             models: contents.models,
@@ -1432,6 +1457,21 @@ impl MainWindow {
         });
     }
 
+    /// Shows the packs that EdgeTX offers, without a card.
+    fn show_packs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Most likely one that the person has a simulator for.
+        let mut radios = RadioType::ALL.iter().copied();
+        let radio = radios.find(|radio| self.simulators.read(cx).has(radio));
+        let radio = radio.unwrap_or(&T15);
+        let view = cx.new(|cx| PacksView::new(self.packs.clone(), radio, window, cx));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title("SD card and sound packs")
+                .w(px(640.))
+                .child(view.clone())
+        });
+    }
+
     fn simulator_event(&mut self, event: PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             PanelEvent::Send => self.send_to_radio(None, window, cx),
@@ -1440,6 +1480,10 @@ impl MainWindow {
             PanelEvent::ShowSimulators => {
                 window.activate_window();
                 self.show_simulators(window, cx);
+            }
+            PanelEvent::ShowPacks => {
+                window.activate_window();
+                self.show_screen(Screen::Card, window, cx);
             }
             PanelEvent::PopOut => self.pop_out_simulator(window, cx),
             PanelEvent::PutBack => {
@@ -2116,12 +2160,28 @@ impl MainWindow {
                     ),
             )
             .child(
-                Button::new("simulators")
+                h_flex()
                     .mt_2()
-                    .small()
-                    .ghost()
-                    .label("Simulators")
-                    .on_click(cx.listener(|this, _, window, cx| this.show_simulators(window, cx))),
+                    .gap_2()
+                    .child(
+                        Button::new("simulators")
+                            .small()
+                            .ghost()
+                            .label("Simulators")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_simulators(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("packs")
+                            .small()
+                            .ghost()
+                            .label("SD card and sound packs")
+                            .debug_selector(|| "packs".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_packs(window, cx);
+                            })),
+                    ),
             )
     }
 }
@@ -2222,6 +2282,7 @@ impl Render for MainWindow {
         .collect();
         let content = match (&self.open, self.screen) {
             (None, _) => self.welcome(cx).into_any_element(),
+            (Some(open), Screen::Card) => open.packs_page.clone().into_any_element(),
             (Some(open), Screen::Settings) => open.settings_page.clone().into_any_element(),
             (Some(open), Screen::Models) => {
                 let file = open.file(cx);
@@ -2367,7 +2428,7 @@ fn stay_open(_: &ClickEvent, _: &mut Window, _: &mut App) -> bool {
 }
 
 /// An error as a sentence of its own.
-pub fn sentence(error: &Error) -> SharedString {
+pub fn sentence(error: &impl std::fmt::Display) -> SharedString {
     let text = error.to_string();
     let mut letters = text.chars();
     let Some(first) = letters.next() else {
@@ -2386,6 +2447,7 @@ pub(crate) mod tests {
     };
 
     use super::*;
+    use crate::packs::tests::{seed, seed_lists};
     use crate::session::Places;
     use crate::test_card::TestCard;
 
@@ -2395,17 +2457,7 @@ pub(crate) mod tests {
                 // Never the person's own files. Nobody can make a folder in a
                 // file, not even root.
                 let nowhere = std::env::current_exe().unwrap();
-                cx.set_global(Places {
-                    modules: nowhere.join("modules"),
-                    cache: nowhere.join("cache"),
-                    cards: nowhere.join("cards"),
-                    transmitters: nowhere.join("transmitters.txt"),
-                    windows: nowhere.join("windows.txt"),
-                    zoom: nowhere.join("zoom.txt"),
-                    sound: nowhere.join("sound.txt"),
-                    sections: nowhere.join("sections.txt"),
-                    preferences: nowhere.join("preferences.txt"),
-                });
+                cx.set_global(Places::in_folder(&nowhere));
             }
             crate::app::set_up(cx);
         });
@@ -3196,17 +3248,7 @@ pub(crate) mod tests {
         let place = crate::session::tests::own_folder();
         let list = place.join("transmitters.txt");
         cx.update(|cx| {
-            cx.set_global(Places {
-                modules: place.join("modules"),
-                cache: place.join("cache"),
-                cards: place.join("cards"),
-                transmitters: list.clone(),
-                windows: place.join("windows.txt"),
-                zoom: place.join("zoom.txt"),
-                sound: place.join("sound.txt"),
-                sections: place.join("sections.txt"),
-                preferences: place.join("preferences.txt"),
-            });
+            cx.set_global(Places::in_folder(&place));
         });
         let card = TestCard::new();
         let t15 = Some("t15".to_owned());
@@ -3276,6 +3318,128 @@ pub(crate) mod tests {
             assert!(main.error.is_none());
             assert!(main.open.is_none());
         });
+    }
+
+    /// A main window with a card, and with packs in a place of its own.
+    fn open_with_packs<'a>(
+        card: &TestCard,
+        place: &Path,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<MainWindow>, &'a mut VisualTestContext) {
+        let place = place.to_owned();
+        cx.update(|cx| cx.set_global(Places::in_folder(&place)));
+        let (main, cx) = open(card, cx);
+        // The page is long.
+        cx.simulate_resize(gpui::size(px(1280.), px(2000.)));
+        cx.run_until_parked();
+        (main, cx)
+    }
+
+    #[gpui::test]
+    async fn puts_packs_on_a_card(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let place = crate::session::tests::own_folder();
+        let packs = place.join("packs");
+        seed(
+            &packs,
+            "card",
+            "c480x320",
+            &[
+                ("SCRIPTS/new.lua", "new"),
+                ("SCRIPTS/mine.lua", "theirs"),
+                ("edgetx.sdcard.version", "3.1.0"),
+            ],
+        );
+        seed(
+            &packs,
+            "voice",
+            "en_gb-made-up",
+            &[("SOUNDS/en/SYSTEM/hello.wav", "hello")],
+        );
+        seed(&packs, "voice", "de-made-up", &[("SOUNDS/de/x.wav", "x")]);
+        let on_card = |path: &str| std::fs::read_to_string(card.folder.join(path)).ok();
+        std::fs::create_dir_all(card.folder.join("SCRIPTS")).unwrap();
+        std::fs::write(card.folder.join("SCRIPTS/mine.lua"), "mine").unwrap();
+        let settings = on_card("RADIO/radio.yml");
+        let model = card.read();
+
+        let (main, cx) = open_with_packs(&card, &place, cx);
+        click("screen-SD card", cx);
+        click("compare", cx);
+        assert!(cx.debug_bounds("plan").is_some());
+        // Looking changes nothing.
+        assert_eq!(on_card("SCRIPTS/new.lua"), None);
+        click("write-packs", cx);
+        assert!(cx.debug_bounds("plan").is_none());
+        assert_eq!(on_card("SCRIPTS/new.lua").as_deref(), Some("new"));
+        assert_eq!(on_card("SCRIPTS/mine.lua").as_deref(), Some("mine"));
+        let hello = on_card("SOUNDS/en/SYSTEM/hello.wav");
+        assert_eq!(hello.as_deref(), Some("hello"));
+        // The radio doesn't speak German.
+        assert_eq!(on_card("SOUNDS/de/x.wav"), None);
+
+        // Now with the file that differs. The person's stays on the computer.
+        click("compare", cx);
+        click("write-packs", cx);
+        assert_eq!(on_card("SCRIPTS/mine.lua").as_deref(), Some("mine"));
+        click("replace-all", cx);
+        click("write-packs", cx);
+        assert_eq!(on_card("SCRIPTS/mine.lua").as_deref(), Some("theirs"));
+        let backups = std::fs::read_dir(place.join("card-backups")).unwrap();
+        let backups: Vec<_> = backups.map(|entry| entry.unwrap().path()).collect();
+        assert_eq!(backups.len(), 1);
+        let kept = std::fs::read_to_string(backups[0].join("SCRIPTS/mine.lua"));
+        assert_eq!(kept.unwrap(), "mine");
+        assert_eq!(on_card("RADIO/radio.yml"), settings);
+        assert_eq!(card.read(), model);
+        main.read_with(cx, |main, cx| assert!(!main.has_changes(cx)));
+
+        // Packs can go from the computer. The card keeps its files.
+        click("remove-pack-0", cx);
+        main.read_with(cx, |main, cx| {
+            assert_eq!(main.packs.read(cx).stored.len(), 2);
+        });
+        assert_eq!(on_card("SCRIPTS/new.lua").as_deref(), Some("new"));
+        let _ = std::fs::remove_dir_all(place);
+    }
+
+    #[gpui::test]
+    async fn shows_what_edgetx_offers(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let place = crate::session::tests::own_folder();
+        seed_lists(&place.join("packs"));
+        let (main, cx) = open_with_packs(&card, &place, cx);
+        click("screen-SD card", cx);
+        // It only asks when the person wants to know.
+        assert!(cx.debug_bounds("download-card").is_none());
+        click("look", cx);
+        assert!(cx.debug_bounds("download-card").is_some());
+        assert!(cx.debug_bounds("download-voice").is_some());
+        main.read_with(cx, |main, cx| {
+            let packs = main.packs.read(cx);
+            assert_eq!(packs.error, None);
+            let offers = packs.offers.as_ref().unwrap();
+            let fitting = offers.cards.fitting(offers.firmware.as_deref());
+            assert_eq!(fitting.unwrap().tag, "v3.1.0");
+            let about = offers.voices[0].description.as_deref();
+            assert_eq!(about, Some("Made-up voice"));
+        });
+        let _ = std::fs::remove_dir_all(place);
+    }
+
+    #[gpui::test]
+    async fn an_interrupted_change_comes_first(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let place = crate::session::tests::own_folder();
+        let work = card.folder.join(".tx-workshop");
+        std::fs::create_dir_all(&work).unwrap();
+        let (main, cx) = open_with_packs(&card, &place, cx);
+        main.read_with(cx, |main, _| assert_eq!(main.screen, Screen::Card));
+        assert!(cx.debug_bounds("compare").is_none());
+        click("recover", cx);
+        assert!(!work.exists());
+        assert!(cx.debug_bounds("compare").is_some());
+        let _ = std::fs::remove_dir_all(place);
     }
 
     #[gpui::test]

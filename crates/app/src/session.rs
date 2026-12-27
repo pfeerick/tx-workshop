@@ -10,6 +10,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use tx_workshop_model::{Card, Error, Model, NewCard, Overwrite, Part, RadioFile, RadioType};
+use tx_workshop_packs::{Error as PackError, PackStore, Plan, StoredPack, voice_folder};
 use tx_workshop_simulator::{
     Controls, Event, Firmware, ModuleStore, Position, Simulator, StartOptions, Switch, WorkingCard,
 };
@@ -55,6 +56,10 @@ pub struct Places {
     pub cache: PathBuf,
     /// The cards that the app made, unless the person chose another place.
     pub cards: PathBuf,
+    /// EdgeTX's packs that the person downloaded.
+    pub packs: PathBuf,
+    /// Copies of a card's files that a pack replaced.
+    pub backups: PathBuf,
     /// The list of the person's transmitters.
     pub transmitters: PathBuf,
     /// The places of the app's windows.
@@ -75,11 +80,20 @@ impl Places {
     pub fn of_this_computer() -> Places {
         let folder =
             |place: Option<PathBuf>| place.unwrap_or_else(std::env::temp_dir).join("tx-workshop");
-        let data = folder(dirs::data_local_dir());
+        Places {
+            cache: folder(dirs::cache_dir()).join("simulator/compiled"),
+            ..Places::in_folder(&folder(dirs::data_local_dir()))
+        }
+    }
+
+    /// Everything in one folder.
+    pub fn in_folder(data: &Path) -> Places {
         Places {
             modules: data.join("simulator"),
-            cache: folder(dirs::cache_dir()).join("simulator/compiled"),
+            cache: data.join("cache"),
             cards: data.join("cards"),
+            packs: data.join("packs"),
+            backups: data.join("card-backups"),
             transmitters: data.join("transmitters.txt"),
             windows: data.join("windows.txt"),
             zoom: data.join("zoom.txt"),
@@ -169,13 +183,25 @@ impl Places {
 }
 
 /// Lets the radio make a card with its first model in `folder`. That can have
-/// other files already, but no settings or models.
+/// other files already, but no settings or models. The packs go there too, and
+/// don't replace anything.
 pub fn make_card(
     firmware: &Firmware,
     radio: &RadioType,
     choices: &NewCard,
     folder: &Path,
+    packs: &[StoredPack],
+    places: &Places,
 ) -> Result<()> {
+    let models = std::fs::read_dir(folder.join("MODELS"))
+        .into_iter()
+        .flatten();
+    let mut models = models.flatten().map(|entry| entry.path());
+    if folder.join("RADIO/radio.yml").exists()
+        || models.any(|path| path.extension().is_some_and(|ending| ending == "yml"))
+    {
+        return Err("This folder already has a radio's settings or models.".into());
+    }
     let card = WorkingCard::empty().map_err(text)?;
     card.let_radio_fill(firmware).map_err(text)?;
     Card::open(card.path())
@@ -183,7 +209,31 @@ pub fn make_card(
         .map_err(text)?;
     // The first model is made again, in the chosen order.
     card.let_radio_fill(firmware).map_err(text)?;
+    // A folder without settings isn't a card yet, so those go last.
+    put_packs(packs, folder, places).map_err(text)?;
     card.copy_to_new(folder).map_err(text)
+}
+
+/// Adds what a folder doesn't have yet.
+fn put_packs(
+    packs: &[StoredPack],
+    folder: &Path,
+    places: &Places,
+) -> std::result::Result<(), PackError> {
+    if packs.is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(folder).map_err(|source| PackError::File {
+        path: folder.to_owned(),
+        source,
+    })?;
+    let store = PackStore::new(&places.packs);
+    let opened = packs.iter().map(|pack| store.open(pack));
+    let opened = opened.collect::<std::result::Result<_, _>>()?;
+    let go_on = &mut |_| std::ops::ControlFlow::Continue(());
+    let plan = Plan::new(folder, opened, &store.known(), go_on)?;
+    plan.write(&places.backups, go_on)?;
+    Ok(())
 }
 
 fn module_name(radio: &RadioType) -> String {
@@ -313,6 +363,19 @@ pub struct Session {
     /// The same for the radio's own settings.
     pub sent_settings: RadioFile,
     radio: &'static RadioType,
+    /// The person's own card.
+    source: PathBuf,
+    voice: Voice,
+}
+
+/// The sounds that the radio's copy of the card has.
+#[derive(Clone, Default)]
+struct Voice {
+    /// Where the app keeps downloaded packs.
+    packs: PathBuf,
+    /// The language's folder.
+    folder: &'static str,
+    is_there: bool,
 }
 
 impl Session {
@@ -332,6 +395,8 @@ impl Session {
             sent: None,
             sent_settings: settings.clone(),
             radio,
+            source: folder.to_owned(),
+            voice: Voice::default(),
         };
         Card::open(session.card.path())
             .and_then(|card| {
@@ -343,6 +408,40 @@ impl Session {
             session.write(table)?;
         }
         Ok(session)
+    }
+
+    /// Gives the radio the sounds of its language: the person's own from the
+    /// card, and a downloaded voice from `packs` if the card has none. The radio
+    /// has to be off.
+    pub fn give_voice(&mut self, packs: &Path) {
+        let settings = self.settings();
+        let language = settings.as_ref().ok().map(|settings| settings.settings());
+        let language = language
+            .as_ref()
+            .and_then(|settings| settings.voice_language());
+        let folder = voice_folder(language.unwrap_or("en"));
+        if folder == self.voice.folder && self.voice.is_there {
+            return;
+        }
+        // The radio also runs without sounds.
+        if let Err(error) = self.card.copy_sounds(&self.source, folder) {
+            eprintln!("The card's sounds weren't copied: {error}");
+        }
+        let lent = PackStore::new(packs).lend_voice(self.card.path(), folder);
+        self.voice = Voice {
+            packs: packs.to_owned(),
+            folder,
+            is_there: lent.unwrap_or_else(|error| {
+                eprintln!("The downloaded voice can't be used: {error}");
+                false
+            }),
+        };
+    }
+
+    /// The folder of the language that the radio should speak but has no sounds
+    /// for.
+    pub fn missing_voice(&self) -> Option<&'static str> {
+        (!self.voice.is_there).then_some(self.voice.folder)
     }
 
     pub fn switch_on(
@@ -478,6 +577,7 @@ impl Session {
             }
         };
         self.write_settings(settings, discard)?;
+        self.give_voice(&self.voice.packs.clone());
         let radio = self.switch_on(firmware, &controls, &buttons)?;
         Ok((radio, outcome))
     }
@@ -492,6 +592,7 @@ pub mod tests {
     use std::sync::LazyLock;
 
     use super::*;
+    use crate::packs::tests::seed;
     use crate::test_card::TestCard;
     use tx_workshop_model::{Amount, Limit, MixEdit, OutputEdit, T15, TX16S_MK3};
 
@@ -707,18 +808,62 @@ pub mod tests {
     }
 
     #[test]
+    fn the_radio_gets_a_voice() {
+        let folder = own_folder();
+        let (packs, card) = (folder.join("packs"), TestCard::new());
+        let hello = "SOUNDS/en/SYSTEM/hello.wav";
+        let on_copy =
+            |session: &Session, path: &str| fs::read_to_string(session.card.path().join(path)).ok();
+        let mut session = prepare(&card, &card.model()).unwrap();
+        session.give_voice(&packs);
+        assert_eq!(session.missing_voice(), Some("en"));
+
+        // A downloaded one, which the person's card doesn't get.
+        seed(&packs, "voice", "en_gb-made-up", &[(hello, "lent")]);
+        session.give_voice(&packs);
+        assert_eq!(session.missing_voice(), None);
+        assert_eq!(on_copy(&session, hello).as_deref(), Some("lent"));
+        assert!(!card.folder.join("SOUNDS").exists());
+
+        // The card's own comes first.
+        fs::create_dir_all(card.folder.join("SOUNDS/en/SYSTEM")).unwrap();
+        fs::write(card.folder.join(hello), "own").unwrap();
+        let mut session = prepare(&card, &card.model()).unwrap();
+        session.give_voice(&packs);
+        assert_eq!(on_copy(&session, hello).as_deref(), Some("own"));
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_new_card_gets_packs_without_losing_anything() {
+        let folder = own_folder();
+        let places = Places::in_folder(&folder);
+        let script = "SCRIPTS/one.lua";
+        let files = [(script, "theirs"), ("SCRIPTS/two.lua", "new")];
+        seed(&places.packs, "card", "c480x320", &files);
+        let packs = PackStore::new(&places.packs).stored();
+        let card = folder.join("card");
+        fs::create_dir_all(card.join("SCRIPTS")).unwrap();
+        fs::write(card.join(script), "mine").unwrap();
+        put_packs(&packs, &card, &places).unwrap();
+        assert_eq!(fs::read_to_string(card.join(script)).unwrap(), "mine");
+        assert!(card.join("SCRIPTS/two.lua").exists());
+
+        // A card that a radio uses gets nothing.
+        let used = TestCard::new();
+        let choices = NewCard::usual(&T15);
+        let made = make_card(&firmware(), &T15, &choices, &used.folder, &packs, &places);
+        assert!(made.unwrap_err().contains("already"));
+        assert!(!used.folder.join("SCRIPTS").exists());
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
     fn a_module_that_does_not_start_leaves_the_old_one_in_use() {
         let folder = own_folder();
         let places = Places {
             cards: "/no/such/folder/cards".into(),
-            modules: folder.join("modules"),
-            cache: folder.join("cache"),
-            transmitters: folder.join("transmitters.txt"),
-            windows: folder.join("windows.txt"),
-            zoom: folder.join("zoom.txt"),
-            sound: folder.join("sound.txt"),
-            sections: folder.join("sections.txt"),
-            preferences: folder.join("preferences.txt"),
+            ..Places::in_folder(&folder)
         };
         let chosen = folder.join("chosen.wasm");
         fs::write(&chosen, &*STAND_IN).unwrap();
@@ -740,14 +885,7 @@ pub mod tests {
         let folder = own_folder();
         let places = Places {
             cards: "/no/such/folder/cards".into(),
-            modules: folder.join("modules"),
-            cache: folder.join("cache"),
-            transmitters: folder.join("transmitters.txt"),
-            windows: folder.join("windows.txt"),
-            zoom: folder.join("zoom.txt"),
-            sound: folder.join("sound.txt"),
-            sections: folder.join("sections.txt"),
-            preferences: folder.join("preferences.txt"),
+            ..Places::in_folder(&folder)
         };
         // Where the app kept the T15's before it knew other radios.
         fs::create_dir_all(&places.modules).unwrap();

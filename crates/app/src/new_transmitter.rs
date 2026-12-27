@@ -12,14 +12,18 @@ use gpui::{
 use gpui_component::{
     ActiveTheme, Disableable, Sizable,
     button::{Button, ButtonVariants},
+    checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState},
     select::Select,
     v_flex,
 };
 use tx_workshop_model::{ModuleType, NewCard, RadioType, STICK_MODES, T15};
+use tx_workshop_packs::{FolderKind, StoredPack, folder_kind};
 
 use crate::form::{self, Choice, Choices, hint, labelled};
+use crate::packs::{self, Packs, language_name};
+use crate::packs_view::tick;
 use crate::session::{self, Places};
 use crate::simulators::Simulators;
 use crate::transmitters::{self, NAME_LIMIT, Transmitter};
@@ -32,11 +36,16 @@ pub enum NewEvent {
 
 pub struct NewTransmitterForm {
     simulators: Entity<Simulators>,
+    packs: Entity<Packs>,
+    /// The packs that go on the new card.
+    ticked: Vec<StoredPack>,
     name: Entity<InputState>,
     radio: &'static RadioType,
     choices: NewCard,
     /// The app's own folder for cards, if the person hasn't chosen another one.
     folder: Option<PathBuf>,
+    /// That one isn't empty, and isn't a radio's card.
+    has_other_files: bool,
     /// A place in the app's own folder that is free.
     usual_folder: PathBuf,
     error: Option<SharedString>,
@@ -114,6 +123,7 @@ fn list_subscriptions(
 impl NewTransmitterForm {
     pub fn new(
         simulators: Entity<Simulators>,
+        packs: Entity<Packs>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> NewTransmitterForm {
@@ -147,10 +157,13 @@ impl NewTransmitterForm {
         let (stick_mode, channel_order, internal_module) = made;
         let mut this = NewTransmitterForm {
             simulators,
+            packs,
+            ticked: Vec::new(),
             name,
             radio,
             choices,
             folder: None,
+            has_other_files: false,
             usual_folder: PathBuf::new(),
             error: None,
             busy: false,
@@ -161,6 +174,7 @@ impl NewTransmitterForm {
             _general: general,
             lists,
         };
+        this.tick_packs(cx);
         this.look_for_folder(cx);
         this
     }
@@ -181,10 +195,21 @@ impl NewTransmitterForm {
         let made = lists(radio, &self.choices, window, cx);
         self.lists = list_subscriptions(&made, cx);
         (self.stick_mode, self.channel_order, self.internal_module) = made;
+        self.tick_packs(cx);
         self.name.update(cx, |name, cx| {
             name.set_placeholder(radio.name, window, cx);
         });
         self.look_for_folder(cx);
+    }
+
+    /// A new radio speaks English, so other voices are for the person to tick.
+    fn tick_packs(&mut self, cx: &mut Context<Self>) {
+        self.ticked.clear();
+        for pack in self.packs.read(cx).for_radio(self.radio.board) {
+            if pack.language().is_none_or(|language| language == "en") {
+                tick(&mut self.ticked, &pack);
+            }
+        }
     }
 
     fn typed_name(&self, cx: &Context<Self>) -> String {
@@ -215,6 +240,8 @@ impl NewTransmitterForm {
                 match chosen {
                     Ok(Ok(Some(mut folders))) => {
                         this.folder = folders.pop();
+                        let kind = this.folder.as_deref().map(folder_kind);
+                        this.has_other_files = matches!(kind, Some(Ok(FolderKind::Other)));
                         this.error = None;
                     }
                     Ok(Err(error)) => {
@@ -235,6 +262,7 @@ impl NewTransmitterForm {
         let (firmware, changes) = self.simulators.read(cx).firmware(radio);
         let places = cx.global::<Places>().clone();
         let choices = self.choices.clone();
+        let packs = self.ticked.clone();
         let transmitter = Transmitter {
             name,
             board: Some(radio.board.to_owned()),
@@ -248,7 +276,8 @@ impl NewTransmitterForm {
                 Some(firmware) => firmware,
                 None => places.load(radio)?,
             };
-            session::make_card(&firmware, radio, &choices, &transmitter.folder)?;
+            let folder = &transmitter.folder;
+            session::make_card(&firmware, radio, &choices, folder, &packs, &places)?;
             if let Err(error) = transmitters::add(&places.transmitters, &transmitter) {
                 // It gets in the list, without its name, when it opens.
                 eprintln!("The list of transmitters wasn't saved: {error}");
@@ -274,6 +303,44 @@ impl NewTransmitterForm {
             });
         })
         .detach();
+    }
+
+    /// The downloaded packs that can go on the card.
+    fn packs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let packs = self.packs.read(cx).for_radio(self.radio.board);
+        let text = match packs.is_empty() {
+            true => {
+                "Without EdgeTX's packs, the card has no scripts, widgets or voice. You can add \
+                 them later on the page \"SD card\"."
+            }
+            false => "More are on the start page, under \"SD card and sound packs\".",
+        };
+        let other = self.ticked.iter().filter_map(StoredPack::language);
+        let mut other = other.filter(|language| *language != "en");
+        let other = other.next().map(|language| {
+            let name = language_name(language);
+            format!("The radio speaks {name} after you change its voice language.")
+        });
+        let ticks = packs.into_iter().enumerate().map(|(index, pack)| {
+            let is_ticked = self.ticked.contains(&pack);
+            let label = format!("{}, {}", packs::title(&pack), packs::release_line(&pack));
+            Checkbox::new(("new-pack", index))
+                .small()
+                .label(label)
+                .checked(is_ticked)
+                .disabled(self.busy)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    match is_ticked {
+                        true => this.ticked.retain(|other| *other != pack),
+                        false => tick(&mut this.ticked, &pack),
+                    }
+                    cx.notify();
+                }))
+        });
+        let ticks: Vec<_> = ticks.collect();
+        labelled("Packs to put on it", v_flex().gap_1().children(ticks), cx)
+            .child(hint(text, cx))
+            .children(other.map(|text| hint(text, cx)))
     }
 
     /// What to do about the module, if the app doesn't have it.
@@ -320,6 +387,8 @@ impl Render for NewTransmitterForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let has_simulator = self.simulators.read(cx).has(self.radio);
         let simulator = self.simulator(cx).map(IntoElement::into_any_element);
+        let packs = self.packs(cx);
+        let has_other_files = self.has_other_files;
         let folder = self.folder.as_ref().unwrap_or(&self.usual_folder);
         let folder = folder.display().to_string();
         let width = px(235.);
@@ -392,11 +461,20 @@ impl Render for NewTransmitterForm {
                     cx,
                 )
                 .child(hint(
-                    "This can also be a real SD card that no radio has used yet. Nothing on it is \
-                     replaced.",
+                    match has_other_files {
+                        true => {
+                            "This folder has other files. They stay, but it doesn't look like an \
+                             empty SD card. Is it the right one?"
+                        }
+                        false => {
+                            "This can also be a real SD card that no radio has used yet. Nothing \
+                             on it is replaced."
+                        }
+                    },
                     cx,
                 )),
             )
+            .child(packs)
             .children(simulator)
             .children(self.error.clone().map(|error| {
                 div()
