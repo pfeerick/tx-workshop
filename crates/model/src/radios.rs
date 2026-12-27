@@ -3,7 +3,11 @@
 //! The radios that the app knows. Everything that differs from one type of
 //! radio to another is described here, once.
 
-use crate::names::{Knob, Position, Switch, SwitchKind, SwitchLetter, TrimButton};
+use crate::names::{
+    KNOB_POSITIONS, Knob, Position, Stick, Switch, SwitchKind, SwitchLetter, TrimButton,
+};
+use crate::radio_list;
+pub use crate::radio_list::{T15, TX16S_MK3};
 use crate::special_function::{Action, PlainAction};
 
 /// How a switch is built.
@@ -39,22 +43,51 @@ impl SwitchType {
     }
 }
 
+/// What a knob or slider is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnobType {
+    /// There is none, or it is turned off in the settings.
+    None,
+    Knob,
+    /// A knob that clicks in the middle.
+    KnobWithCentre,
+    Slider,
+    /// A knob with six fixed positions, which also work as switches. See
+    /// [`SwitchKind::KnobPosition`].
+    SixPositions,
+    /// One direction of a small joystick.
+    JoystickAcross,
+    JoystickUp,
+    /// It is set up as a switch. See [`SwitchKind::FlexPosition`].
+    Switch,
+}
+
+impl KnobType {
+    /// Reads a `type` from `potsConfig`.
+    fn parse(text: &str) -> Option<KnobType> {
+        match text {
+            "without_detent" => Some(KnobType::Knob),
+            "with_detent" => Some(KnobType::KnobWithCentre),
+            "slider" => Some(KnobType::Slider),
+            "multipos_switch" => Some(KnobType::SixPositions),
+            "axis_x" => Some(KnobType::JoystickAcross),
+            "axis_y" => Some(KnobType::JoystickUp),
+            "switch" => Some(KnobType::Switch),
+            _ if text.eq_ignore_ascii_case("none") => Some(KnobType::None),
+            _ => None,
+        }
+    }
+}
+
 /// A knob or slider that a type of radio has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KnobPlace {
     pub knob: Knob,
     /// The name on the radio.
     pub label: &'static str,
-    /// It is there only if the settings turn it on.
-    pub optional: bool,
-}
-
-const fn knob(knob: Knob, label: &'static str) -> KnobPlace {
-    KnobPlace {
-        knob,
-        label,
-        optional: false,
-    }
+    /// What it is on a new radio. It does nothing if this is
+    /// [`KnobType::None`], unless the settings turn it on.
+    pub usual_type: KnobType,
 }
 
 /// A type of radio.
@@ -65,19 +98,30 @@ pub struct RadioType {
     pub name: &'static str,
     /// The name without its maker.
     pub short_name: &'static str,
-    /// From SA on. Their places here are their numbers in the simulator module.
-    switches: &'static [SwitchType],
+    /// [`Stick::ALL`], or [`Stick::CAR`] for a radio with a wheel and a trigger.
+    /// Their places here are the numbers of the trims that belong to them.
+    pub sticks: &'static [Stick],
+    /// From SA on, as they are on a new radio. Their places here are their
+    /// numbers in the simulator module.
+    pub(crate) switches: &'static [SwitchType],
+    /// How many buttons the model can set up, from SW1 on. Some radios have none.
+    pub buttons: u8,
+    /// How many switches can be made from a knob or slider, from FL1 on.
+    pub flex_switches: u8,
     /// Their places here are their numbers in the simulator module, after the
-    /// four sticks.
+    /// sticks.
     pub knobs: &'static [KnobPlace],
     pub trims: u8,
-    /// How many buttons the model can set up, from SW1 on.
-    pub buttons: u8,
     pub global_variables: u8,
+    /// How many telemetry sensors a model can have.
+    pub sensors: u8,
     /// Whether special functions can run its lights.
     pub has_lights: bool,
     /// Whether special functions can turn off the speaker's amplifier.
     pub can_mute_amplifier: bool,
+    /// Whether special functions can turn off its keys, once the settings let
+    /// the radio lock them.
+    pub can_lock_keys: bool,
     /// Longest name of a model.
     pub model_name_bytes: usize,
     /// Longest name of a timer.
@@ -90,94 +134,13 @@ pub struct RadioType {
     pub simulator_address: &'static str,
 }
 
-pub static T15: RadioType = RadioType {
-    board: "t15",
-    name: "Jumper T15",
-    short_name: "T15",
-    switches: &[
-        SwitchType::ThreePositions,
-        SwitchType::ThreePositions,
-        SwitchType::ThreePositions,
-        SwitchType::ThreePositions,
-        SwitchType::TwoPositions,
-        SwitchType::Toggle,
-    ],
-    knobs: &[knob(Knob::P1, "S1"), knob(Knob::P2, "S2")],
-    trims: 4,
-    buttons: 6,
-    global_variables: 9,
-    has_lights: false,
-    can_mute_amplifier: true,
-    model_name_bytes: 15,
-    timer_name_bytes: 8,
-    keys: &[
-        ("EXIT", 1),
-        ("PAGE", 4),
-        ("Enter", 2),
-        ("MDL", 11),
-        ("SYS", 13),
-        ("TELE", 12),
-    ],
-    screen: (480, 320),
-    simulator_address: "https://sim.edgetx.org/edgetx-t15-simulator.wasm",
-};
-
-pub static TX16S_MK3: RadioType = RadioType {
-    board: "tx16smk3",
-    name: "RadioMaster TX16S MK3",
-    short_name: "TX16S MK3",
-    switches: &[
-        SwitchType::ThreePositions,
-        SwitchType::ThreePositions,
-        SwitchType::ThreePositions,
-        SwitchType::ThreePositions,
-        SwitchType::ThreePositions,
-        SwitchType::TwoPositions,
-        SwitchType::ThreePositions,
-        SwitchType::TwoPositions,
-        // SI and SJ do nothing unless the settings turn them on.
-        SwitchType::None,
-        SwitchType::None,
-    ],
-    knobs: &[
-        knob(Knob::P1, "S1"),
-        knob(Knob::P2, "S2"),
-        knob(Knob::SL1, "LS"),
-        knob(Knob::SL2, "RS"),
-        KnobPlace {
-            knob: Knob::EXT1,
-            label: "EXT1",
-            optional: true,
-        },
-        KnobPlace {
-            knob: Knob::EXT2,
-            label: "EXT2",
-            optional: true,
-        },
-    ],
-    trims: 6,
-    buttons: 6,
-    global_variables: 15,
-    has_lights: true,
-    can_mute_amplifier: false,
-    model_name_bytes: 15,
-    timer_name_bytes: 8,
-    keys: &[
-        ("RTN", 1),
-        ("PAGE<", 3),
-        ("PAGE>", 4),
-        ("Enter", 2),
-        ("MDL", 11),
-        ("SYS", 13),
-        ("TELE", 12),
-    ],
-    screen: (800, 480),
-    simulator_address: "https://sim.edgetx.org/edgetx-tx16smk3-simulator.wasm",
-};
-
 impl RadioType {
-    /// Every radio that the app knows.
+    /// Every radio that the app offers.
     pub const ALL: &'static [&'static RadioType] = &[&T15, &TX16S_MK3];
+
+    /// Every radio that this library describes. The ones that aren't in
+    /// [`ALL`](Self::ALL) wait for the app's screens to show their controls.
+    pub const DESCRIBED: &'static [&'static RadioType] = radio_list::ALL;
 
     pub fn for_board(board: &str) -> Option<&'static RadioType> {
         (Self::ALL.iter().copied()).find(|radio| radio.board == board)
@@ -190,6 +153,20 @@ impl RadioType {
 
     pub fn has_switch(&self, switch: SwitchLetter) -> bool {
         (switch as usize) < self.switches.len()
+    }
+
+    /// Whether it has a wheel and a trigger instead of sticks.
+    pub fn is_for_cars(&self) -> bool {
+        self.sticks == Stick::CAR
+    }
+
+    /// What it calls its throttle.
+    pub fn throttle(&self) -> Stick {
+        if self.is_for_cars() {
+            Stick::Trigger
+        } else {
+            Stick::Throttle
+        }
     }
 
     pub fn knob(&self, knob: Knob) -> Option<&'static KnobPlace> {
@@ -205,37 +182,49 @@ pub struct Hardware {
     /// Whether the settings let the radio lock its keys.
     pub has_key_lock: bool,
     switches: Vec<SwitchType>,
-    knobs: Vec<Knob>,
+    /// In the order of the radio's knobs.
+    knobs: Vec<KnobType>,
+    /// From FL1 on. `None` for one that no knob or slider works.
+    flex_switches: Vec<SwitchType>,
 }
 
 impl Hardware {
-    /// `switch_type` and `knob_type` give the `type` in the settings by the
-    /// name in the file, if there is one.
+    /// `setting` gives a setting of a control, by the name of the list, that
+    /// of the control and that of the setting, if the file has it.
     pub(crate) fn new(
         radio: &'static RadioType,
-        switch_type: impl Fn(&str) -> Option<String>,
-        knob_type: impl Fn(&str) -> Option<String>,
+        setting: impl Fn(&str, &str, &str) -> Option<String>,
         has_key_lock: bool,
     ) -> Hardware {
+        let switch_type = |name: &str| SwitchType::parse(&setting("switchConfig", name, "type")?);
         let switches = (SwitchLetter::ALL.iter().zip(radio.switches))
-            .map(|(letter, built)| {
-                let set = switch_type(&letter.to_string());
-                set.and_then(|text| SwitchType::parse(&text))
-                    .unwrap_or(*built)
-            })
+            .map(|(letter, usual)| switch_type(&letter.to_string()).unwrap_or(*usual))
             .collect();
         let knobs = (radio.knobs.iter())
-            .filter(|place| match knob_type(place.knob.code()).as_deref() {
-                None | Some("") => !place.optional,
-                Some(kind) => !kind.eq_ignore_ascii_case("none"),
+            .map(|place| {
+                let set = setting("potsConfig", place.knob.code(), "type");
+                match set.as_deref() {
+                    None | Some("") => place.usual_type,
+                    // It is something, even if this library doesn't know what.
+                    Some(kind) => KnobType::parse(kind).unwrap_or(KnobType::Knob),
+                }
             })
-            .map(|place| place.knob)
+            .collect();
+        let flex_switches = (1..=radio.flex_switches)
+            .map(|number| {
+                let name = format!("FL{number}");
+                setting("flexSwitches", &name, "channel")
+                    .filter(|input| !input.is_empty() && !input.eq_ignore_ascii_case("none"))
+                    .and_then(|_| switch_type(&name))
+                    .unwrap_or(SwitchType::None)
+            })
             .collect();
         Hardware {
             radio,
             has_key_lock,
             switches,
             knobs,
+            flex_switches,
         }
     }
 
@@ -255,7 +244,9 @@ impl Hardware {
             Action::Plain(PlainAction::Test | PlainAction::RangeCheck | PlainAction::Bind)
             | Action::Unknown { .. } => false,
             Action::Plain(PlainAction::DisableAmplifier) => self.radio.can_mute_amplifier,
-            Action::Plain(PlainAction::DisableKeys) => self.has_key_lock,
+            Action::Plain(PlainAction::DisableKeys) => {
+                self.has_key_lock && self.radio.can_lock_keys
+            }
             Action::RunLights { .. } => self.radio.has_lights,
             Action::PressButton { .. } => self.radio.buttons > 0,
             _ => true,
@@ -269,7 +260,20 @@ impl Hardware {
 
     /// The knobs and sliders that there are, with their numbers.
     pub fn knobs(&self) -> impl Iterator<Item = (usize, &'static KnobPlace)> {
-        (self.radio.knobs.iter().enumerate()).filter(|(_, place)| self.knobs.contains(&place.knob))
+        let places = self.radio.knobs.iter().enumerate();
+        places.filter(|(number, _)| self.knob_type(*number) != KnobType::None)
+    }
+
+    /// What the knob with this number is.
+    pub fn knob_type(&self, number: usize) -> KnobType {
+        (self.knobs.get(number).copied()).unwrap_or(KnobType::None)
+    }
+
+    /// The switches that a knob or slider works, by their numbers from 1. Move
+    /// that knob or slider to work one in the simulator.
+    pub fn flex_switches(&self) -> impl Iterator<Item = (u8, SwitchType)> {
+        ((1..).zip(self.flex_switches.iter().copied()))
+            .filter(|(_, kind)| *kind != SwitchType::None)
     }
 
     /// Every condition that this radio can offer, starting with none.
@@ -278,6 +282,21 @@ impl Hardware {
         for letter in self.switches() {
             let positions = self.switch(letter).positions();
             kinds.extend((positions.iter()).map(|at| SwitchKind::Position(letter, *at)));
+        }
+        for (number, kind) in self.flex_switches() {
+            kinds.extend(
+                (kind.positions().iter()).map(|position| SwitchKind::FlexPosition {
+                    number,
+                    position: *position,
+                }),
+            );
+        }
+        for (knob, _) in self.knobs() {
+            if self.knob_type(knob) == KnobType::SixPositions {
+                let knob = knob as u8;
+                let positions = 0..KNOB_POSITIONS;
+                kinds.extend(positions.map(|at| SwitchKind::KnobPosition { knob, position: at }));
+            }
         }
         for number in 1..=self.radio.buttons {
             kinds.push(SwitchKind::Button { number, on: false });
@@ -290,5 +309,55 @@ impl Hardware {
         kinds.extend((0..=8).map(SwitchKind::FlightMode));
         kinds.push(SwitchKind::On);
         kinds.into_iter().map(Switch::from).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn describes_every_colour_radio_once() {
+        assert_eq!(RadioType::DESCRIBED.len(), 29);
+        let boards: HashSet<_> = RadioType::DESCRIBED.iter().map(|r| r.board).collect();
+        assert_eq!(boards.len(), 29);
+        for radio in RadioType::DESCRIBED {
+            assert!(radio.simulator_address.contains(radio.board));
+            assert!(radio.name.ends_with(radio.short_name), "{}", radio.name);
+            assert_eq!(radio.sensors == 99, radio.global_variables == 15);
+        }
+        for radio in RadioType::ALL {
+            assert!(RadioType::DESCRIBED.contains(radio));
+        }
+    }
+
+    #[test]
+    fn a_switch_can_be_made_from_a_slider() {
+        let settings = |channel: &'static str| {
+            move |list: &str, name: &str, _: &str| match (list, name) {
+                ("potsConfig", "SL1") => Some("switch".to_owned()),
+                ("switchConfig", "FL1" | "FL2") => Some("2POS".to_owned()),
+                ("flexSwitches", "FL1") => Some(channel.to_owned()),
+                _ => None,
+            }
+        };
+        let hardware = Hardware::new(&TX16S_MK3, settings("SL1"), false);
+        let flex: Vec<_> = hardware.flex_switches().collect();
+        assert_eq!(flex, [(1, SwitchType::TwoPositions)]);
+        assert_eq!(hardware.knob_type(2), KnobType::Switch);
+        let choices = hardware.switch_choices();
+        let count = |text: &str| {
+            let names = choices.iter().map(Switch::to_string);
+            names.filter(|name| name.starts_with(text)).count()
+        };
+        assert_eq!((count("FL1"), count("FL2")), (2, 0));
+
+        let hardware = Hardware::new(&TX16S_MK3, settings(""), false);
+        assert_eq!(hardware.flex_switches().count(), 0);
+        // A T15 has none.
+        let hardware = Hardware::new(&T15, settings("SL1"), false);
+        assert_eq!(hardware.flex_switches().count(), 0);
     }
 }

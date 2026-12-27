@@ -3,14 +3,15 @@
 use crate::error::Error;
 use crate::item::{check_name, normal_number};
 use crate::mix::{FLIGHT_MODES, shorten, switch_after_saving};
-use crate::names::{MOST_TRIMS, Switch};
+use crate::names::Switch;
 use crate::radios::RadioType;
 use crate::section::{Layout, Reader, Section, SectionKind, plain_number};
 
-/// The most trims that a radio has. The first four are in the order of
-/// [`Stick::ALL`](crate::Stick::ALL), and the others are T5 and T6.
-/// [`RadioType::trims`] says how many of them a radio uses.
-pub const TRIMS: usize = MOST_TRIMS as usize;
+/// The trims whose settings this library can change, T1 to T6. The first ones
+/// belong to [`RadioType::sticks`], in that order. [`RadioType::trims`] says how
+/// many of them a radio has. The PL18 and PL18EV have two more, which stay as
+/// they are in the file.
+pub const TRIMS: usize = 6;
 pub const MAX_FLIGHT_MODE_NAME_BYTES: usize = 10;
 /// The longest fade, in tenths of a second.
 pub const MAX_FADE: u32 = 250;

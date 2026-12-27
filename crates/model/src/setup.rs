@@ -135,7 +135,7 @@ impl ModelSetup {
             extended_trims,
             throttle_reversed: is_on(&THROTTLE_REVERSED),
             throttle_source: match get(&THROTTLE_SOURCE, &[]) {
-                text if text.is_empty() => SourceKind::Stick(Stick::Throttle).into(),
+                text if text.is_empty() => SourceKind::Stick(radio.throttle()).into(),
                 text => Source::parse(&text),
             },
             trims_idle_only: is_on(&IDLE_TRIM),
@@ -155,7 +155,7 @@ impl ModelSetup {
 
 /// The controls that can beep in the middle, each with its bit in the file.
 fn beeping(radio: &RadioType) -> impl Iterator<Item = (SourceKind, u32)> {
-    let sticks = Stick::ALL.into_iter().map(SourceKind::Stick);
+    let sticks = radio.sticks.iter().copied().map(SourceKind::Stick);
     let knobs = radio.knobs.iter().map(|place| SourceKind::Knob(place.knob));
     let bits = (0..u32::BITS).map(|bit| 1 << bit);
     sticks.chain(knobs).zip(bits)
@@ -167,7 +167,7 @@ pub fn throttle_source_choices(hardware: &Hardware) -> Vec<Source> {
     let knobs = hardware
         .knobs()
         .map(|(_, place)| SourceKind::Knob(place.knob));
-    ([SourceKind::Stick(Stick::Throttle)].into_iter())
+    ([SourceKind::Stick(hardware.radio.throttle())].into_iter())
         .chain(knobs)
         .chain((0..32).map(SourceKind::Channel))
         .map(Source::from)
@@ -246,7 +246,7 @@ impl SetupEdit {
                 let same = *source == now.throttle_source;
                 let is_good = !source.inverted
                     && match &source.kind {
-                        SourceKind::Stick(stick) => *stick == Stick::Throttle,
+                        SourceKind::Stick(stick) => *stick == radio.throttle(),
                         SourceKind::Knob(knob) => radio.knob(*knob).is_some(),
                         SourceKind::Channel(channel) => *channel < 32,
                         _ => false,
