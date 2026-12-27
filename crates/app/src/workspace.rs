@@ -46,6 +46,7 @@ use crate::parts;
 use crate::preferences;
 use crate::radio_document::RadioDocument;
 use crate::radio_group::RadioGroup;
+use crate::radio_saving::{self, RadioSaving, SavingEvent};
 use crate::sections::SectionPage;
 use crate::session::{Places, RadioChanges};
 use crate::simulator_panel::{PanelEvent, SimulatorPanel};
@@ -247,6 +248,8 @@ struct Open {
     radio: Entity<RadioDocument>,
     _radio_observer: Subscription,
     settings_page: Entity<SectionPage>,
+    saving: Entity<RadioSaving>,
+    _saving_observer: Subscription,
     /// The settings of the radio's list of models, for the Models screen.
     list_settings: Entity<RadioGroup>,
     /// What EdgeTX's packs can add to the card.
@@ -322,6 +325,11 @@ pub struct MainWindow {
     packs: Entity<Packs>,
     loading: bool,
     saving: bool,
+    /// What to do once the radio's settings are saved.
+    after_settings: Option<Next>,
+    /// A card that can't be opened because its settings are empty or gone, while
+    /// the app has copies of them.
+    without_settings: Option<PathBuf>,
     /// Counts opened cards and saves, so that a slower read from before one of
     /// them can be told apart and dropped.
     changes: u64,
@@ -378,6 +386,8 @@ impl MainWindow {
             packs: cx.new(|cx| Packs::new(cx)),
             loading: false,
             saving: false,
+            after_settings: None,
+            without_settings: None,
             changes: 0,
             error: None,
             picker: None,
@@ -496,6 +506,17 @@ impl MainWindow {
             .is_some_and(|model| model.document.read(cx).model().has_changes())
     }
 
+    /// Whether there is anything that can be saved to the card.
+    fn has_unsaved(&self, cx: &App) -> bool {
+        let settings = self.open.as_ref();
+        self.has_changes(cx) || settings.is_some_and(|open| open.saving.read(cx).has_unsaved(cx))
+    }
+
+    fn is_saving(&self, cx: &App) -> bool {
+        let settings = self.open.as_ref();
+        self.saving || settings.is_some_and(|open| open.saving.read(cx).is_busy())
+    }
+
     /// The open model as it would be saved.
     fn edited(&self, cx: &App) -> Option<Vec<u8>> {
         let open = self.model()?;
@@ -505,7 +526,7 @@ impl MainWindow {
     /// Whether nothing would be lost by doing `next` now. If something would,
     /// asks the person first and does `next` afterwards.
     fn may_leave(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.saving {
+        if self.is_saving(cx) {
             // The file is being replaced. Let that finish, or fail and say so.
             window.push_notification(
                 Notification::info("Still saving. Try again in a moment."),
@@ -514,7 +535,7 @@ impl MainWindow {
             return false;
         }
         if !self.has_changes(cx) {
-            return self.may_leave_radio(next, window, cx);
+            return self.may_leave_settings(next, window, cx);
         }
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -531,6 +552,48 @@ impl MainWindow {
             let answer = answer.await;
             this.update_in(cx, |this, window, cx| match answer {
                 Ok(0) => this.save(next, window, cx),
+                Ok(1) if this.may_leave_settings(next.clone(), window, cx) => {
+                    this.go(next, window, cx);
+                }
+                _ => {}
+            })
+        })
+        .detach_and_log_err(cx);
+        false
+    }
+
+    /// Like [`may_leave`](Self::may_leave), for the radio's settings.
+    fn may_leave_settings(
+        &mut self,
+        next: Next,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(open) = &self.open else { return true };
+        // They stay with the other models of the card.
+        let leaves_card = match &next {
+            Next::Quit => true,
+            Next::Open { folder, .. } => folder != open.card.folder(),
+            Next::Stay | Next::Change(_) => false,
+        };
+        if !leaves_card || !open.saving.read(cx).has_unsaved(cx) {
+            return self.may_leave_radio(next, window, cx);
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Save your changes to the radio's settings?",
+            Some("Otherwise they are lost."),
+            &[
+                PromptButton::ok("Save"),
+                PromptButton::new("Don't save"),
+                PromptButton::cancel("Cancel"),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            this.update_in(cx, |this, window, cx| match answer {
+                Ok(0) => this.save_settings(Some(next), window, cx),
                 Ok(1) if this.may_leave_radio(next.clone(), window, cx) => {
                     this.go(next, window, cx);
                 }
@@ -539,6 +602,44 @@ impl MainWindow {
         })
         .detach_and_log_err(cx);
         false
+    }
+
+    fn save_settings(&mut self, next: Option<Next>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let saving = open.saving.clone();
+        let leaving = next.is_some();
+        self.after_settings = next;
+        saving.update(cx, |saving, cx| saving.save(leaving, window, cx));
+    }
+
+    fn settings_written(&mut self, leaving: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A slower read from before this is out of date.
+        self.changes += 1;
+        window.set_window_edited(self.has_unsaved(cx));
+        if let Some(next) = self.after_settings.take().filter(|_| leaving) {
+            if self.may_leave(next.clone(), window, cx) {
+                self.go(next, window, cx);
+            }
+        } else {
+            self.look_for_changes(window, cx);
+        }
+    }
+
+    /// Offers the copies of a card's settings, if the card has none of its own.
+    fn restore_settings(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let file = RadioFile::from_bytes(folder.join("RADIO/radio.yml"), Vec::new());
+        let backups = radio_saving::backups(&folder, cx);
+        let this = cx.entity().downgrade();
+        let then = move |result: Result<RadioFile, Error>, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(_) => this.open_card(folder.clone(), window, cx),
+                Err(error) => {
+                    let text = format!("The copy wasn't put back. {}", sentence(&error));
+                    window.push_notification(Notification::error(text).autohide(false), cx);
+                }
+            });
+        };
+        radio_saving::choose_copy(file, backups, false, then, window, cx);
     }
 
     /// Like [`may_leave`](Self::may_leave), for changes that were made on the
@@ -578,7 +679,15 @@ impl MainWindow {
         }
         match command {
             Command::OpenCard => self.choose_card(window, cx),
-            Command::Save => self.save(Next::Stay, window, cx),
+            Command::Save => {
+                let settings =
+                    (self.open.as_ref()).is_some_and(|o| o.saving.read(cx).has_unsaved(cx));
+                if settings && (self.screen == Screen::Settings || !self.has_changes(cx)) {
+                    self.save_settings(None, window, cx);
+                } else {
+                    self.save(Next::Stay, window, cx);
+                }
+            }
             Command::Undo => self.change_document(window, cx, Document::undo),
             Command::Redo => self.change_document(window, cx, Document::redo),
             Command::Quit => {
@@ -927,8 +1036,10 @@ impl MainWindow {
         self.loading = true;
         self.changes += 1;
         self.error = None;
+        self.without_settings = None;
         cx.notify();
         let started = self.changes;
+        let at = folder.clone();
         let next = Next::Open {
             folder: folder.clone(),
             model: model.clone(),
@@ -960,6 +1071,13 @@ impl MainWindow {
                     }
                     Err(error) => {
                         this.error = Some(sentence(&error));
+                        this.without_settings = Some(at).filter(|folder| {
+                            let backups = radio_saving::backups(folder, cx);
+                            matches!(error, Error::NotACard(_) | Error::StillChanging(_))
+                                && folder.join("RADIO").is_dir()
+                                && radio_saving::can_save(folder, cx)
+                                && backups.all().is_ok_and(|all| !all.is_empty())
+                        });
                         this.look_for_transmitters(cx);
                     }
                 }
@@ -999,21 +1117,24 @@ impl MainWindow {
             self.ticked_labels.clear();
         }
         // Changes to the radio's settings stay with another model of the card.
-        let (radio, packs_page) = match self.open.take() {
+        let (radio, packs_page, saving) = match self.open.take() {
             Some(open) if was_there(&open) => {
                 (open.radio).update(cx, |radio, _| radio.take_from_disk(contents.radio));
                 // It may be busy with the card.
-                (open.radio, open.packs_page)
+                (open.radio, open.packs_page, open.saving)
             }
             _ => {
                 let radio = cx.new(|_| RadioDocument::new(contents.radio));
+                let folder = contents.card.folder();
+                let simulators = self.simulators.clone();
+                let saving = cx.new(|cx| RadioSaving::new(folder, radio.clone(), simulators, cx));
                 let (packs, document) = (self.packs.clone(), radio.clone());
                 let folder = contents.card.folder().to_owned();
                 let page = cx.new(|cx| PacksView::of_card(packs, folder, document, window, cx));
                 if page.read(cx).is_interrupted() {
                     self.screen = Screen::Card;
                 }
-                (radio, page)
+                (radio, page, saving)
             }
         };
         labels::still_there(&mut self.ticked_labels, &contents.models);
@@ -1036,10 +1157,18 @@ impl MainWindow {
             models: contents.models,
             selected: contents.settings.selected_model().map(str::to_owned),
             chosen: contents.chosen,
-            settings_page: cx.new(|cx| SectionPage::of_radio(&radio, cx)),
+            settings_page: cx.new(|cx| SectionPage::of_radio(&radio, saving.clone(), cx)),
             list_settings: cx
                 .new(|cx| RadioGroup::new(radio.clone(), "Manage models", cx).only_editable()),
-            _radio_observer: cx.observe(&radio, |this, _, cx| this.follow_radio(cx)),
+            _radio_observer: cx.observe_in(&radio, window, |this, _, window, cx| {
+                window.set_window_edited(this.has_unsaved(cx));
+                this.follow_radio(cx);
+            }),
+            _saving_observer: cx.subscribe_in(&saving, window, |this, _, event, window, cx| {
+                let SavingEvent::Written { leaving } = event;
+                this.settings_written(*leaving, window, cx);
+            }),
+            saving,
             radio: radio.clone(),
             model: model.map(|model| {
                 let document = cx.new(|_| {
@@ -1053,7 +1182,7 @@ impl MainWindow {
                     screens: screens(&document, &setup, window, cx),
                     setup,
                     _observer: cx.observe_in(&document, window, |this, _, window, cx| {
-                        window.set_window_edited(this.has_changes(cx));
+                        window.set_window_edited(this.has_unsaved(cx));
                         cx.notify();
                     }),
                     document,
@@ -1067,13 +1196,13 @@ impl MainWindow {
         self.simulator.update(cx, |simulator, cx| {
             simulator.show_model(opened, &radio, cx);
         });
-        window.set_window_edited(false);
+        window.set_window_edited(self.has_unsaved(cx));
     }
 
     /// Reads the card again. Shows what changed if that loses nothing, and says
     /// so otherwise.
     fn look_for_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.loading || self.saving {
+        if self.loading || self.is_saving(cx) {
             return;
         }
         let Some(open) = &self.open else { return };
@@ -2289,12 +2418,16 @@ impl Render for MainWindow {
                 let models = open.models_now(cx);
                 let settings = open.list_settings.clone();
                 let has_some = settings.read(cx).has_some(cx);
+                let note = match open.saving.read(cx).can_save() {
+                    true => "To save changes, go to Radio settings.",
+                    false => "Changes are for the simulated radio only.",
+                };
                 models::screen(
                     &models,
                     file.as_deref(),
                     open.selected.as_deref(),
                     &self.ticked_labels,
-                    has_some.then_some(settings),
+                    has_some.then_some((settings, note)),
                     cx,
                 )
                 .into_any_element()
@@ -2332,6 +2465,29 @@ impl Render for MainWindow {
             .text_color(cx.theme().foreground)
             .when(is_open, |window| window.child(self.toolbar(cx)))
             .children(banners.into_iter().map(|text| self.banner(text, cx)))
+            .children(self.without_settings.clone().map(|folder| {
+                h_flex()
+                    .flex_none()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        "The card's settings file, RADIO/radio.yml, is empty or gone. The app has \
+                         copies of it.",
+                    )
+                    .child(
+                        Button::new("restore-missing")
+                            .small()
+                            .outline()
+                            .label("Put back a copy…")
+                            .debug_selector(|| "restore-missing".into())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.restore_settings(folder.clone(), window, cx);
+                            })),
+                    )
+            }))
             .child(
                 h_flex()
                     .flex_1()
@@ -3066,6 +3222,168 @@ pub(crate) mod tests {
         assert_eq!(count(cx), before + 1);
         let labels = document(&main, cx).read_with(cx, |d, _| d.model().labels());
         assert_eq!(labels.last().map(String::as_str), Some("L"));
+    }
+
+    #[gpui::test]
+    async fn radio_settings_are_saved_to_a_marked_copy(cx: &mut TestAppContext) {
+        let place = crate::session::tests::own_folder();
+        cx.update(|cx| cx.set_global(Places::in_folder(&place)));
+        let card = TestCard::new();
+        card.change_radio(
+            "stickMode: 1",
+            "stickMode: 1\nspeakerVolume: 9\nbeepVolume: 0",
+        );
+        let file = card.folder.join("RADIO/radio.yml");
+        let on_card = || std::fs::read_to_string(&file).unwrap();
+        let first = on_card();
+
+        // Any other card stays as it is.
+        let (main, cx) = open(&card, cx);
+        show(&main, Screen::Settings, cx);
+        let radio = |main: &Entity<MainWindow>, cx: &mut VisualTestContext| {
+            main.read_with(cx, |main, _| main.open.as_ref().unwrap().radio.clone())
+        };
+        let set = |key: &str, value: i32, cx: &mut VisualTestContext| {
+            radio(&main, cx).update(cx, |radio, cx| {
+                let value = match key {
+                    "stickMode" => tx_workshop_model::RadioValue::Choice(value.to_string()),
+                    _ => tx_workshop_model::RadioValue::Number(value),
+                };
+                radio.set(&[key.to_owned()], &value).unwrap();
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        set("speakerVolume", 12, cx);
+        assert!(cx.debug_bounds("save-radio-settings").is_none());
+        cx.update(|window, cx| {
+            main.update(cx, |main, cx| {
+                main.save_settings(None, window, cx);
+                assert!(!main.has_unsaved(cx));
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(on_card(), first);
+
+        // The app may save to this one.
+        std::fs::write(card.folder.join("tx-workshop-copy.txt"), "").unwrap();
+        cx.update(|window, cx| {
+            main.update(cx, |main, cx| {
+                main.open = None;
+                main.open_card(card.folder.clone(), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("restore-radio-settings").is_none());
+        set("speakerVolume", 12, cx);
+        // New settings are tried in the simulator first.
+        assert!(cx.debug_bounds("get-simulator").is_some());
+        click("save-radio-settings", cx);
+        assert_eq!(on_card(), first);
+        let module = place.join("chosen.wasm");
+        std::fs::write(&module, &*crate::session::tests::STAND_IN).unwrap();
+        main.update(cx, |main, cx| {
+            (main.simulators).update(cx, |all, cx| all.import(&T15, module, cx));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("get-simulator").is_none());
+        click("save-radio-settings", cx);
+        let second = first.replace("speakerVolume: 9", "speakerVolume: 12");
+        assert_eq!(on_card(), second);
+        assert!(!main.read_with(cx, |main, cx| main.has_unsaved(cx)));
+
+        // The stand-in for the simulator refuses a file with this comment, and
+        // changes one with the other.
+        for (comment, has_question) in [("# refuse", false), ("# one stick mode", true)] {
+            let marked = format!("{second}{comment}\n");
+            std::fs::write(&file, &marked).unwrap();
+            look_for_changes(&main, cx);
+            set("stickMode", 2, cx);
+            click("save-radio-settings", cx);
+            assert_eq!(on_card(), marked);
+            assert_eq!(has_dialog(cx), has_question, "{comment}");
+            if has_question {
+                click("not-kept", cx);
+            }
+            assert!(main.read_with(cx, |main, cx| main.has_unsaved(cx)));
+            click("discard-radio-settings", cx);
+        }
+        std::fs::write(&file, &second).unwrap();
+        look_for_changes(&main, cx);
+
+        // Both the radio and the person changed the volume.
+        set("speakerVolume", 14, cx);
+        set("beepVolume", 1, cx);
+        let theirs = second.replace("speakerVolume: 12", "speakerVolume: 20");
+        for (button, volume) in [("keep-theirs", 20), ("keep-mine", 14)] {
+            std::fs::write(&file, &theirs).unwrap();
+            if button == "keep-mine" {
+                look_for_changes(&main, cx);
+                set("speakerVolume", 14, cx);
+                set("beepVolume", 1, cx);
+                std::fs::write(
+                    &file,
+                    theirs.replace("speakerVolume: 20", "speakerVolume: 21"),
+                )
+                .unwrap();
+                look_for_changes(&main, cx);
+            }
+            click("save-radio-settings", cx);
+            assert!(has_dialog(cx));
+            click(button, cx);
+            assert!(!has_dialog(cx));
+            let expected = theirs
+                .replace("speakerVolume: 20", &format!("speakerVolume: {volume}"))
+                .replace("beepVolume: 0", "beepVolume: 1");
+            assert_eq!(on_card(), expected, "{button}");
+        }
+
+        // The person is asked before leaving, and what comes next is done after
+        // saving.
+        set("speakerVolume", 5, cx);
+        let other = TestCard::new();
+        cx.update(|window, cx| {
+            main.update(cx, |main, cx| {
+                main.leave_for(other.folder.clone(), None, None, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+        assert!(on_card().contains("speakerVolume: 5\n"));
+        let folder = main.read_with(cx, |main, _| {
+            main.open.as_ref().unwrap().card.folder().to_owned()
+        });
+        assert_eq!(folder, other.folder);
+
+        // The latest copy goes back in place of a damaged file, and of none.
+        let open_again = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                main.update(cx, |main, cx| {
+                    main.open = None;
+                    main.open_card(card.folder.clone(), window, cx);
+                });
+            });
+            cx.run_until_parked();
+        };
+        std::fs::write(&file, "board: t15\nspeakerVol\0").unwrap();
+        open_again(cx);
+        assert!(cx.debug_bounds("save-radio-settings").is_none());
+        click("restore-radio-settings", cx);
+        click("put-back-0", cx);
+        assert!(on_card().contains("speakerVolume: 14\n"));
+        let settings = radio(&main, cx);
+        assert!(!settings.read_with(cx, |radio, _| radio.file().is_damaged()));
+
+        std::fs::remove_file(&file).unwrap();
+        open_again(cx);
+        assert!(main.read_with(cx, |main, _| main.open.is_none()));
+        click("restore-missing", cx);
+        click("put-back-1", cx);
+        assert!(on_card().contains("speakerVolume: 14\n"));
+        assert!(main.read_with(cx, |main, _| main.open.is_some()));
+        std::fs::remove_dir_all(place).unwrap();
     }
 
     #[gpui::test]

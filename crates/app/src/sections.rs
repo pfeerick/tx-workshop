@@ -12,15 +12,16 @@ use crate::document::Document;
 use crate::entry_table::{EntryTable, Page};
 use crate::form;
 use crate::global_functions::GlobalFunctions;
-use crate::radio_document::{self, RadioDocument};
+use crate::radio_document::RadioDocument;
 use crate::radio_group::{self, RadioGroup};
+use crate::radio_saving::RadioSaving;
 use crate::session::Places;
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement, Render, ScrollHandle,
     SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Sizable, button::Button, h_flex, scroll::ScrollableElement, v_flex,
+    ActiveTheme, Icon, IconName, Sizable, h_flex, scroll::ScrollableElement, v_flex,
 };
 
 const MODEL: &str = "model";
@@ -59,6 +60,8 @@ pub struct SectionPage {
     name: &'static str,
     /// For the page with the radio's settings.
     radio: Option<Entity<RadioDocument>>,
+    /// Above the radio's settings.
+    saving: Option<Entity<RadioSaving>>,
     sections: Vec<Section>,
     scroll: ScrollHandle,
     _observer: Subscription,
@@ -100,12 +103,17 @@ impl SectionPage {
         this
     }
 
-    pub fn of_radio(radio: &Entity<RadioDocument>, cx: &mut Context<Self>) -> SectionPage {
+    pub fn of_radio(
+        radio: &Entity<RadioDocument>,
+        saving: Entity<RadioSaving>,
+        cx: &mut Context<Self>,
+    ) -> SectionPage {
         let observer = cx.observe(radio, |this, _, cx| {
             this.follow_radio(cx);
             cx.notify();
         });
         let mut this = SectionPage::new(RADIO, Some(radio.clone()), Vec::new(), observer, cx);
+        this.saving = Some(saving);
         this.follow_radio(cx);
         this
     }
@@ -170,6 +178,7 @@ impl SectionPage {
         SectionPage {
             name,
             radio,
+            saving: None,
             sections,
             scroll: ScrollHandle::new(),
             _observer: observer,
@@ -376,73 +385,26 @@ impl Render for SectionPage {
         let titles = self.titles().into_iter().enumerate();
         let sections = titles.map(|(index, (heading, _))| self.section(index, heading, cx));
         let sections: Vec<_> = sections.collect();
-        let note = self.radio.clone().map(|radio| radio_note(&radio, cx));
-        v_flex().size_full().min_w_0().children(note).child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    v_flex()
-                        .id(self.name)
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
-                        .children(sections),
-                )
-                .vertical_scrollbar(&self.scroll),
-        )
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .children(self.saving.clone())
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        v_flex()
+                            .id(self.name)
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .children(sections),
+                    )
+                    .vertical_scrollbar(&self.scroll),
+            )
     }
-}
-
-/// Says what happens to changes of the radio's settings.
-fn radio_note(radio: &Entity<RadioDocument>, cx: &App) -> gpui::Div {
-    let file = radio.read(cx).file();
-    let changes = file.changes();
-    let note = match file.is_damaged() {
-        true => {
-            "The radio's settings file, RADIO/radio.yml, is damaged: a part of it is missing, or \
-             it was changed without a new checksum. So nothing can be changed here. If you have \
-             a copy of the file, put it on the card in place of this one."
-        }
-        false => {
-            "Changes here are for the simulated radio only. The app doesn't save them to the \
-             card, so they are gone when you close it."
-        }
-    };
-    let line = v_flex()
-        .flex_1()
-        .min_w_0()
-        .text_color(match file.is_damaged() {
-            true => cx.theme().foreground,
-            false => cx.theme().muted_foreground,
-        })
-        .child(note)
-        .when(!changes.is_empty(), |line| {
-            line.child(format!("Changed: {}", radio_document::names(&changes)))
-        });
-    let discard = (!changes.is_empty()).then(|| {
-        let radio = radio.clone();
-        Button::new("discard-radio-settings")
-            .small()
-            .outline()
-            .label("Undo all")
-            .debug_selector(|| "discard-radio-settings".into())
-            .on_click(move |_, _, cx| {
-                radio.update(cx, |radio, cx| {
-                    radio.discard();
-                    cx.notify();
-                });
-            })
-    });
-    h_flex()
-        .px_3()
-        .py_2()
-        .gap_3()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .child(line)
-        .children(discard)
 }
 
 #[cfg(test)]

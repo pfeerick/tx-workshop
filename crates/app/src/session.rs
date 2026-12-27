@@ -60,6 +60,9 @@ pub struct Places {
     pub packs: PathBuf,
     /// Copies of a card's files that a pack replaced.
     pub backups: PathBuf,
+    /// Copies of the radio's settings from before they were saved, in a folder for
+    /// each card.
+    pub radio_backups: PathBuf,
     /// The list of the person's transmitters.
     pub transmitters: PathBuf,
     /// The places of the app's windows.
@@ -94,6 +97,7 @@ impl Places {
             cards: data.join("cards"),
             packs: data.join("packs"),
             backups: data.join("card-backups"),
+            radio_backups: data.join("radio-backups"),
             transmitters: data.join("transmitters.txt"),
             windows: data.join("windows.txt"),
             zoom: data.join("zoom.txt"),
