@@ -21,7 +21,7 @@ Development has just started. The app can already:
 - set up telemetry sensors, also calculated ones, and the signal alarms and climb tones
 - ask which version to keep if the radio changed the same part of the model too
 - show the radio's own settings, read-only
-- run the model in a simulated radio next to the table, with its screen, keys, sticks, switches, knobs, buttons and channel outputs
+- run the model in a simulated radio next to the table, with its screen, keys, sticks, switches, knobs, buttons and channel outputs. It can have a window of its own, and the radio's screen can be zoomed in
 - send the edited model to the simulated radio, and take over what was changed on it
 
 Nearly all of these radios have only been tried in the simulator, not with a real radio's card, so work on a copy of yours.

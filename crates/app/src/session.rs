@@ -59,6 +59,8 @@ pub struct Places {
     pub transmitters: PathBuf,
     /// The places of the app's windows.
     pub windows: PathBuf,
+    /// How large the simulated radio's screen is shown.
+    pub zoom: PathBuf,
 }
 
 impl gpui::Global for Places {}
@@ -74,6 +76,7 @@ impl Places {
             cards: data.join("cards"),
             transmitters: data.join("transmitters.txt"),
             windows: data.join("windows.txt"),
+            zoom: data.join("zoom.txt"),
         }
     }
 
@@ -611,6 +614,7 @@ pub mod tests {
             cache: folder.join("cache"),
             transmitters: folder.join("transmitters.txt"),
             windows: folder.join("windows.txt"),
+            zoom: folder.join("zoom.txt"),
         };
         let chosen = folder.join("chosen.wasm");
         fs::write(&chosen, &*STAND_IN).unwrap();
@@ -636,6 +640,7 @@ pub mod tests {
             cache: folder.join("cache"),
             transmitters: folder.join("transmitters.txt"),
             windows: folder.join("windows.txt"),
+            zoom: folder.join("zoom.txt"),
         };
         // Where the app kept the T15's before it knew other radios.
         fs::create_dir_all(&places.modules).unwrap();
