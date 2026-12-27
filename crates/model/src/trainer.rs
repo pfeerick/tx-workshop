@@ -55,7 +55,8 @@ codes! {
         StudentByBluetooth = "SLAVE_BT",
         /// It is the teacher's, with a multi-protocol module as receiver.
         TeacherByMulti = "MASTER_MULTI",
-        /// It is the teacher's, with a Crossfire or ExpressLRS module.
+        /// It is the teacher's, with an ExpressLRS module. That has to have
+        /// version 4.0 or later, which only the radio can see.
         TeacherByCrossfire = "MASTER_CRSF",
     }
 }
@@ -69,23 +70,29 @@ impl TrainerMode {
         )
     }
 
-    /// Whether the radio itself would offer this. It never says so for Bluetooth
-    /// and for Crossfire, because it isn't known what those depend on.
+    /// Whether to offer this. It leaves out only what the radio would leave out
+    /// as well, except that nothing here can tell the version of a module.
     pub(crate) fn is_offered(self, hardware: &Hardware, modules: [&ModuleKind; 2]) -> bool {
-        let has_multi =
-            || (modules.iter()).any(|module| **module == ModuleKind::Known(ModuleType::Multi));
+        let has = |kind| {
+            modules
+                .iter()
+                .any(|module| **module == ModuleKind::Known(kind))
+        };
         let [_, external] = modules;
         match self {
             TrainerMode::Off | TrainerMode::TeacherByCable | TrainerMode::StudentByCable => true,
-            TrainerMode::TeacherBySbusInBay => *external == ModuleKind::Off,
+            TrainerMode::TeacherBySbusInBay => {
+                *external == ModuleKind::Off && hardware.offers_sbus_trainer_in_bay()
+            }
             TrainerMode::TeacherByPpmInBay => {
                 *external == ModuleKind::Off && hardware.radio.modules.has_ppm_trainer_in_bay
             }
             TrainerMode::TeacherBySerialPort => hardware.has_trainer_on_aux_port,
-            TrainerMode::TeacherByMulti => has_multi(),
-            TrainerMode::TeacherByBluetooth
-            | TrainerMode::StudentByBluetooth
-            | TrainerMode::TeacherByCrossfire => false,
+            TrainerMode::TeacherByMulti => has(ModuleType::Multi),
+            TrainerMode::TeacherByBluetooth | TrainerMode::StudentByBluetooth => {
+                hardware.offers_bluetooth_trainer()
+            }
+            TrainerMode::TeacherByCrossfire => has(ModuleType::Crossfire),
         }
     }
 }
