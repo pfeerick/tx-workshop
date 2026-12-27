@@ -4,7 +4,7 @@
 
 use tx_workshop_model::{
     MAX_SCRIPT_LINKS, MAX_SCRIPT_NAME_BYTES, MixerScript, MixerScriptEdit, Model, Part,
-    ScriptInput, ScriptState, ScriptValue, SourceKind,
+    ScriptInput, ScriptState, ScriptValue, SourceKind, Support,
 };
 
 use crate::describe::Described;
@@ -56,6 +56,7 @@ fn input_text(input: &ScriptInput, index: usize, model: &Described) -> String {
     match &input.value {
         ScriptValue::Number { value, .. } => format!("{name} {value}"),
         ScriptValue::Source(source) => format!("{name} {}", model.names.label(source)),
+        ScriptValue::NumberedSource(number) => format!("{name} source number {number}"),
         ScriptValue::Stored(number) => format!("{name} {number}"),
     }
 }
@@ -65,6 +66,7 @@ fn is_set(input: &ScriptInput) -> bool {
     match &input.value {
         ScriptValue::Number { value, usual, .. } => value != usual,
         ScriptValue::Source(source) => source.kind != SourceKind::None,
+        ScriptValue::NumberedSource(_) => true,
         ScriptValue::Stored(number) => *number != 0,
     }
 }
@@ -73,6 +75,7 @@ fn contents(script: &MixerScript, model: &Described) -> String {
     match script.state {
         ScriptState::Unused => return "---".into(),
         ScriptState::NoFile => return "The file isn't on the card".into(),
+        ScriptState::Faulty => return "The script has a mistake".into(),
         ScriptState::Unclear | ScriptState::Known => {}
     }
     let inputs = script.inputs.iter().enumerate();
@@ -114,8 +117,7 @@ fn links(script: &MixerScript) -> usize {
 }
 
 const TOO_MANY: &str = "The scripts of this model have more inputs and outputs together than the \
-                        radio has room for. The simulated radio crashes when it loads such a \
-                        model, and a real one may too.";
+                        radio has room for, which can make it crash.";
 
 fn heading(document: &Document) -> String {
     let scripts = &document.described().scripts;
@@ -146,6 +148,13 @@ fn warnings(script: &MixerScript, model: &Described) -> Vec<String> {
             script.file
         ));
     }
+    if script.state == ScriptState::Faulty {
+        warnings.push(
+            "This script's list of inputs or outputs has a mistake. The radio stops all scripts \
+             because of it, also the good ones. Choose another file, or correct this one."
+                .into(),
+        );
+    }
     for (index, input) in script.inputs.iter().enumerate() {
         let name = input_name(input, index);
         match &input.value {
@@ -158,7 +167,19 @@ fn warnings(script: &MixerScript, model: &Described) -> Vec<String> {
             }
             ScriptValue::Source(source) if source.inverted => {
                 warnings.push(format!(
-                    "{name} has an inverted source, which always gives 0."
+                    "{name} has an inverted source, so the script gets 0."
+                ));
+            }
+            ScriptValue::Source(source) if source.support(model.radio) == Support::Missing => {
+                warnings.push(format!(
+                    "{name} has {source}, which this radio doesn't have, so the script gets 0."
+                ));
+            }
+            ScriptValue::NumberedSource(number) => {
+                warnings.push(format!(
+                    "{name} has source number {number}, saved by other firmware. The app can't \
+                     tell which source that is, and the radio may take it for another one. \
+                     Choose the source again."
                 ));
             }
             _ => {}
@@ -203,7 +224,11 @@ fn form(document: &Document, number: u8) -> Layout {
     let files = document.hardware().script_files();
     let own = files.unwrap_or_default().iter().map(|file| {
         let name = file.name.clone();
-        Choice::new(name.clone(), Some(name))
+        let label = match file.is_faulty {
+            true => format!("{name} (has a mistake)"),
+            false => name.clone(),
+        };
+        Choice::new(label, Some(name))
     });
     let mut choices = vec![Choice::new("---", None)];
     choices.extend(own);
@@ -287,6 +312,12 @@ fn form(document: &Document, number: u8) -> Layout {
                     set(MixerScriptEdit::Source(place, source))
                 })
             }
+            ScriptValue::NumberedSource(number) => {
+                let now = format!("Source number {number}, saved by other firmware");
+                Control::new_source(title, document, now, move |source| {
+                    set(MixerScriptEdit::Source(place, source))
+                })
+            }
             ScriptValue::Stored(stored) => {
                 Control::text(title, stored.to_string(), "", move |text| {
                     let number = text.trim().parse();
@@ -303,8 +334,8 @@ fn form(document: &Document, number: u8) -> Layout {
 
     if script.state == ScriptState::Unclear {
         notes.push(
-            "The app can't tell what this script asks for. The inputs are the numbers in the \
-             model's file: the difference from the usual number, or a source's place in the \
+            "The app can't tell what this script asks for. Inputs with a number have \
+             it as in the model's file: the difference from the usual number, or a source's place in the \
              radio's list. Set them on the radio if you can."
                 .into(),
         );
@@ -334,5 +365,60 @@ fn form(document: &Document, number: u8) -> Layout {
             .deleting(),
         ],
         ..Layout::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tx_workshop_model::{Card, Source};
+
+    use super::*;
+    use crate::test_card::TestCard;
+
+    fn document(card: &TestCard) -> Document {
+        let settings = Card::open(&card.folder).unwrap().radio_settings().unwrap();
+        Document::new(card.model(), &settings)
+    }
+
+    #[test]
+    fn warns_about_sources_and_scripts_that_will_not_work() {
+        let card = TestCard::new();
+        card.add_scripts();
+        let folder = card.folder.join("SCRIPTS/MIXES");
+        std::fs::write(folder.join("odd.lua"), "return { output = { 5 } }").unwrap();
+        let input = |value: &str| {
+            let input = format!(
+                "name: \"Tail\"\n      inputs:\n         0:\n            u:\n               {value}"
+            );
+            card.read().replace("name: \"Tail\"", &input)
+        };
+        let warnings = |document: &Document| {
+            let rows = rows(document).into_iter();
+            rows.map(|row| row.warnings).collect::<Vec<_>>()
+        };
+
+        let plain = card.read();
+        for (value, warning) in [
+            ("source: \"!Thr\"", "inverted"),
+            ("source: \"tele(-60)\"", "doesn't have"),
+        ] {
+            card.write(&input(value));
+            let warnings = warnings(&document(&card));
+            assert!(warnings[0].join(" ").contains(warning), "{warnings:?}");
+            assert!(warnings[1][0].contains("mistake"), "{warnings:?}");
+            card.write(&plain);
+        }
+
+        // Only the firmware that wrote a number knows its source.
+        card.write(&input("value: 40").replace("semver: 3.1.0", "semver: 2.11.0"));
+        let mut document = document(&card);
+        assert!(warnings(&document)[0][0].contains("source number 40"));
+        let source = Source::parse("Thr");
+        let edit = MixerScriptEdit::Source(0, source);
+        let hardware = document.hardware().clone();
+        document
+            .edit(|model| model.edit_mixer_script(0, edit, &hardware))
+            .unwrap();
+        assert!(warnings(&document)[0].is_empty());
     }
 }
