@@ -25,9 +25,10 @@ use crate::item::{Item, List, ListKind, check_name};
 use crate::labels::{self, Label};
 use crate::logical_switch::{
     Comparison, LOGICAL_SWITCH_DATA, LOGICAL_SWITCHES, LogicalSwitch, LogicalSwitchEdit,
-    NumberLimits, entry, number_range,
+    NumberLimits, entry, number_range, split_values,
 };
 use crate::mix::{FLIGHT_MODES, MIXES, Mix, MixEdit, MixId, new_mix, shorten};
+use crate::mixer_script::{MixerScript, MixerScriptEdit, SCRIPT_DATA, ScriptState, ScriptValue};
 use crate::module_setup::{
     FAILSAFE_DATA, FailsafePosition, MODULE_DATA, ModuleEdit, ModuleSetting, ModuleSetup,
     is_arming_switch, receiver_path,
@@ -45,6 +46,7 @@ use crate::preflight::{
     SWITCH_CHECKS,
 };
 use crate::radios::{Hardware, RadioType};
+use crate::script_file::ScriptFile;
 use crate::section::{Section, SectionKind};
 use crate::setup::{HEADER, ModelSetup, SetupEdit, THROTTLE_SOURCE};
 use crate::special_function::{
@@ -61,8 +63,8 @@ use crate::trainer::{TRAINER_DATA, Trainer, TrainerEdit, TrainerMode};
 use crate::usb_joystick::{UsbEdit, UsbSetup};
 use crate::{
     button, custom_curve, flight_mode, global_variable, helicopter, input, logical_switch, mix,
-    module_setup, output, page, preflight, setup, special_function, telemetry, timer, trainer,
-    usb_joystick,
+    mixer_script, module_setup, output, page, preflight, setup, special_function, telemetry, timer,
+    trainer, usb_joystick,
 };
 
 pub const CHANNELS: u32 = 32;
@@ -198,7 +200,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 59] = [
+static KINDS: [(Part, Kind); 60] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -250,6 +252,7 @@ static KINDS: [(Part, Kind); 59] = [
     (Part::Usb, Kind::Section(&usb_joystick::JOYSTICK_KIND)),
     (Part::Usb, Kind::Section(&usb_joystick::CIRCLES)),
     (Part::Usb, Kind::Section(&usb_joystick::ROLES)),
+    (Part::Scripts, Kind::Section(&SCRIPT_DATA)),
     (Part::Pages, Kind::Section(&page::HELICOPTER)),
     (Part::Pages, Kind::Section(&page::FLIGHT_MODES)),
     (Part::Pages, Kind::Section(&page::CURVES)),
@@ -387,6 +390,8 @@ impl Model {
         };
         let mut kinds = vec![SourceKind::None];
         kinds.extend(self.inputs_in_use().into_iter().map(SourceKind::Input));
+        let scripts = self.mixer_scripts(hardware);
+        kinds.extend(scripts.iter().flat_map(MixerScript::sources));
         kinds.extend((hardware.radio.sticks.iter()).map(|stick| SourceKind::Stick(*stick)));
         kinds.extend(
             hardware
@@ -490,6 +495,10 @@ impl Model {
                 reading: Reading::Now,
             },
         ));
+        let files = radio.script_files.as_deref();
+        for script in self.read_scripts(radio.radio, files) {
+            names.extend(script.output_names());
+        }
         names
     }
 
@@ -1115,13 +1124,20 @@ impl Model {
         telemetry::delete(self.section_mut(&SENSOR_DATA), number)
     }
 
-    /// The parts of the model that use a sensor, counted from 1.
+    /// The parts of the model that use a sensor, counted from 1. This doesn't
+    /// look at what the mixer scripts use.
     pub fn sensor_uses(&self, number: u8) -> Vec<Part> {
         let is_source = |source: &Source| {
             matches!(source.kind,
                 SourceKind::Telemetry { sensor, .. } if sensor.checked_add(1) == Some(number))
         };
         let is_switch = |switch: &Switch| switch.kind == SwitchKind::Sensor(number);
+        let resets = || {
+            (self.special_functions().iter()).any(|function| {
+                matches!(function.action, Action::Reset(ResetTarget::Sensor(sensor))
+                    if sensor.checked_add(1) == Some(number))
+            })
+        };
         let is_used = |part| match part {
             Part::Telemetry => {
                 let others = self.sensors().into_iter().any(|sensor| match sensor.kind {
@@ -1130,30 +1146,34 @@ impl Model {
                 });
                 others || self.telemetry().climb_tones.sensor == Some(number)
             }
-            Part::LogicalSwitches => self.logical_switches().iter().any(|switch| {
-                is_switch(&switch.and_switch) || switch.condition.uses(is_source, is_switch)
-            }),
-            _ => {
-                let resets = part == Part::SpecialFunctions
-                    && (self.special_functions().iter()).any(|function| {
-                        matches!(function.action,
-                            Action::Reset(ResetTarget::Sensor(sensor))
-                                if sensor.checked_add(1) == Some(number))
-                    });
-                let mut settings = (self.blocks.iter())
-                    .filter(|block| block.part() == Some(part))
-                    .flat_map(Block::settings);
-                resets
-                    || settings.any(|(key, value)| match key.as_str() {
-                        "swtch" | "crsfArmingTrigger" => is_switch(&Switch::parse(&value)),
-                        "name" => false,
-                        _ => (value.split(',')).any(|name| is_source(&Source::parse(name.trim()))),
-                    })
-            }
+            Part::SpecialFunctions if resets() => true,
+            _ => self.uses(part, &is_source, &is_switch),
         };
         let mut parts = Part::ALL.to_vec();
         parts.retain(|part| is_used(*part));
         parts
+    }
+
+    /// Whether a part has a source or condition of some kind.
+    fn uses(
+        &self,
+        part: Part,
+        is_source: &dyn Fn(&Source) -> bool,
+        is_switch: &dyn Fn(&Switch) -> bool,
+    ) -> bool {
+        if part == Part::LogicalSwitches {
+            return self.logical_switches().iter().any(|switch| {
+                is_switch(&switch.and_switch) || switch.condition.uses(is_source, is_switch)
+            });
+        }
+        let mut settings = (self.blocks.iter())
+            .filter(|block| block.part() == Some(part))
+            .flat_map(Block::settings);
+        settings.any(|(key, value)| match key.as_str() {
+            "swtch" | "crsfArmingTrigger" => is_switch(&Switch::parse(&value)),
+            "name" => false,
+            _ => (split_values(&value).iter()).any(|name| is_source(&Source::parse(name.trim()))),
+        })
     }
 
     /// What applies to all of telemetry.
@@ -1318,6 +1338,76 @@ impl Model {
             self.section_mut(kind).set(&path, &value);
         }
         Ok(())
+    }
+
+    /// The scripts that this radio can run for the model, LUA1 first. Unused
+    /// ones are included.
+    pub fn mixer_scripts(&self, hardware: &Hardware) -> Vec<MixerScript> {
+        self.read_scripts(hardware.radio, hardware.script_files())
+    }
+
+    fn read_scripts(&self, radio: &RadioType, files: Option<&[ScriptFile]>) -> Vec<MixerScript> {
+        let reader = self.section(&SCRIPT_DATA).reader();
+        (0..radio.mixer_scripts())
+            .map(|number| MixerScript::read(&reader, number, radio, files))
+            .collect()
+    }
+
+    /// Changes one setting of a script, counted from 0.
+    pub fn edit_mixer_script(
+        &mut self,
+        number: u8,
+        edit: MixerScriptEdit,
+        hardware: &Hardware,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::Scripts)?;
+        edit.apply(self.section_mut(&SCRIPT_DATA), number, hardware)
+    }
+
+    /// Removes a script, counted from 0. The others keep their numbers, and what
+    /// used this one still does, so check
+    /// [`mixer_script_uses`](Model::mixer_script_uses) first. A mix that takes
+    /// its value from a script that isn't there gets 0.
+    pub fn clear_mixer_script(&mut self, number: u8) -> Result<(), Error> {
+        self.check_editable(Part::Scripts)?;
+        let entry = mixer_script::entry(number)?;
+        self.section_mut(&SCRIPT_DATA).remove_entry(&entry);
+        Ok(())
+    }
+
+    /// The parts of the model that use an output of a script, counted from 0.
+    /// This can't tell for the inputs of other scripts whose state is
+    /// [`ScriptState::Unclear`].
+    pub fn mixer_script_uses(&self, number: u8, hardware: &Hardware) -> Vec<Part> {
+        let is_source = |source: &Source| {
+            matches!(source.kind,
+                SourceKind::ScriptOutput { script, .. } if script == number)
+        };
+        // One script can use the outputs of another.
+        let in_scripts = || {
+            let scripts = self.mixer_scripts(hardware).into_iter();
+            let others = scripts.filter(|script| script.number != number);
+            others.flat_map(|script| script.inputs).any(
+                |input| matches!(input.value, ScriptValue::Source(source) if is_source(&source)),
+            )
+        };
+        let mut parts = Part::ALL.to_vec();
+        parts.retain(|part| match part {
+            Part::Scripts => in_scripts(),
+            _ => self.uses(*part, &is_source, &|_| false),
+        });
+        parts
+    }
+
+    /// How many inputs and outputs the model's scripts have together, as far as
+    /// that is known. Warn about more than
+    /// [`MAX_SCRIPT_LINKS`](crate::MAX_SCRIPT_LINKS).
+    pub fn script_links(&self, hardware: &Hardware) -> usize {
+        let scripts = self.mixer_scripts(hardware).into_iter();
+        let known = scripts.filter(|script| script.state == ScriptState::Known);
+        known
+            .map(|script| script.inputs.len() + script.outputs.len())
+            .sum()
     }
 
     /// Whether the radio shows a page for this model.
@@ -1697,6 +1787,8 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &R
         telemetry::is_after_saving(sent, saved, entry, radio)
     } else if sent.kind.key == MODULE_DATA.key {
         module_setup::is_after_saving(sent, saved, entry, radio)
+    } else if sent.kind.key == SCRIPT_DATA.key {
+        mixer_script::is_after_saving(sent, saved, entry, radio)
     } else if sent.kind.key == usb_joystick::ROLES.key {
         usb_joystick::is_after_saving(sent, saved, entry)
     } else if sent.kind.key == FAILSAFE_DATA.key {

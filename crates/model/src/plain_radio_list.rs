@@ -9,9 +9,11 @@ use crate::radios::SwitchType::{
     None as Off, ThreePositions as Three, Toggle as Spring, TwoPositions as Two,
 };
 use crate::radios::{KnobPlace, KnobType, RadioType};
+use crate::source_number::OtherSources;
 
 /// What most of those with a screen of 128 by 64 have.
 const NARROW: RadioType = RadioType {
+    other_sources: OtherSources::NONE,
     buttons: 0,
     sensors: 40,
     model_name_bytes: 10,
@@ -303,6 +305,7 @@ pub static T20: RadioType = RadioType {
     switches: &[
         Two, Two, Three, Three, Two, Two, Spring, Spring, Spring, Spring,
     ],
+    other_sources: OtherSources::EIGHT_TRIMS,
     buttons: 6,
     knobs: &[
         centred(Knob::P1, "S1"),
@@ -330,6 +333,7 @@ pub static T20_V2: RadioType = RadioType {
     switches: &[
         Two, Two, Three, Three, Two, Two, Spring, Spring, Spring, Spring,
     ],
+    other_sources: OtherSources::EIGHT_TRIMS,
     buttons: 6,
     knobs: &[
         centred(Knob::P1, "S1"),

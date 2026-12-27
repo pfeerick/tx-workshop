@@ -38,12 +38,14 @@ pub enum Part {
     Helicopter,
     /// What the radio does on a computer, such as working as a joystick.
     Usb,
+    /// The mixer scripts, with what they get for their inputs.
+    Scripts,
     /// Which pages the radio shows for the model.
     Pages,
 }
 
 impl Part {
-    pub const ALL: [Part; 17] = [
+    pub const ALL: [Part; 18] = [
         Part::Mixes,
         Part::Inputs,
         Part::Outputs,
@@ -60,6 +62,7 @@ impl Part {
         Part::Transmitter,
         Part::Helicopter,
         Part::Usb,
+        Part::Scripts,
         Part::Pages,
     ];
 }
@@ -84,6 +87,7 @@ impl fmt::Display for Part {
             Part::Transmitter => "transmitter settings",
             Part::Helicopter => "helicopter settings",
             Part::Usb => "USB settings",
+            Part::Scripts => "mixer scripts",
             Part::Pages => "choice of pages",
         })
     }
