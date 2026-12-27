@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use crate::names::{Source, SourceKind, SourceNames, Stick, SwitchLetter};
-use crate::text::{Line, Node, find, parse, split_lines};
+use crate::text::{Line, Node, find, in_each, parse, split_lines};
 
 /// Settings that can identify a person.
 const PRIVATE: [&str; 2] = ["ownerRegistrationID", "bluetoothName"];
@@ -129,11 +129,17 @@ impl RadioSettings {
                 .and_then(|mode| mode.parse().ok())
                 .filter(|mode| *mode < 4),
             names: SourceNames::new(
-                (file.in_each("switchConfig", "name"))
-                    .chain(file.in_each("potsConfig", "name"))
-                    .map(|(source, name)| (Source::parse(&source).kind, name)),
+                (in_each(&lines, &nodes, "switchConfig", "name"))
+                    .chain(in_each(&lines, &nodes, "potsConfig", "name"))
+                    .map(|(source, name)| (Source::parse(&source).kind, name))
+                    .chain(in_each(&lines, &nodes, "sticksConfig", "name").filter_map(
+                        |(number, name)| {
+                            let stick = Stick::ALL.get(number.parse::<usize>().ok()?)?;
+                            Some((SourceKind::Stick(*stick), name))
+                        },
+                    )),
             ),
-            switch_types: file.in_each("switchConfig", "type").collect(),
+            switch_types: in_each(&lines, &nodes, "switchConfig", "type").collect(),
         }
     }
 
@@ -157,7 +163,8 @@ impl RadioSettings {
         self.stick_mode
     }
 
-    /// The names that the person gave the switches, buttons and knobs.
+    /// The names that the person gave the switches, buttons, knobs and sticks.
+    /// [`Model::source_names`](crate::Model::source_names) adds a model's own.
     pub fn names(&self) -> &SourceNames {
         &self.names
     }
@@ -183,16 +190,6 @@ struct File<'a> {
 impl File<'_> {
     fn get(&self, key: &str) -> Option<String> {
         find(self.nodes, key).map(|node| node.text(self.lines))
-    }
-
-    /// One setting of every entry in a list such as `switchConfig`, with the
-    /// entry's key. Leaves out empty ones.
-    fn in_each(&self, list: &str, setting: &'static str) -> impl Iterator<Item = (String, String)> {
-        let entries = find(self.nodes, list).map_or(&[][..], |list| &list.children);
-        entries.iter().filter_map(move |entry| {
-            let text = entry.child_text(self.lines, setting)?;
-            (!text.is_empty()).then_some((entry.key.clone()?, text))
-        })
     }
 
     fn number(&self, key: &str) -> Option<i64> {
@@ -233,7 +230,11 @@ fn nested_text(parent: &str, key: &str, raw: &str) -> (Option<String>, Option<St
         ("calib", "mid") => ("Middle", None),
         ("calib", "spanNeg") => ("Range below the middle", None),
         ("calib", "spanPos") => ("Range above the middle", None),
-        ("switchConfig" | "potsConfig", "name") => ("Name", None),
+        ("sticksConfig", _) if rest.is_empty() => {
+            let stick = key.parse().ok().and_then(|n: usize| Stick::ALL.get(n));
+            return (stick.map(|s| s.label().to_owned()), None);
+        }
+        ("switchConfig" | "potsConfig" | "sticksConfig", "name") => ("Name", None),
         ("switchConfig", "type") => (
             "Type",
             match raw {

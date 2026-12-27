@@ -45,11 +45,14 @@ expoData:
  -
    srcRaw: Ail
    chn: 0
-   name: "Roll"
+   name: "line"
  -
    srcRaw: Ele
    chn: 1
    name: ""
+inputNames:
+   0:
+      val: "Roll"
 unknownTop:
    nested: "x\x01y"
 "#;
@@ -113,11 +116,10 @@ fn reads_mixes() {
     let model = model(radio());
     assert_eq!(model.name(), "Test one");
     assert_eq!(model.firmware_version().unwrap(), "3.1.0");
-    assert_eq!(model.inputs()[&0], "Roll");
     let mixes = model.mixes();
     assert_eq!(mixes.len(), 3);
     let names = model.source_names(&SourceNames::default());
-    assert_eq!(names.label(&mixes[0].source), "I1 Roll");
+    assert_eq!(names.label(&mixes[0].source), "I01 Roll");
     assert_eq!(mixes[0].name, "first");
     assert!(mixes[0].has_curve);
     assert!(mixes[0].includes_trim);
@@ -533,7 +535,8 @@ fn damaged_files_are_kept_as_they_are() {
         let read = Model::from_bytes("model1.yml", model.to_bytes());
         assert!(read.has_same_mixes(&model), "{}", bytes.escape_ascii());
         assert_eq!(read.name(), model.name());
-        assert_eq!(read.inputs(), model.inputs());
+        let names = |model: &Model| model.source_names(&SourceNames::default());
+        assert_eq!(names(&read), names(&model));
         let added = model.add_mix(3, 0, Source::parse("I1"));
         if added.is_ok() {
             let read = Model::from_bytes("model1.yml", model.to_bytes());
@@ -572,4 +575,95 @@ fn a_changed_control_is_not_taken_for_a_dropped_one() {
     let mut saved = model(RADIO.replace("srcRaw: ch(4)", "srcRaw: NONE"));
     saved.restore_lost_settings(&sent);
     assert!(!saved.has_same_mixes(&sent));
+}
+
+#[test]
+fn takes_each_name_from_its_own_place() {
+    let radio = "switchConfig:\n  SA:\n    name: Flp\n  SW1:\n    name: Own\n  SW2:\n    name: Glb\n  \
+                 SW3:\n    name: No\nsticksConfig:\n  3:\n    name: Tlt\n";
+    let radio = RadioSettings::from_bytes(radio.as_bytes());
+    let model = "expoData:\n - chn: 0\n   name: Line\n - chn: 1\n   name: Line\ninputNames:\n  0:\n    \
+                 val: Roll\nlimitData:\n  2:\n    name: Flaps\ngvars:\n  0:\n    name: Rat\n\
+                 flightModeData:\n  0:\n    gvars:\n      1:\n        val: 5\ncustomSwitches:\n  SW1:\n    \
+                 type: 2POS\n    name: Lgt\n  SW2:\n    type: GLOBAL\n    name: No\n  SW3:\n    \
+                 type: TOGGLE\n    name: \"\"\n";
+    let model = Model::from_bytes("model1.yml", model.into());
+    let names = model.source_names(radio.names());
+    let label = |source| names.label(&Source::parse(source));
+    assert_eq!(label("I0"), "I01 Roll");
+    // The name of a line is not the name of its input.
+    assert_eq!(label("I1"), "I02");
+    assert_eq!(label("!ch(2)"), "-CH3 Flaps");
+    assert_eq!(label("gv(0)"), "GV1 Rat");
+    assert_eq!(label("gv(1)"), "GV2");
+    assert_eq!(label("SA"), "SA Flp");
+    assert_eq!(label("Ail"), "Ail Tlt");
+    assert_eq!(label("SW1"), "SW1 Lgt");
+    assert_eq!(label("SW2"), "SW2 Glb");
+    assert_eq!(label("SW3"), "SW3");
+    assert_eq!(label("T4"), "Trim Ail Tlt");
+    let label = |switch| names.switch_label(&Switch::parse(switch));
+    assert_eq!(label("!SA2"), "!SA↓ Flp");
+    assert_eq!(label("SW12"), "SW1↓ Lgt");
+    assert_eq!(label("TrimAilLeft"), "Trim Ail- Tlt");
+}
+
+/// As the simulated radio writes them in its list of mixes.
+#[test]
+fn writes_sources_and_switches_like_the_radio() {
+    let sources = [
+        ("Rud", "Rud"),
+        ("Ele", "Ele"),
+        ("Thr", "Thr"),
+        ("Ail", "Ail"),
+        ("I0", "I01"),
+        ("I31", "I32"),
+        ("P1", "S1"),
+        ("P2", "S2"),
+        ("MIN", "MIN"),
+        ("MAX", "MAX"),
+        ("SF", "SF"),
+        ("SW1", "SW1"),
+        ("GR1", "GR1"),
+        ("T1", "Trim Rud"),
+        ("T2", "Trim Ele"),
+        ("T3", "Trim Thr"),
+        ("T4", "Trim Ail"),
+        ("ch(0)", "CH1"),
+        ("ch(11)", "CH12"),
+        ("gv(8)", "GV9"),
+        ("ls(1)", "L01"),
+        ("ls(12)", "L12"),
+        ("tr(0)", "TR1"),
+        ("tr(15)", "TR16"),
+        ("CYC3", "CYC3"),
+        ("!SA", "-SA"),
+        ("!I0", "-I01"),
+    ];
+    for (file, radio) in sources {
+        assert_eq!(Source::parse(file).label(), radio);
+    }
+    let switches = [
+        ("SA0", "SA↑"),
+        ("SA1", "SA-"),
+        ("SA2", "SA↓"),
+        ("SW10", "SW1↑"),
+        ("SW12", "SW1↓"),
+        ("L1", "L01"),
+        ("L12", "L12"),
+        ("FM0", "FM0"),
+        ("ON", "ON"),
+        ("TrimRudLeft", "Trim Rud-"),
+        ("TrimRudRight", "Trim Rud+"),
+        ("TrimEleDown", "Trim Ele-"),
+        ("TrimEleUp", "Trim Ele+"),
+        ("TrimThrDown", "Trim Thr-"),
+        ("TrimThrUp", "Trim Thr+"),
+        ("TrimAilLeft", "Trim Ail-"),
+        ("TrimAilRight", "Trim Ail+"),
+        ("!L3", "!L03"),
+    ];
+    for (file, radio) in switches {
+        assert_eq!(Switch::parse(file).label(), radio);
+    }
 }

@@ -24,7 +24,7 @@ use crate::mix_editor::{Closed, MixEditor};
 
 const CHANNEL_WIDTH: Pixels = px(72.);
 const COMBINE_WIDTH: Pixels = px(84.);
-const SOURCE_WIDTH: Pixels = px(124.);
+const SOURCE_WIDTH: Pixels = px(156.);
 const WEIGHT_WIDTH: Pixels = px(116.);
 const OFFSET_WIDTH: Pixels = px(68.);
 const SWITCH_WIDTH: Pixels = px(116.);
@@ -213,7 +213,7 @@ impl MixTable {
                     .when(mix.switch.is_none(), |cell| cell.text_color(muted))
                     .child(match mix.switch.is_none() {
                         true => "Always".to_owned(),
-                        false => mix.switch.label(),
+                        false => line.switch.clone().unwrap_or_default(),
                     }),
             )
             .child(

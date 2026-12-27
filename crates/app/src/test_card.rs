@@ -33,7 +33,9 @@ header:
 expoData:
  -
    chn: 0
-   name: \"Roll\"
+inputNames:
+   0:
+      val: \"Roll\"
 mixData:
  -
    destCh: 0

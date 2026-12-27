@@ -146,7 +146,7 @@ fn names_switches_and_knobs() {
     let settings = read(text);
     let label = |source| settings.names().label(&Source::parse(source));
     assert_eq!(label("SA"), "SA Flaps");
-    assert_eq!(label("!SA"), "!SA Flaps");
+    assert_eq!(label("!SA"), "-SA Flaps");
     assert_eq!(label("SB"), "SB");
     assert_eq!(label("SW2"), "SW2 Lights");
     assert_eq!(label("P1"), "S1 Volume");

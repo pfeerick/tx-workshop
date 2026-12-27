@@ -65,6 +65,21 @@ pub(crate) fn find<'a>(nodes: &'a [Node], key: &str) -> Option<&'a Node> {
     nodes.iter().rev().find(|n| n.key.as_deref() == Some(key))
 }
 
+/// One setting of every entry in a top-level list such as `switchConfig`, with
+/// the entry's key. Leaves out empty ones.
+pub(crate) fn in_each<'a>(
+    lines: &'a [Line],
+    nodes: &'a [Node],
+    list: &str,
+    setting: &'a str,
+) -> impl Iterator<Item = (String, String)> + use<'a> {
+    let entries = find(nodes, list).map_or(&[][..], |list| &list.children);
+    entries.iter().filter_map(move |entry| {
+        let text = entry.child_text(lines, setting)?;
+        (!text.is_empty()).then_some((entry.key.clone()?, text))
+    })
+}
+
 pub(crate) fn split_lines(bytes: &[u8]) -> Vec<Line> {
     bytes
         .split_inclusive(|&b| b == b'\n')

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use crate::error::Error;
 use crate::mix::{Item, Mix, MixEdit, MixId, VALUES};
 use crate::names::{Source, SourceKind, SourceNames, Stick, SwitchLetter};
 use crate::storage::{read_settled, replace};
-use crate::text::{Line, Node, Style, find, join_lines, parse, split_lines};
+use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
 
 pub const CHANNELS: u32 = 32;
 pub const MAX_MIXES: usize = 64;
@@ -160,24 +160,17 @@ impl Model {
         self.setting(&["semver"])
     }
 
-    /// The model's inputs by number, with their names.
-    pub fn inputs(&self) -> BTreeMap<u8, String> {
+    /// The numbers of the model's inputs. An input is in use if it has a line.
+    fn inputs(&self) -> BTreeSet<u8> {
         let nodes = parse(&self.settings);
-        let mut inputs = BTreeMap::new();
-        for line in find(&nodes, "expoData").map_or(&[][..], |list| &list.children) {
-            let text = |key| line.child_text(&self.settings, key).unwrap_or_default();
-            let number = match text("chn").as_str() {
-                "" => Some(0),
-                number => number.parse().ok().filter(|n| *n < 32),
-            };
-            if let Some(number) = number {
-                let name: &mut String = inputs.entry(number).or_default();
-                if name.is_empty() {
-                    *name = text("name");
-                }
+        let lines = find(&nodes, "expoData").map_or(&[][..], |list| &list.children);
+        let numbers = lines.iter().filter_map(|line| {
+            match line.child_text(&self.settings, "chn").as_deref() {
+                None | Some("") => Some(0),
+                Some(number) => number.parse().ok().filter(|n| *n < 32),
             }
-        }
-        inputs
+        });
+        numbers.collect()
     }
 
     /// Every source worth offering for this model.
@@ -187,7 +180,7 @@ impl Model {
                 .is_some_and(|value| !value.is_empty() && value != unused)
         };
         let mut kinds = vec![SourceKind::None];
-        kinds.extend(self.inputs().into_keys().map(SourceKind::Input));
+        kinds.extend(self.inputs().into_iter().map(SourceKind::Input));
         kinds.extend(Stick::ALL.map(SourceKind::Stick));
         kinds.extend((1..=2).map(SourceKind::Knob));
         kinds.extend([SourceKind::Min, SourceKind::Max]);
@@ -207,11 +200,31 @@ impl Model {
         kinds.into_iter().map(Source::from).collect()
     }
 
-    /// The names that the person gave this model's inputs, and those in `radio`.
-    /// This reads the whole file, so keep the result for a list of mixes.
+    /// The names that the person gave to sources in this model, and those in
+    /// `radio`. This reads the whole file, so keep the result for a list of
+    /// mixes.
     pub fn source_names(&self, radio: &SourceNames) -> SourceNames {
+        let nodes = parse(&self.settings);
+        let numbered = |list, setting, count: u8, kind: fn(u8) -> SourceKind| {
+            in_each(&self.settings, &nodes, list, setting).filter_map(move |(number, name)| {
+                let number = number.parse().ok().filter(|n| *n < count)?;
+                Some((kind(number), name))
+            })
+        };
+        let in_buttons = |setting| {
+            in_each(&self.settings, &nodes, "customSwitches", setting)
+                .map(|(button, text)| (Source::parse(&button).kind, text))
+        };
+        // The radio's name for a button only counts if the model says so.
+        let global: Vec<_> = in_buttons("type")
+            .filter_map(|(button, kind)| (kind == "GLOBAL").then_some(button))
+            .collect();
         let mut names = radio.clone();
-        names.extend((self.inputs().into_iter()).map(|(n, name)| (SourceKind::Input(n), name)));
+        names.retain(|source| !matches!(source, SourceKind::Button(_)) || global.contains(source));
+        names.extend(in_buttons("name").filter(|(button, _)| !global.contains(button)));
+        names.extend(numbered("inputNames", "val", 32, SourceKind::Input));
+        names.extend(numbered("limitData", "name", 32, SourceKind::Channel));
+        names.extend(numbered("gvars", "name", 9, SourceKind::GlobalVariable));
         names
     }
 

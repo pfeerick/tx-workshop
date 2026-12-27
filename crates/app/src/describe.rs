@@ -12,12 +12,14 @@ pub struct Line {
     pub mix: Mix,
     /// The first line of its channel, which sets the value.
     pub first: bool,
-    /// The source's own name, such as `I1`.
+    /// The source's own name, such as `I01`.
     pub source: String,
     /// The name that the person gave the source.
     pub source_name: Option<String>,
     pub weight: String,
     pub offset: String,
+    /// The condition. `None` if the mix is always on.
+    pub switch: Option<String>,
 }
 
 /// `radio_names` are the ones in the radio's settings.
@@ -37,6 +39,7 @@ pub fn lines(model: &Model, radio_names: &SourceNames) -> Vec<Line> {
             source_name: names.get(&mix.source.kind).map(str::to_owned),
             weight: amount(&mix.weight),
             offset: amount(&mix.offset),
+            switch: (!mix.switch.is_none()).then(|| names.switch_label(&mix.switch)),
             mix,
         })
         .collect()
@@ -117,8 +120,8 @@ pub fn summary(line: &Line) -> String {
     if mix.offset != Amount::Percent(0) {
         parts.push(format!("offset {}", line.offset));
     }
-    if !mix.switch.is_none() {
-        parts.push(format!("when {}", mix.switch.label()));
+    if let Some(switch) = &line.switch {
+        parts.push(format!("when {switch}"));
     }
     parts.extend(extras(mix));
     if !mix.name.is_empty() {
@@ -171,7 +174,10 @@ header:
   name: Test
 expoData:
   - chn: 0
-    name: Roll
+    name: A line
+inputNames:
+  0:
+    val: Roll
 mixData:
   - destCh: 0
     srcRaw: I0
@@ -201,10 +207,10 @@ mixData:
     #[test]
     fn describes_every_setting() {
         let lines = model(MODEL);
-        assert_eq!(summary(&lines[0]), "Sets I1 Roll × 100%");
+        assert_eq!(summary(&lines[0]), "Sets I01 Roll × 100%");
         assert_eq!(
             summary(&lines[1]),
-            "Multiplies SA Flaps × GV1, offset -5%, when SB down, Only in FM0, Delay up 0.5 s, \
+            "Multiplies SA Flaps × GV1, offset -5%, when SB↓, Only in FM0, Delay up 0.5 s, \
              Slow down 0.12 s, No trim, Warning sound 2, “Extra”"
         );
     }
@@ -217,6 +223,6 @@ mixData:
         let differences = differences(&mine, &theirs);
         assert_eq!(differences.len(), 1);
         assert_eq!(differences[0].channel, "CH1");
-        assert_eq!(differences[0].theirs[0], "Sets I1 Roll × 80%");
+        assert_eq!(differences[0].theirs[0], "Sets I01 Roll × 80%");
     }
 }

@@ -138,13 +138,13 @@ impl MixEditor {
         let switches = Switch::choices().into_iter().map(|switch| Choice {
             label: match switch.is_none() {
                 true => "Always on".into(),
-                false => switch.label().into(),
+                false => names.switch_label(&switch).into(),
             },
             value: switch.kind,
         });
         let current = mix.switch.kind.clone();
         let choices = with_current(switches.collect(), current.clone(), || {
-            Switch::from(current.clone()).label()
+            names.switch_label(&current.clone().into())
         });
         let switch = select(choices, Some(current), true, window, cx);
         subscriptions.push(cx.subscribe(&switch, |this, _, event, cx| {
