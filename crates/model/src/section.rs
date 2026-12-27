@@ -180,6 +180,46 @@ impl Section {
         }
     }
 
+    /// The same, and then every setting above it that has nothing left.
+    pub fn remove_branch(&mut self, path: &[&str]) {
+        let mut path = path;
+        self.remove(path);
+        while let Some((_, above)) = path.split_last()
+            && !above.is_empty()
+            && self.reader().keys(above).is_empty()
+        {
+            self.remove(above);
+            path = above;
+        }
+        self.remove_empty_heading();
+    }
+
+    /// Takes the setting at a path out, with everything below it.
+    pub fn take(&mut self, path: &[&str]) -> Option<Vec<Line>> {
+        let reader = self.reader();
+        let node = reader.node(path)?;
+        let lines = node.line..=node.last_line();
+        Some(self.lines.drain(lines).collect())
+    }
+
+    /// Puts what [`take`](Self::take) gave back in the same place, or in one like
+    /// it, with a new key.
+    pub fn put(&mut self, above: &[&str], key: &str, mut added: Vec<Line>) {
+        self.add_heading();
+        let nodes = parse(&added);
+        let (Some(own), reader) = (nodes.first(), self.reader()) else {
+            return;
+        };
+        let Some(place) = reader.node(above).map(|node| place_for(node, key)) else {
+            return;
+        };
+        let end = added[0].text.iter().position(|b| *b == b':');
+        added[0]
+            .text
+            .splice(own.col..end.unwrap_or(own.col), key.bytes());
+        insert_lines(&mut self.lines, place, added, &self.style);
+    }
+
     /// Adds an entry with the same settings as another one.
     pub fn copy_entry(&mut self, entry: &str, new: &str) {
         let reader = self.reader();
@@ -337,6 +377,22 @@ fn has_entries(node: &Node, layout: Layout, values: &[&str], nested: &Nested) ->
     node.value.is_none() && aligned(&node.children) && node.children.iter().all(&mut is_entry)
 }
 
+/// Whether every setting is on a line of its own, evenly indented, and there only
+/// once, however deep it is.
+pub(crate) fn is_even(node: &Node) -> bool {
+    let mut keys = BTreeSet::new();
+    let is_new = |child: &Node| {
+        child
+            .key
+            .as_ref()
+            .is_some_and(|key| keys.insert(key.clone()))
+    };
+    (node.value.is_none() || node.children.is_empty())
+        && aligned(&node.children)
+        && node.children.iter().all(is_new)
+        && node.children.iter().all(is_even)
+}
+
 pub(crate) struct Reader<'a> {
     lines: &'a [Line],
     root: Option<Node>,
@@ -351,6 +407,15 @@ impl Reader<'_> {
     pub fn get(&self, path: &[&str]) -> String {
         self.node(path)
             .map_or_else(String::new, |node| node.text(self.lines))
+    }
+
+    /// The names of the settings below a path, in the order of the file.
+    pub fn keys(&self, path: &[&str]) -> Vec<String> {
+        let settings = self.node(path).map_or(&[][..], |node| &node.children);
+        settings
+            .iter()
+            .filter_map(|node| node.key.clone())
+            .collect()
     }
 }
 

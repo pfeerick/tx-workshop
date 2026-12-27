@@ -8,8 +8,9 @@
 //! - [`Model`] reads a model's mixes, inputs, outputs, curves, flight modes,
 //!   global variables, logical switches, special functions, timers, main
 //!   settings, telemetry, transmitter modules, trainer, helicopter mix, USB
-//!   joystick, mixer scripts and which pages the radio shows, edits them, and
-//!   saves them without touching any other setting in the file.
+//!   joystick, mixer scripts, which pages the radio shows, and main
+//!   screens, edits them, and saves them without touching any other setting in
+//!   the file.
 //! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text. Only
 //!   [`Card::select_for_simulator`] writes that file, on a temporary copy.
 //!
@@ -21,6 +22,7 @@ mod button;
 mod card;
 mod card_models;
 mod codes;
+mod colour;
 mod curve;
 mod custom_curve;
 mod error;
@@ -32,6 +34,7 @@ mod item;
 mod labels;
 mod logical_switch;
 mod lua_text;
+mod main_screen;
 mod mix;
 mod mixer_script;
 mod model;
@@ -49,6 +52,7 @@ mod preflight;
 mod radio;
 mod radio_list;
 mod radios;
+mod screen_layout;
 mod script_file;
 mod section;
 mod setup;
@@ -60,6 +64,7 @@ mod text;
 mod timer;
 mod trainer;
 mod usb_joystick;
+mod widget;
 
 pub use amount::Amount;
 pub use button::{
@@ -67,6 +72,7 @@ pub use button::{
 };
 pub use card::{Card, ModelEntry};
 pub use card_models::{ModelCopy, NewModel};
+pub use colour::{Colour, ThemeColours};
 pub use curve::{CURVES, Curve, CurveFunction};
 pub use custom_curve::{
     CURVE_SLOPES, CustomCurve, CustomCurveEdit, MAX_CURVE_NAME_BYTES, MAX_CURVE_NUMBERS,
@@ -92,6 +98,9 @@ pub use labels::{FAVORITES, MAX_LABEL_BYTES, UNLABELED, check_label_name, label_
 pub use logical_switch::{
     Combination, Comparison, Condition, EdgeEnd, LOGICAL_SWITCHES, LogicalSwitch,
     LogicalSwitchEdit, MAX_EDGE_END, MAX_LOGICAL_TIME, SourceComparison, nearest_time,
+};
+pub use main_screen::{
+    MAIN_SCREENS, MainScreen, Panel, ScreenBar, ScreenEdit, ScreenOptions, TopBarEdit, TopBarPlace,
 };
 pub use mix::{
     FLIGHT_MODES, MAX_NAME_BYTES, MAX_PERCENT, MAX_TIME, Mix, MixEdit, MixId, Multiplex, TimeUnit,
@@ -124,6 +133,7 @@ pub use preflight::{
 };
 pub use radio::{RadioSettings, STICK_MODES, Setting, SettingGroup};
 pub use radios::{GX12, Hardware, KnobPlace, KnobType, RadioType, SwitchType, T15, TX16S_MK3};
+pub use screen_layout::{Area, ScreenLayout, ScreenPlan};
 pub use script_file::{
     MAX_SCRIPT_FILE_BYTES, SCRIPT_INPUTS, SCRIPT_OUTPUTS, ScriptField, ScriptFieldKind, ScriptFile,
     ScriptForm,
@@ -150,4 +160,8 @@ pub use usb_joystick::{
     ControlAxis, JOYSTICK_BUTTONS, JOYSTICK_CHANNELS, JoystickAxis, JoystickChannel,
     JoystickCircles, JoystickKind, JoystickPress, JoystickRole, MAX_JOYSTICK_POSITIONS, UsbEdit,
     UsbMode, UsbSetup,
+};
+pub use widget::{
+    MAX_WIDGET_TEXT_BYTES, Widget, WidgetEdit, WidgetSetting, WidgetSettingKind, WidgetType,
+    WidgetTypes, WidgetValue,
 };
