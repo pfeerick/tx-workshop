@@ -190,6 +190,8 @@ pub struct Hardware {
     pub built_in_module: Option<ModuleType>,
     /// Whether the settings give an AUX port to the module in the bay.
     pub(crate) has_module_on_aux_port: bool,
+    /// Whether they give one to a trainer that sends SBUS.
+    pub(crate) has_trainer_on_aux_port: bool,
     switches: Vec<SwitchType>,
     /// In the order of the radio's knobs.
     knobs: Vec<KnobType>,
@@ -204,6 +206,7 @@ pub(crate) struct OtherSettings {
     /// `internalModule`, if the file has it.
     pub internal_module: Option<String>,
     pub has_module_on_aux_port: bool,
+    pub has_trainer_on_aux_port: bool,
 }
 
 impl Hardware {
@@ -245,6 +248,7 @@ impl Hardware {
                 None => radio.modules.usual_internal,
             },
             has_module_on_aux_port: others.has_module_on_aux_port,
+            has_trainer_on_aux_port: others.has_trainer_on_aux_port,
             switches,
             knobs,
             flex_switches,

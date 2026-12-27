@@ -130,6 +130,9 @@ impl RadioSettings {
                 .find_map(|(name, value)| (name == control).then_some(value))
         };
         let text = |key| file.get(key).filter(|value| !value.is_empty());
+        let has_port_for = |purpose| {
+            in_each(&lines, &nodes, "serialPort", "mode").any(|(_, mode)| mode == purpose)
+        };
         RadioSettings {
             groups,
             selected_model: text("currModelFilename"),
@@ -156,8 +159,8 @@ impl RadioSettings {
                 OtherSettings {
                     has_key_lock: text("keyLockEnabled").as_deref() == Some("1"),
                     internal_module: text("internalModule"),
-                    has_module_on_aux_port: in_each(&lines, &nodes, "serialPort", "mode")
-                        .any(|(_, mode)| mode == "EXT_MODULE"),
+                    has_module_on_aux_port: has_port_for("EXT_MODULE"),
+                    has_trainer_on_aux_port: has_port_for("SBUS_TRAINER"),
                 },
             ),
         }

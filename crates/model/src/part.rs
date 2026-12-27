@@ -31,10 +31,13 @@ pub enum Part {
     Buttons,
     /// The telemetry sensors, and the alarms and climb tones that use them.
     Telemetry,
+    /// The transmitter modules, what happens when the signal is lost, and the
+    /// trainer.
+    Transmitter,
 }
 
 impl Part {
-    pub const ALL: [Part; 13] = [
+    pub const ALL: [Part; 14] = [
         Part::Mixes,
         Part::Inputs,
         Part::Outputs,
@@ -48,6 +51,7 @@ impl Part {
         Part::Checks,
         Part::Buttons,
         Part::Telemetry,
+        Part::Transmitter,
     ];
 }
 
@@ -68,6 +72,7 @@ impl fmt::Display for Part {
             Part::Checks => "checks before flight",
             Part::Buttons => "buttons",
             Part::Telemetry => "telemetry",
+            Part::Transmitter => "transmitter settings",
         })
     }
 }
