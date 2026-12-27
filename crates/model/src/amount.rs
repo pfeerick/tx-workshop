@@ -3,6 +3,7 @@
 use crate::error::Error;
 use crate::item::normal_number;
 use crate::names::{Source, SourceKind, Support};
+use crate::radios::RadioType;
 
 /// A setting that is either a percentage or the value of a source, such as a
 /// weight.
@@ -39,9 +40,9 @@ impl Amount {
         }
     }
 
-    pub(crate) fn missing_source(&self) -> Option<String> {
+    pub(crate) fn missing_source(&self, radio: &RadioType) -> Option<String> {
         match self {
-            Amount::Source(source) if source.support() == Support::MissingOnT15 => {
+            Amount::Source(source) if source.support(radio) == Support::Missing => {
                 Some(source.to_string())
             }
             _ => None,
@@ -49,9 +50,11 @@ impl Amount {
     }
 
     /// Whether `saved` is what the radio makes of this when it saves it.
-    pub(crate) fn is_after_saving(&self, saved: &Amount) -> bool {
+    pub(crate) fn is_after_saving(&self, saved: &Amount, radio: &RadioType) -> bool {
         match (self, saved) {
-            (Amount::Source(given), Amount::Source(saved)) => source_after_saving(given, saved),
+            (Amount::Source(given), Amount::Source(saved)) => {
+                source_after_saving(given, saved, radio)
+            }
             _ => self == saved,
         }
     }
@@ -64,8 +67,16 @@ pub(crate) fn check_amount_source(source: &Source) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn source_after_saving(given: &Source, saved: &Source) -> bool {
-    given == saved || (saved.is_none() && given.support() != Support::Available)
+pub(crate) fn source_after_saving(given: &Source, saved: &Source, radio: &RadioType) -> bool {
+    given == saved
+        || match given.support(radio) {
+            Support::Available => false,
+            // It becomes a source of another kind, such as a timer.
+            Support::Missing if matches!(given.kind, SourceKind::GlobalVariable(_)) => {
+                matches!(saved.kind, SourceKind::Unknown(_))
+            }
+            _ => saved.is_none(),
+        }
 }
 
 /// The usual form of an amount. `None` if leaving it out means the same.

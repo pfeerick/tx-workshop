@@ -6,6 +6,7 @@ use crate::error::Error;
 use crate::item::check_name;
 use crate::mix::{MAX_NAME_BYTES, shorten};
 use crate::names::{Source, Support};
+use crate::radios::RadioType;
 use crate::section::{Reader, Section, SectionKind};
 
 /// Limits go this far from 0, in tenths of a percent, or up to
@@ -70,9 +71,11 @@ impl Limit {
         }
     }
 
-    fn is_after_saving(&self, saved: &Limit) -> bool {
+    fn is_after_saving(&self, saved: &Limit, radio: &RadioType) -> bool {
         match (self, saved) {
-            (Limit::Source(given), Limit::Source(saved)) => source_after_saving(given, saved),
+            (Limit::Source(given), Limit::Source(saved)) => {
+                source_after_saving(given, saved, radio)
+            }
             _ => self == saved,
         }
     }
@@ -145,12 +148,13 @@ impl Output {
         }
     }
 
-    /// Names in these settings of controls that the T15 doesn't have.
-    pub fn missing_on_t15(&self) -> Vec<String> {
+    /// Names in these settings of things that the radio doesn't have. It
+    /// replaces them when it saves the model.
+    pub fn missing_on(&self, radio: &RadioType) -> Vec<String> {
         let mut names = Vec::new();
         for limit in [&self.min, &self.max, &self.subtrim] {
             if let Limit::Source(source) = limit
-                && source.support() == Support::MissingOnT15
+                && source.support(radio) == Support::Missing
                 && !names.contains(&source.to_string())
             {
                 names.push(source.to_string());
@@ -284,12 +288,12 @@ impl OutputEdit {
 
 /// Whether `saved` is what the radio makes of the settings `sent` when it saves
 /// them without anyone having changed them.
-pub(crate) fn is_after_saving(sent: &Output, saved: &Output) -> bool {
+pub(crate) fn is_after_saving(sent: &Output, saved: &Output, radio: &RadioType) -> bool {
     let mut given = sent.clone();
     shorten(&mut given.name, MAX_NAME_BYTES);
-    if !given.min.is_after_saving(&saved.min)
-        || !given.max.is_after_saving(&saved.max)
-        || !given.subtrim.is_after_saving(&saved.subtrim)
+    if !given.min.is_after_saving(&saved.min, radio)
+        || !given.max.is_after_saving(&saved.max, radio)
+        || !given.subtrim.is_after_saving(&saved.subtrim, radio)
     {
         return false;
     }

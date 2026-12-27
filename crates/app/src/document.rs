@@ -2,7 +2,7 @@
 
 //! The open model, with undo and redo.
 
-use tx_workshop_model::{Error, MixId, Model, SourceNames};
+use tx_workshop_model::{Error, Hardware, MixId, Model, RadioSettings, SourceNames};
 
 use crate::describe::{Line, lines};
 
@@ -23,6 +23,7 @@ pub struct Document {
     model: Model,
     /// The names in the radio's settings.
     radio_names: SourceNames,
+    hardware: Hardware,
     lines: Vec<Line>,
     undo: Vec<Model>,
     redo: Vec<Model>,
@@ -30,11 +31,12 @@ pub struct Document {
 }
 
 impl Document {
-    pub fn new(model: Model, radio_names: SourceNames) -> Document {
+    pub fn new(model: Model, settings: &RadioSettings) -> Document {
         Document {
-            lines: lines(&model, &radio_names),
+            lines: lines(&model, settings.names()),
             model,
-            radio_names,
+            radio_names: settings.names().clone(),
+            hardware: settings.hardware().clone(),
             undo: Vec::new(),
             redo: Vec::new(),
             typing: None,
@@ -59,9 +61,15 @@ impl Document {
         self.model.source_names(&self.radio_names)
     }
 
-    pub fn set_radio_names(&mut self, names: &SourceNames) {
-        if self.radio_names != *names {
-            self.radio_names = names.clone();
+    /// The controls of the radio that the model is for.
+    pub fn hardware(&self) -> &Hardware {
+        &self.hardware
+    }
+
+    pub fn set_radio(&mut self, settings: &RadioSettings) {
+        self.hardware = settings.hardware().clone();
+        if self.radio_names != *settings.names() {
+            self.radio_names = settings.names().clone();
             self.lines = lines(&self.model, &self.radio_names);
         }
     }
@@ -228,7 +236,7 @@ mod tests {
     #[test]
     fn undoes_typing_in_one_step() {
         let card = TestCard::new();
-        let mut document = Document::new(card.model(), SourceNames::default());
+        let mut document = Document::new(card.model(), &RadioSettings::from_bytes(b""));
         let original = document.model().to_bytes();
         for percent in [5, 50, 5] {
             set_weight(&mut document, percent);
@@ -248,7 +256,7 @@ mod tests {
     #[test]
     fn cancelled_typing_leaves_the_old_value() {
         let card = TestCard::new();
-        let mut document = Document::new(card.model(), SourceNames::default());
+        let mut document = Document::new(card.model(), &RadioSettings::from_bytes(b""));
         let id = document.lines()[0].mix.id;
         set_weight(&mut document, 60);
         document.cancel_typing(id, Field::Offset);
@@ -262,7 +270,7 @@ mod tests {
     #[test]
     fn a_failed_or_empty_edit_leaves_no_step() {
         let card = TestCard::new();
-        let mut document = Document::new(card.model(), SourceNames::default());
+        let mut document = Document::new(card.model(), &RadioSettings::from_bytes(b""));
         let id = document.lines()[0].mix.id;
         let edit = |percent| {
             move |model: &mut Model| model.edit_mix(id, MixEdit::Weight(Amount::Percent(percent)))
@@ -276,7 +284,7 @@ mod tests {
     fn undo_after_saving_can_be_saved_again() {
         let card = TestCard::new();
         let original = card.read();
-        let mut document = Document::new(card.model(), SourceNames::default());
+        let mut document = Document::new(card.model(), &RadioSettings::from_bytes(b""));
         set_weight(&mut document, 70);
         let sent = document.model().clone();
         let mut saved = sent.clone();
@@ -300,7 +308,7 @@ mod tests {
     #[test]
     fn undo_brings_back_mixes_replaced_from_disk() {
         let card = TestCard::new();
-        let mut document = Document::new(card.model(), SourceNames::default());
+        let mut document = Document::new(card.model(), &RadioSettings::from_bytes(b""));
         set_weight(&mut document, 70);
         card.write(&card.read().replace("weight: 50", "weight: 25"));
         document.take_from_disk(card.model());

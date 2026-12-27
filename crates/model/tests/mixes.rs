@@ -131,8 +131,8 @@ fn reads_mixes() {
     assert_eq!(mixes[2].channel, Some(2));
     assert_eq!(mixes[2].weight, Amount::Percent(-50));
     assert!(mixes[2].switch.is_none());
-    assert_eq!(mixes[2].missing_on_t15(), ["SL1"]);
-    assert!(mixes[1].missing_on_t15().is_empty());
+    assert_eq!(mixes[2].missing_on(&T15), ["SL1"]);
+    assert!(mixes[1].missing_on(&T15).is_empty());
 }
 
 #[test]
@@ -333,8 +333,10 @@ fn does_not_edit_a_list_it_cannot_read() {
 #[test]
 fn offers_trainer_channels_only_when_in_use() {
     let trainer = Source::parse("tr(0)");
-    assert!(!model(radio()).source_choices().contains(&trainer));
-    assert!(model(OTHER).source_choices().contains(&trainer));
+    let settings = RadioSettings::from_bytes(b"board: t15\n");
+    let hardware = settings.hardware();
+    assert!(!model(radio()).source_choices(hardware).contains(&trainer));
+    assert!(model(OTHER).source_choices(hardware).contains(&trainer));
 }
 
 #[test]
@@ -573,13 +575,13 @@ fn what_the_radio_drops_by_itself_is_restored() {
         .replace("srcRaw: SL1", "srcRaw: \"NONE\"");
     let mut untouched = model(saved.clone());
     assert!(!untouched.has_same_mixes(&sent));
-    untouched.restore_lost_settings(&sent);
+    untouched.restore_lost_settings(&sent, &T15);
     assert!(untouched.has_same_mixes(&sent));
 
     // A person changed one mix and deleted another.
     let mut changed = model(saved.replace("swtch: \"!SA2\"", "swtch: \"SB0\""));
     changed.delete_mix(changed.mixes()[0].id).unwrap();
-    changed.restore_lost_settings(&sent);
+    changed.restore_lost_settings(&sent, &T15);
     let mixes = changed.mixes();
     assert_eq!(mixes.len(), 2);
     assert_eq!(mixes[0].switch.to_string(), "SB0");
@@ -591,7 +593,7 @@ fn a_changed_control_is_not_taken_for_a_dropped_one() {
     let sent = model(RADIO);
     // The T15 has this source, so a person must have removed it.
     let mut saved = model(RADIO.replace("srcRaw: ch(4)", "srcRaw: NONE"));
-    saved.restore_lost_settings(&sent);
+    saved.restore_lost_settings(&sent, &T15);
     assert!(!saved.has_same_mixes(&sent));
 }
 
@@ -660,7 +662,7 @@ fn writes_sources_and_switches_like_the_radio() {
         ("!I0", "-I01"),
     ];
     for (file, radio) in sources {
-        assert_eq!(Source::parse(file).label(), radio);
+        assert_eq!(Source::parse(file).label(&T15), radio);
     }
     let switches = [
         ("SA0", "SA↑"),
@@ -685,4 +687,17 @@ fn writes_sources_and_switches_like_the_radio() {
     for (file, radio) in switches {
         assert_eq!(Switch::parse(file).label(), radio);
     }
+}
+
+#[test]
+fn a_global_variable_that_the_radio_lacks_is_restored() {
+    let sent = model(RADIO.replace("srcRaw: SL1", "srcRaw: gv(9)"));
+    // A T15 takes the name for that of another source.
+    let mut saved = model(text(&sent).replace("srcRaw: gv(9)", "srcRaw: TX_VOLTAGE"));
+    saved.restore_lost_settings(&sent, &T15);
+    assert!(saved.has_same_mixes(&sent));
+    // On an MK3, only a person can have changed it.
+    let mut saved = model(text(&sent).replace("srcRaw: gv(9)", "srcRaw: TX_VOLTAGE"));
+    saved.restore_lost_settings(&sent, &TX16S_MK3);
+    assert!(!saved.has_same_mixes(&sent));
 }

@@ -3,6 +3,7 @@
 use crate::amount::Amount;
 use crate::error::Error;
 use crate::item::Item;
+use crate::radios::RadioType;
 use crate::text::Style;
 
 /// Custom curves are numbered from 1 to this.
@@ -77,10 +78,10 @@ impl Curve {
         }
     }
 
-    pub(crate) fn is_after_saving(&self, saved: &Curve) -> bool {
+    pub(crate) fn is_after_saving(&self, saved: &Curve, radio: &RadioType) -> bool {
         match (self, saved) {
             (Curve::Differential(given), Curve::Differential(saved))
-            | (Curve::Expo(given), Curve::Expo(saved)) => given.is_after_saving(saved),
+            | (Curve::Expo(given), Curve::Expo(saved)) => given.is_after_saving(saved, radio),
             _ => self == saved,
         }
     }

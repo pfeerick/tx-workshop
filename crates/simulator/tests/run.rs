@@ -13,6 +13,8 @@ use tx_workshop_simulator::{
     WorkingCard,
 };
 
+const SA: Switch = Switch(0);
+
 static STAND_IN: LazyLock<Firmware> = LazyLock::new(|| {
     let module = wat::parse_str(include_str!("stand_in.wat")).unwrap();
     Firmware::load(&module, None).unwrap()
@@ -29,7 +31,7 @@ fn start(card: &WorkingCard) -> (Simulator, Receiver<Event>) {
         card: card.path().to_owned(),
         startup_warnings: false,
         utc_offset_seconds: 0,
-        controls: Controls::default(),
+        controls: Controls::new(2, 6),
     };
     Simulator::start(&STAND_IN, options).unwrap()
 }
@@ -60,7 +62,7 @@ fn inputs_reach_the_channels() {
     radio.set_analog(Analog::LeftStickAcross, -1024);
     radio.set_analog(Analog::LeftStickUp, 1024);
     radio.set_analog(Analog::RightStickUp, 512);
-    radio.set_switch(Switch::SA, Position::Down).unwrap();
+    radio.set_switch(SA, Position::Down).unwrap();
     wait_until("the channels", || {
         let channels = radio.channels();
         channels.len() == 6 && channels[..5] == [-1024, 1024, 512, 0, 1024]
@@ -75,9 +77,9 @@ fn inputs_reach_the_channels() {
 #[test]
 fn a_radio_starts_with_the_controls_it_is_given() {
     let card = card();
-    let mut controls = Controls::default();
+    let mut controls = Controls::new(2, 6);
     controls.set_analog(Analog::LeftStickUp, 300);
-    controls.set_switch(Switch::SA, Position::Middle);
+    controls.set_switch(SA, Position::Middle);
     let options = StartOptions {
         card: card.path().to_owned(),
         startup_warnings: false,
@@ -140,7 +142,7 @@ fn a_failing_module_does_not_take_the_app_with_it() {
     let card = card();
     let (failing, events) = start(&card);
     let (other, _other_events) = start(&card);
-    failing.set_key(Key::Exit, true).unwrap();
+    failing.set_key(Key::EXIT, true).unwrap();
     wait_for(&events, |event| matches!(event, Event::Crashed(_)));
     assert!(!failing.is_running());
     assert!(matches!(failing.stop(), Err(Error::Crashed(_))));
@@ -154,7 +156,7 @@ fn a_failing_module_does_not_take_the_app_with_it() {
 fn a_function_from_a_newer_module_is_named_when_called() {
     let card = card();
     let (radio, events) = start(&card);
-    radio.set_key(Key::Page, true).unwrap();
+    radio.set_key(Key::NEXT_PAGE, true).unwrap();
     let event = wait_for(&events, |event| matches!(event, Event::Crashed(_)));
     assert!(matches!(event, Event::Crashed(reason) if reason.contains("simuFromTheFuture")));
 }
@@ -163,7 +165,7 @@ fn a_function_from_a_newer_module_is_named_when_called() {
 fn a_thread_that_waits_for_ever_can_be_ended() {
     let card = card();
     let (radio, _events) = start(&card);
-    radio.set_key(Key::Enter, true).unwrap();
+    radio.set_key(Key::ENTER, true).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     let started = Instant::now();
     drop(radio);

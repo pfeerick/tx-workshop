@@ -115,10 +115,13 @@
   (func (export "simuSetSwitch") (param i32 i32)
     (if (i32.eqz (local.get 0))
       (then (i32.atomic.store (i32.const 8) (local.get 1))))
-    ;; Buttons are the switches from 6.
-    (if (i32.and (i32.ge_s (local.get 0) (i32.const 6)) (i32.eq (local.get 1) (i32.const 1)))
-      (then (i32.store (i32.const 44) (i32.sub (local.get 0) (i32.const 6))))))
+    ;; Buttons are the switches from 20, so that nothing takes a real radio's
+    ;; number for granted.
+    (if (i32.and (i32.ge_s (local.get 0) (i32.const 20)) (i32.eq (local.get 1) (i32.const 1)))
+      (then (i32.store (i32.const 44) (i32.sub (local.get 0) (i32.const 20))))))
   (func (export "simuGetNumCustomSwitches") (result i32) (i32.const 2))
+  (func (export "simuGetCustomSwitchIndex") (param i32) (result i32)
+    (i32.add (local.get 0) (i32.const 20)))
   (func (export "simuGetCustomSwitchState") (param i32) (result i32)
     (i32.eq (local.get 0) (i32.load (i32.const 44))))
   (func (export "simuRotaryEncoderEvent") (param i32))

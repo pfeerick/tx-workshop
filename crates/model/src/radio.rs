@@ -2,10 +2,10 @@
 
 //! The radio's own settings as readable text. They can't be changed.
 
-use std::collections::HashMap;
 use std::fmt;
 
-use crate::names::{Source, SourceKind, SourceNames, Stick, SwitchLetter};
+use crate::names::{Source, SourceKind, SourceNames, Stick};
+use crate::radios::{Hardware, RadioType, T15};
 use crate::text::{Line, Node, encode, find, in_each, join_lines, parse, split_lines};
 
 /// Settings that can identify a person.
@@ -59,10 +59,10 @@ pub struct RadioSettings {
     groups: Vec<SettingGroup>,
     selected_model: Option<String>,
     board: Option<String>,
+    version: Option<String>,
     stick_mode: Option<u8>,
     names: SourceNames,
-    /// The types of the switches that have one, by their names in the file.
-    switch_types: HashMap<String, String>,
+    hardware: Hardware,
 }
 
 impl RadioSettings {
@@ -70,7 +70,12 @@ impl RadioSettings {
     pub fn from_bytes(bytes: &[u8]) -> RadioSettings {
         let lines = split_lines(bytes);
         let nodes = parse(&lines);
+        let board = find(&nodes, "board").map(|node| node.text(&lines));
+        let radio = board.as_deref().and_then(RadioType::for_board);
+        // Closer than nothing for a radio that the app doesn't know.
+        let radio = radio.unwrap_or(&T15);
         let file = File {
+            radio,
             lines: &lines,
             nodes: &nodes,
         };
@@ -120,15 +125,24 @@ impl RadioSettings {
             settings: other,
         });
         groups.retain(|group| !group.settings.is_empty());
+        let set = |list| {
+            let types: Vec<_> = in_each(&lines, &nodes, list, "type").collect();
+            move |name: &str| {
+                let found = types.iter().find(|(control, _)| control == name);
+                found.map(|(_, kind)| kind.clone())
+            }
+        };
         let text = |key| file.get(key).filter(|value| !value.is_empty());
         RadioSettings {
             groups,
             selected_model: text("currModelFilename"),
             board: text("board"),
+            version: text("semver"),
             stick_mode: text("stickMode")
                 .and_then(|mode| mode.parse().ok())
                 .filter(|mode| *mode < 4),
             names: SourceNames::new(
+                radio,
                 (in_each(&lines, &nodes, "switchConfig", "name"))
                     .chain(in_each(&lines, &nodes, "potsConfig", "name"))
                     .map(|(source, name)| (Source::parse(&source).kind, name))
@@ -139,7 +153,7 @@ impl RadioSettings {
                         },
                     )),
             ),
-            switch_types: in_each(&lines, &nodes, "switchConfig", "type").collect(),
+            hardware: Hardware::new(radio, set("switchConfig"), set("potsConfig")),
         }
     }
 
@@ -153,9 +167,23 @@ impl RadioSettings {
         self.selected_model.as_deref()
     }
 
-    /// The radio that wrote the file. It is `t15` for the Jumper T15.
+    /// The radio that wrote the file, such as `t15`.
     pub fn board(&self) -> Option<&str> {
         self.board.as_deref()
+    }
+
+    /// The type of radio that wrote the file, or `None` if this library
+    /// doesn't know it. A file that doesn't say is taken for a T15's.
+    pub fn radio(&self) -> Option<&'static RadioType> {
+        match &self.board {
+            Some(board) => RadioType::for_board(board),
+            None => Some(&T15),
+        }
+    }
+
+    /// The version of the firmware that wrote the file.
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
     }
 
     /// What the sticks control, from 0 for mode 1 to 3 for mode 4.
@@ -169,20 +197,15 @@ impl RadioSettings {
         &self.names
     }
 
-    /// Whether a switch goes back up when it is let go. If the file doesn't
-    /// say, this is how the T15 is built: only SF does.
-    pub fn springs_back(&self, switch: SwitchLetter) -> bool {
-        match self
-            .switch_types
-            .get(&SourceKind::Switch(switch).to_string())
-        {
-            Some(kind) => kind == "TOGGLE",
-            None => switch == SwitchLetter::F,
-        }
+    /// The radio's controls. For a radio that this library doesn't know, they
+    /// are the T15's.
+    pub fn hardware(&self) -> &Hardware {
+        &self.hardware
     }
 }
 
 struct File<'a> {
+    radio: &'static RadioType,
     lines: &'a [Line],
     nodes: &'a [Node],
 }
@@ -203,7 +226,7 @@ impl File<'_> {
             .map(|(index, node)| {
                 let key = node.key.clone().unwrap_or_else(|| index.to_string());
                 let raw = node.text(self.lines);
-                let (label, value) = nested_text(parent, &key, &raw);
+                let (label, value) = nested_text(self.radio, parent, &key, &raw);
                 let path = format!("{parent}.{key}");
                 Setting {
                     label: label.unwrap_or_else(|| key.clone()),
@@ -218,15 +241,24 @@ impl File<'_> {
 
 /// The readable name and value of a setting inside another one. `parent` is the
 /// path down to it, such as `trainer.mix.0`.
-fn nested_text(parent: &str, key: &str, raw: &str) -> (Option<String>, Option<String>) {
+fn nested_text(
+    radio: &RadioType,
+    parent: &str,
+    key: &str,
+    raw: &str,
+) -> (Option<String>, Option<String>) {
     let (top, rest) = parent.split_once('.').unwrap_or((parent, ""));
+    if matches!(parent, "calib" | "potsConfig")
+        && let SourceKind::Knob(knob) = Source::parse(key).kind
+        && let Some(place) = radio.knob(knob)
+    {
+        return (Some(place.label.to_owned()), None);
+    }
     let (label, value) = match (top, key) {
         ("calib", "LH") => ("Left stick, across", None),
         ("calib", "LV") => ("Left stick, up", None),
         ("calib", "RV") => ("Right stick, up", None),
         ("calib", "RH") => ("Right stick, across", None),
-        ("calib", "P1") | ("potsConfig", "P1") => ("S1", None),
-        ("calib", "P2") | ("potsConfig", "P2") => ("S2", None),
         ("calib", "mid") => ("Middle", None),
         ("calib", "spanNeg") => ("Range below the middle", None),
         ("calib", "spanPos") => ("Range above the middle", None),
@@ -257,6 +289,7 @@ fn nested_text(parent: &str, key: &str, raw: &str) -> (Option<String>, Option<St
         ("potsConfig", "type") => (
             "Type",
             match raw {
+                "slider" => Some("Slider"),
                 "with_detent" => Some("With centre click"),
                 "without_detent" => Some("Without centre click"),
                 _ => None,
@@ -599,8 +632,8 @@ fn volts(_: &File, text: &str) -> Option<String> {
     Some(format!("{}.{} V", tenths / 10, tenths % 10))
 }
 
-fn source(_: &File, text: &str) -> Option<String> {
-    Some(Source::parse(text).label())
+fn source(file: &File, text: &str) -> Option<String> {
+    Some(Source::parse(text).label(file.radio))
 }
 
 fn led(text: &str, default: &str) -> Option<String> {

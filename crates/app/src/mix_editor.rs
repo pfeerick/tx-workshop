@@ -21,8 +21,8 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{
-    Amount, CHANNELS, Error, MAX_NAME_BYTES, MAX_PERCENT, Mix, MixEdit, MixId, Model, Multiplex,
-    Source, SourceKind, SourceNames, Switch, SwitchKind,
+    Amount, CHANNELS, Error, Hardware, MAX_NAME_BYTES, MAX_PERCENT, Mix, MixEdit, MixId, Model,
+    Multiplex, Source, SourceKind, SourceNames, Switch, SwitchKind,
 };
 
 use crate::document::{Document, Field};
@@ -93,7 +93,8 @@ impl MixEditor {
     ) -> MixEditor {
         let model = document.read(cx).model().clone();
         let names = document.read(cx).source_names();
-        let sources = source_choices(&model, &names);
+        let hardware = document.read(cx).hardware().clone();
+        let sources = source_choices(&model, &hardware, &names);
         let mut subscriptions = vec![cx.observe(&document, |_, _, cx| cx.notify())];
 
         let channels = (0..CHANNELS).map(|channel| Choice {
@@ -135,7 +136,7 @@ impl MixEditor {
             }));
         }
 
-        let switches = Switch::choices().into_iter().map(|switch| Choice {
+        let switches = hardware.switch_choices().into_iter().map(|switch| Choice {
             label: match switch.is_none() {
                 true => "Always on".into(),
                 false => names.switch_label(&switch).into(),
@@ -707,9 +708,13 @@ fn with_current<T: PartialEq>(
     choices
 }
 
-fn source_choices(model: &Model, names: &SourceNames) -> Vec<Choice<SourceKind>> {
+fn source_choices(
+    model: &Model,
+    hardware: &Hardware,
+    names: &SourceNames,
+) -> Vec<Choice<SourceKind>> {
     model
-        .source_choices()
+        .source_choices(hardware)
         .into_iter()
         .map(|source| Choice {
             label: names.label(&source).into(),

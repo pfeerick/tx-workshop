@@ -23,6 +23,7 @@ mod names;
 mod output;
 mod part;
 mod radio;
+mod radios;
 mod section;
 mod storage;
 mod text;
@@ -40,8 +41,8 @@ pub use mix::{
 };
 pub use model::{CHANNELS, DiskState, MAX_MIXES, Model, Overwrite, SaveOutcome};
 pub use names::{
-    Position, Source, SourceKind, SourceNames, Stick, Support, Switch, SwitchKind, SwitchLetter,
-    TrimButton,
+    Knob, Position, Source, SourceKind, SourceNames, Stick, Support, Switch, SwitchKind,
+    SwitchLetter, TrimButton,
 };
 pub use output::{
     DEFAULT_CENTER, Limit, MAX_CENTER_SHIFT, MAX_EXTENDED_LIMIT, MAX_LIMIT, MAX_SUBTRIM, Output,
@@ -49,3 +50,4 @@ pub use output::{
 };
 pub use part::{Part, PartProblem, ProblemKind};
 pub use radio::{RadioSettings, Setting, SettingGroup};
+pub use radios::{Hardware, KnobPlace, RadioType, SwitchType, T15, TX16S_MK3};

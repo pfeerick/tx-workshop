@@ -11,9 +11,10 @@ use crate::input::{
 };
 use crate::item::{Item, List, ListKind, check_name};
 use crate::mix::{MIXES, Mix, MixEdit, MixId, new_mix, shorten};
-use crate::names::{Source, SourceKind, SourceNames, Stick, SwitchLetter};
+use crate::names::{MOST_GLOBAL_VARIABLES, Source, SourceKind, SourceNames, Stick};
 use crate::output::{EXTENDED_LIMITS, OUTPUTS, Output, OutputEdit};
 use crate::part::{Part, PartProblem, ProblemKind};
+use crate::radios::{Hardware, RadioType};
 use crate::section::{Section, SectionKind};
 use crate::storage::{read_settled, replace};
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
@@ -256,8 +257,8 @@ impl Model {
         numbers.collect()
     }
 
-    /// Every source worth offering for this model.
-    pub fn source_choices(&self) -> Vec<Source> {
+    /// Every source worth offering for this model on this radio.
+    pub fn source_choices(&self, hardware: &Hardware) -> Vec<Source> {
         let in_use = |path: &[&str], unused: &str| {
             self.setting(path)
                 .is_some_and(|value| !value.is_empty() && value != unused)
@@ -265,14 +266,18 @@ impl Model {
         let mut kinds = vec![SourceKind::None];
         kinds.extend(self.inputs_in_use().into_iter().map(SourceKind::Input));
         kinds.extend(Stick::ALL.map(SourceKind::Stick));
-        kinds.extend((1..=2).map(SourceKind::Knob));
+        kinds.extend(
+            hardware
+                .knobs()
+                .map(|(_, place)| SourceKind::Knob(place.knob)),
+        );
         kinds.extend([SourceKind::Min, SourceKind::Max]);
-        kinds.extend(SwitchLetter::ALL.map(SourceKind::Switch));
+        kinds.extend(hardware.switches().map(SourceKind::Switch));
         kinds.extend((1..=6).map(SourceKind::Button));
         kinds.push(SourceKind::ButtonGroup);
-        kinds.extend((1..=4).map(SourceKind::Trim));
+        kinds.extend((1..=hardware.radio.trims).map(SourceKind::Trim));
         kinds.extend((0..32).map(SourceKind::Channel));
-        kinds.extend((0..9).map(SourceKind::GlobalVariable));
+        kinds.extend((0..hardware.radio.global_variables).map(SourceKind::GlobalVariable));
         kinds.extend((1..=64).map(SourceKind::LogicalSwitch));
         if in_use(&["trainerData", "mode"], "OFF") {
             kinds.extend((0..16).map(SourceKind::Trainer));
@@ -308,7 +313,12 @@ impl Model {
         names.extend(in_buttons("name").filter(|(button, _)| !global.contains(button)));
         names.extend(numbered("inputNames", "val", 32, SourceKind::Input));
         names.extend(numbered("limitData", "name", 32, SourceKind::Channel));
-        names.extend(numbered("gvars", "name", 9, SourceKind::GlobalVariable));
+        names.extend(numbered(
+            "gvars",
+            "name",
+            MOST_GLOBAL_VARIABLES,
+            SourceKind::GlobalVariable,
+        ));
         names
     }
 
@@ -512,21 +522,22 @@ impl Model {
     /// given. Mixes, input lines and outputs that differ from it only in that
     /// way become what they were; those that a person changed on the radio stay
     /// changed.
-    pub fn restore_lost_settings(&mut self, sent: &Model) {
+    pub fn restore_lost_settings(&mut self, sent: &Model, radio: &RadioType) {
         for block in &mut self.blocks {
             let theirs = sent.matching(block);
             match (block, theirs) {
                 (Block::List(list), Some(Block::List(sent))) => {
-                    let is_after_saving: fn(&Item, &Item) -> bool = if list.kind == &MIXES {
-                        mix::is_after_saving
-                    } else {
-                        input::is_after_saving
-                    };
-                    list.restore(sent, is_after_saving);
+                    let is_after_saving: fn(&Item, &Item, &RadioType) -> bool =
+                        if list.kind == &MIXES {
+                            mix::is_after_saving
+                        } else {
+                            input::is_after_saving
+                        };
+                    list.restore(sent, |sent, saved| is_after_saving(sent, saved, radio));
                 }
                 (Block::Section(section), Some(Block::Section(sent))) => {
                     for entry in sent.entries() {
-                        if is_entry_after_saving(sent, section, &entry) {
+                        if is_entry_after_saving(sent, section, &entry, radio) {
                             section.replace_entry(&entry, sent);
                         }
                     }
@@ -755,13 +766,13 @@ impl Model {
 
 /// Whether `saved` has what the radio makes of an entry of `sent` when it saves
 /// it without anyone having changed it.
-fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str) -> bool {
+fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &RadioType) -> bool {
     let Ok(number) = entry.parse() else {
         return false;
     };
     if sent.kind == &OUTPUTS {
         let read = |section: &Section| Output::read(&section.reader(), number);
-        output::is_after_saving(&read(sent), &read(saved))
+        output::is_after_saving(&read(sent), &read(saved), radio)
     } else if sent.kind == &INPUT_NAMES {
         let mut name = sent.get(&[entry, "val"]);
         shorten(&mut name, MAX_INPUT_NAME_BYTES);

@@ -9,7 +9,7 @@ use std::sync::mpsc::Receiver;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use tx_workshop_model::{Card, Model, Overwrite};
+use tx_workshop_model::{Card, Model, Overwrite, RadioType};
 use tx_workshop_simulator::{
     Controls, Event, Firmware, ModuleStore, Simulator, StartOptions, WorkingCard,
 };
@@ -22,6 +22,27 @@ pub type Result<T> = std::result::Result<T, String>;
 
 fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+/// A module that the app has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installed {
+    /// The firmware's version, unless the module is from before the app kept
+    /// that.
+    pub version: Option<String>,
+    /// The day it was installed, in words.
+    pub since: Option<String>,
+}
+
+impl std::fmt::Display for Installed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.version, &self.since) {
+            (Some(version), Some(since)) => write!(f, "Version {version}, installed {since}"),
+            (Some(version), None) => write!(f, "Version {version}"),
+            (None, Some(since)) => write!(f, "Installed {since}"),
+            (None, None) => f.write_str("Installed"),
+        }
+    }
 }
 
 /// Where the app keeps its own files.
@@ -48,37 +69,73 @@ impl Places {
         }
     }
 
-    pub fn store(&self) -> ModuleStore {
-        ModuleStore::new(&self.modules)
+    pub fn store(&self, radio: &RadioType) -> ModuleStore {
+        ModuleStore::new(&self.modules, module_name(radio))
     }
 
-    pub fn load(&self) -> Result<Firmware> {
+    /// The file with the version of a radio's module.
+    fn version_file(&self, radio: &RadioType) -> PathBuf {
+        (self.modules).join(format!("{}-version.txt", module_name(radio)))
+    }
+
+    pub fn installed(&self, radio: &RadioType) -> Option<Installed> {
+        let module = self.store(radio).current()?;
+        let changed = |file: &Path| std::fs::metadata(file).and_then(|data| data.modified());
+        let since = changed(&module).ok();
+        let file = self.version_file(radio);
+        // A version from before the module is another one's.
+        let version = (changed(&file).ok())
+            .filter(|written| since.is_some_and(|since| *written >= since))
+            .and_then(|_| std::fs::read_to_string(&file).ok());
+        Some(Installed {
+            version: version.filter(|version| !version.is_empty()),
+            since: since
+                .and_then(|time| jiff::ZonedDateTime::try_from(time).ok())
+                .map(|time| time.strftime("%-d %B %Y").to_string()),
+        })
+    }
+
+    pub fn load(&self, radio: &RadioType) -> Result<Firmware> {
         let path = self
-            .store()
+            .store(radio)
             .current()
             .ok_or("There is no simulator module yet.")?;
         Firmware::load_file(&path, Some(&self.cache)).map_err(text)
     }
 
     /// Gets a new module, and puts it in the place of the old one only if it
-    /// starts and draws a screen.
+    /// starts, draws a screen, and is for this radio.
     pub fn install(
         &self,
+        radio: &RadioType,
         fetch: impl FnOnce(&ModuleStore) -> tx_workshop_simulator::Result<PathBuf>,
     ) -> Result<Firmware> {
-        let store = self.store();
+        let store = self.store(radio);
         let path = fetch(&store).map_err(text)?;
         let tried = Firmware::load_file(&path, Some(&self.cache))
             .map_err(text)
             .and_then(|firmware| {
                 let card = WorkingCard::empty().map_err(text)?;
                 std::fs::create_dir(card.path().join("MODELS")).map_err(text)?;
-                switch_on(&firmware, card.path(), &Controls::default(), &[])?;
-                Ok(firmware)
+                let started = switch_on(&firmware, card.path(), &Controls::new(0, 0), &[])?;
+                started.simulator.stop().map_err(text)?;
+                // The radio has created its settings on the empty card.
+                let settings = Card::open(card.path())
+                    .and_then(|card| card.radio_settings())
+                    .ok();
+                Ok((firmware, settings))
             });
         match tried {
-            Ok(firmware) => {
+            Ok((firmware, settings)) => {
+                let settings = settings.as_ref();
+                if let Err(error) = check_board(settings.and_then(|s| s.board()), radio) {
+                    let _ = store.reject();
+                    return Err(error);
+                }
                 store.accept().map_err(text)?;
+                // Only shown to the person, so go on without it.
+                let version = settings.and_then(|settings| settings.version());
+                let _ = std::fs::write(self.version_file(radio), version.unwrap_or_default());
                 Ok(firmware)
             }
             Err(error) => {
@@ -88,6 +145,27 @@ impl Places {
                 ))
             }
         }
+    }
+}
+
+fn module_name(radio: &RadioType) -> String {
+    match radio.board {
+        // The first radio's module has no radio in its name.
+        "t15" => "simulator".to_owned(),
+        board => format!("simulator-{board}"),
+    }
+}
+
+/// Refuses a module that says it is for another radio.
+fn check_board(board: Option<&str>, radio: &RadioType) -> Result<()> {
+    match board {
+        Some(board) if board != radio.board => {
+            let other = RadioType::for_board(board).map_or(board, |other| other.name);
+            Err(format!(
+                "This module is for another radio ({other}), so it isn't used."
+            ))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -181,18 +259,20 @@ pub struct Session {
     /// The mixes that the radio was given, or that it has and the person has
     /// dealt with. `None` if the app can't edit this model's mixes.
     pub sent: Option<Model>,
+    radio: &'static RadioType,
 }
 
 impl Session {
     /// Copies the card, and on the copy selects the table's model and puts the
     /// table's mixes in it.
-    pub fn prepare(folder: &Path, table: &Model) -> Result<Session> {
+    pub fn prepare(folder: &Path, table: &Model, radio: &'static RadioType) -> Result<Session> {
         let card = WorkingCard::copy_of(folder).map_err(text)?;
         let file = table.path().file_name().unwrap_or_default();
         let mut session = Session {
             card: Arc::new(card),
             file: file.to_string_lossy().into_owned(),
             sent: None,
+            radio,
         };
         Card::open(session.card.path())
             .and_then(|card| card.select_for_simulator(&session.file))
@@ -250,7 +330,7 @@ impl Session {
             return Ok(Readback::Same);
         };
         let mut model = Model::open(self.model_path()).map_err(text)?;
-        model.restore_lost_settings(sent);
+        model.restore_lost_settings(sent, self.radio);
         Ok(if model.has_same_mixes(sent) {
             Readback::Same
         } else {
@@ -297,7 +377,7 @@ pub mod tests {
     use std::fs;
     use std::sync::LazyLock;
 
-    use tx_workshop_model::{Amount, MixEdit};
+    use tx_workshop_model::{Amount, MixEdit, T15, TX16S_MK3};
     use tx_workshop_simulator::{Position, Switch};
 
     use super::*;
@@ -332,16 +412,16 @@ pub mod tests {
         let card = TestCard::new();
         let original = card.read();
         let table = with_weight(&card.model(), 70);
-        let mut session = Session::prepare(&card.folder, &table).unwrap();
+        let mut session = Session::prepare(&card.folder, &table, &T15).unwrap();
         let text = fs::read_to_string(session.model_path()).unwrap();
         assert_eq!(text, original.replacen("weight: 100", "weight: 70", 1));
 
         let firmware = firmware();
         let radio = session
-            .switch_on(&firmware, &Controls::default(), &[])
+            .switch_on(&firmware, &Controls::new(2, 6), &[])
             .unwrap();
         let simulator = &radio.simulator;
-        simulator.set_switch(Switch::SA, Position::Down).unwrap();
+        simulator.set_switch(Switch(0), Position::Down).unwrap();
         simulator.set_button(1, true).unwrap();
         let started = Instant::now();
         while simulator.buttons() != [false, true] {
@@ -352,10 +432,7 @@ pub mod tests {
         let (radio, sent) = session.send(radio, &firmware, &table, None).unwrap();
         assert!(matches!(sent, Sent::Done));
         assert_eq!(radio.simulator.buttons(), [false, true]);
-        assert_eq!(
-            radio.simulator.controls().switch(Switch::SA),
-            Position::Down
-        );
+        assert_eq!(radio.simulator.controls().switch(Switch(0)), Position::Down);
         let text = fs::read_to_string(session.model_path()).unwrap();
         assert_eq!(text, original.replacen("weight: 100", "weight: 60", 1));
         assert_eq!(card.read(), original, "the card itself is left alone");
@@ -364,10 +441,10 @@ pub mod tests {
     #[test]
     fn mixes_changed_on_the_radio_are_not_overwritten_unasked() {
         let card = TestCard::new();
-        let mut session = Session::prepare(&card.folder, &card.model()).unwrap();
+        let mut session = Session::prepare(&card.folder, &card.model(), &T15).unwrap();
         let firmware = firmware();
         let radio = session
-            .switch_on(&firmware, &Controls::default(), &[])
+            .switch_on(&firmware, &Controls::new(2, 6), &[])
             .unwrap();
         change_on_radio(&session, "weight: 50", "weight: 25");
         let table = with_weight(&card.model(), 70);
@@ -395,7 +472,7 @@ pub mod tests {
     fn tells_the_radios_own_clean_up_from_a_change() {
         let card = TestCard::new();
         card.write(&card.read().replace("srcRaw: SA", "srcRaw: SL1"));
-        let session = Session::prepare(&card.folder, &card.model()).unwrap();
+        let session = Session::prepare(&card.folder, &card.model(), &T15).unwrap();
         change_on_radio(&session, "srcRaw: SL1", "srcRaw: NONE");
         assert!(matches!(session.read_back(), Ok(Readback::Same)));
         // A real change that arrives together with the clean-up.
@@ -416,7 +493,7 @@ pub mod tests {
         let original = format!("checksum: 123\n{original}");
         fs::write(&settings, &original).unwrap();
         let table = Model::open(card.folder.join("MODELS/model12.yml")).unwrap();
-        let session = Session::prepare(&card.folder, &with_weight(&table, 70)).unwrap();
+        let session = Session::prepare(&card.folder, &with_weight(&table, 70), &T15).unwrap();
         assert!(session.model_path().ends_with("model12.yml"));
         assert!(matches!(session.read_back(), Ok(Readback::Same)));
         let copy = fs::read_to_string(session.card.path().join("RADIO/radio.yml")).unwrap();
@@ -430,7 +507,7 @@ pub mod tests {
     #[test]
     fn notices_another_model_on_the_radio() {
         let card = TestCard::new();
-        let session = Session::prepare(&card.folder, &card.model()).unwrap();
+        let session = Session::prepare(&card.folder, &card.model(), &T15).unwrap();
         let radio = session.card.path().join("RADIO/radio.yml");
         let text = fs::read_to_string(&radio).unwrap();
         fs::write(&radio, text.replace("model1.yml", "model2.yml")).unwrap();
@@ -450,14 +527,57 @@ pub mod tests {
         };
         let chosen = folder.join("chosen.wasm");
         fs::write(&chosen, &*STAND_IN).unwrap();
-        places.install(|store| store.import(&chosen)).unwrap();
-        let old = fs::read(places.store().current().unwrap()).unwrap();
+        places.install(&T15, |store| store.import(&chosen)).unwrap();
+        let old = fs::read(places.store(&T15).current().unwrap()).unwrap();
 
         fs::write(&chosen, b"\0asm not really").unwrap();
-        assert!(places.install(|store| store.import(&chosen)).is_err());
-        assert_eq!(fs::read(places.store().current().unwrap()).unwrap(), old);
-        assert!(places.load().is_ok());
+        assert!(places.install(&T15, |store| store.import(&chosen)).is_err());
+        assert_eq!(
+            fs::read(places.store(&T15).current().unwrap()).unwrap(),
+            old
+        );
+        assert!(places.load(&T15).is_ok());
         let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn each_radio_has_its_own_module() {
+        let folder = own_folder();
+        let places = Places {
+            modules: folder.join("modules"),
+            cache: folder.join("cache"),
+            recent: folder.join("recent.txt"),
+        };
+        // Where the app kept the T15's before it knew other radios.
+        fs::create_dir_all(&places.modules).unwrap();
+        fs::write(places.modules.join("simulator.wasm"), &*STAND_IN).unwrap();
+        let installed = places.installed(&T15).unwrap();
+        assert_eq!(installed.version, None);
+        assert!(installed.to_string().starts_with("Installed "));
+        assert_eq!(places.installed(&TX16S_MK3), None);
+
+        let chosen = folder.join("chosen.wasm");
+        fs::write(&chosen, &*STAND_IN).unwrap();
+        (places.install(&TX16S_MK3, |store| store.import(&chosen))).unwrap();
+        assert!(places.installed(&TX16S_MK3).is_some());
+        fs::write(places.version_file(&TX16S_MK3), "3.1.0").unwrap();
+        let version = places.installed(&TX16S_MK3).unwrap().version;
+        assert_eq!(version.as_deref(), Some("3.1.0"));
+        places.store(&T15).remove().unwrap();
+        assert_eq!(places.installed(&T15), None);
+        assert!(places.load(&TX16S_MK3).is_ok());
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn refuses_a_module_for_another_radio() {
+        assert_eq!(check_board(Some("t15"), &T15), Ok(()));
+        // The module might not say.
+        assert_eq!(check_board(None, &T15), Ok(()));
+        let error = check_board(Some("tx16smk3"), &T15).unwrap_err();
+        assert!(error.contains("RadioMaster TX16S MK3"), "{error}");
+        let error = check_board(Some("other"), &TX16S_MK3).unwrap_err();
+        assert!(error.contains("(other)"), "{error}");
     }
 
     /// A folder of its own for one test.
