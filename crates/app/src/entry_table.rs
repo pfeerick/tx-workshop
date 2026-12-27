@@ -10,8 +10,9 @@ use gpui::{
 use gpui_component::{
     ActiveTheme, Icon, IconName, Sizable, h_flex, scroll::ScrollableElement, tag::Tag, v_flex,
 };
-use tx_workshop_model::Part;
+use tx_workshop_model::{CustomCurve, Part};
 
+use crate::curve_drawing;
 use crate::document::Document;
 use crate::entry_form::{EntryForm, Layout};
 use crate::form::{self, Closed};
@@ -36,6 +37,8 @@ pub struct Row {
     /// After the last column.
     pub tags: Vec<String>,
     pub warnings: Vec<String>,
+    /// A small drawing at the end of the row.
+    pub curve: Option<CustomCurve>,
     /// Whether the entry does anything.
     pub used: bool,
     /// The whole entry on one line.
@@ -122,6 +125,14 @@ impl EntryTable {
             let id = SharedString::from(format!("{id}-warning-{number}"));
             form::sign(id, row.warnings.join(" "), cx)
         });
+        let drawing = row.curve.map(|curve| {
+            div()
+                .w(px(44.))
+                .h(px(28.))
+                .mr_2()
+                .flex_none()
+                .child(curve_drawing::drawing(curve, false, cx))
+        });
         // One that takes what is left must not share that with the tags.
         let has_wide = self.page.columns.iter().any(|(_, width)| *width == 0.);
         let form = (self.form.as_ref())
@@ -159,6 +170,7 @@ impl EntryTable {
                             .children(warning)
                             .children(tags),
                     )
+                    .children(drawing)
                     .child(
                         Icon::new(if open {
                             IconName::ChevronUp

@@ -9,8 +9,9 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, Focusable, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, Context, Entity, EventEmitter, Focusable, HitboxBehavior, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, SharedString,
+    Styled, Subscription, Window, canvas, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Sizable,
@@ -21,8 +22,9 @@ use gpui_component::{
     select::{Select, SelectEvent},
     v_flex,
 };
-use tx_workshop_model::{Error, Model, Source, SourceKind, Switch, SwitchKind};
+use tx_workshop_model::{CustomCurve, Error, Model, Source, SourceKind, Switch, SwitchKind};
 
+use crate::curve_drawing;
 use crate::document::{Document, Typing};
 use crate::entry_table::Page;
 use crate::form::{self, Choice, Choices, Closed, hint, labelled, row};
@@ -33,6 +35,8 @@ pub type Change = Box<dyn FnOnce(&mut Model) -> Result<(), Error>>;
 fn boxed(change: impl FnOnce(&mut Model) -> Result<(), Error> + 'static) -> Change {
     Box::new(change)
 }
+
+const NARROW: Pixels = px(56.);
 
 type Parse = Rc<dyn Fn(&str) -> Result<Change, String>>;
 type Pick = Rc<dyn Fn(usize) -> Change>;
@@ -45,6 +49,29 @@ pub struct Layout {
     /// Explanations under the controls.
     pub notes: Vec<String>,
     pub buttons: Vec<Action>,
+    pub drawing: Option<Drawing>,
+}
+
+/// A drawing of a curve, whose points can be dragged.
+pub struct Drawing {
+    curve: CustomCurve,
+    /// Takes the number of a point, and where to put it in percent.
+    move_point: Rc<dyn Fn(usize, i32, i32) -> Change>,
+}
+
+impl Drawing {
+    pub fn new<C>(
+        curve: CustomCurve,
+        move_point: impl Fn(usize, i32, i32) -> C + 'static,
+    ) -> Drawing
+    where
+        C: FnOnce(&mut Model) -> Result<(), Error> + 'static,
+    {
+        Drawing {
+            curve,
+            move_point: Rc::new(move |point, across, up| boxed(move_point(point, across, up))),
+        }
+    }
 }
 
 /// A button that changes the whole entry.
@@ -78,8 +105,8 @@ pub struct Control {
     /// Also tells the controls of a form apart.
     title: &'static str,
     kind: Kind,
-    /// Whether the list has long texts.
-    wide: bool,
+    /// How wide its list or field is.
+    width: Pixels,
 }
 
 #[derive(Clone)]
@@ -124,16 +151,22 @@ impl Control {
 
     /// A list. If `current` isn't in it, the list shows nothing.
     fn new(title: &'static str, kind: Kind) -> Control {
-        Control {
-            title,
-            kind,
-            wide: false,
-        }
+        let width = match kind {
+            Kind::Text { .. } => px(92.),
+            _ => px(180.),
+        };
+        Control { title, kind, width }
     }
 
     /// Gives a list room for long texts.
     pub fn wide(mut self) -> Control {
-        self.wide = true;
+        self.width = px(340.);
+        self
+    }
+
+    /// For one of many small numbers next to each other.
+    pub fn narrow(mut self) -> Control {
+        self.width = NARROW;
         self
     }
 
@@ -311,6 +344,8 @@ pub struct EntryForm {
     errors: BTreeMap<&'static str, SharedString>,
     /// Why the last choice changed nothing.
     refused: Option<SharedString>,
+    /// The point of the drawing that the mouse holds, counted from 0.
+    held: Option<usize>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -332,6 +367,7 @@ impl EntryForm {
             states: BTreeMap::new(),
             errors: BTreeMap::new(),
             refused: None,
+            held: None,
             subscriptions: Vec::new(),
         };
         this.fill(window, cx);
@@ -417,6 +453,95 @@ impl EntryForm {
         cx.notify();
     }
 
+    /// Puts the held point of the drawing at a place in percent.
+    fn drag(&mut self, (across, up): (i32, i32), window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(point), Some(drawing)) = (self.held, &self.layout.drawing) else {
+            return;
+        };
+        let change = (drawing.move_point)(point, across, up);
+        let typing = Typing::Entry(self.page.part, self.number, "drawing");
+        let result = self.document.update(cx, |document, cx| {
+            cx.notify();
+            document.type_text(typing, Ok(change))
+        });
+        self.refused = result.err().map(SharedString::from);
+        self.layout = (self.page.form)(self.document.read(cx), self.number);
+        for control in self.layout.rows.iter().flatten() {
+            if let (Kind::Text { text, .. }, Some(State::Text(input))) =
+                (&control.kind, self.states.get(control.title))
+                && input.read(cx).value() != text.as_str()
+            {
+                let text = text.clone();
+                input.update(cx, |input, cx| input.set_value(text, window, cx));
+                self.errors.remove(control.title);
+            }
+        }
+        cx.notify();
+    }
+
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.held = None;
+        (self.document).update(cx, |document, _| document.stop_typing());
+    }
+
+    fn drawing(&self, drawing: &Drawing, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let form = cx.entity();
+        let curve = drawing.curve.clone();
+        let mouse = canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _| {
+                let area = curve_drawing::inside(bounds);
+                window.on_mouse_event({
+                    let form = form.clone();
+                    move |event: &MouseDownEvent, phase, window, cx| {
+                        if phase.bubble()
+                            && event.button == MouseButton::Left
+                            && hitbox.is_hovered(window)
+                        {
+                            let held = curve_drawing::point_at(&curve, event.position, area);
+                            form.update(cx, |this, _| this.held = held);
+                        }
+                    }
+                });
+                window.on_mouse_event({
+                    let form = form.clone();
+                    move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase.capture() && form.read(cx).held.is_some() {
+                            let place = curve_drawing::percent_at(event.position, area);
+                            form.update(cx, |this, cx| {
+                                // The release can happen outside the window.
+                                if event.pressed_button == Some(MouseButton::Left) {
+                                    this.drag(place, window, cx);
+                                } else {
+                                    this.let_go(cx);
+                                }
+                            });
+                        }
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase.capture()
+                        && event.button == MouseButton::Left
+                        && form.read(cx).held.is_some()
+                    {
+                        form.update(cx, |this, cx| this.let_go(cx));
+                    }
+                });
+            },
+        );
+        div()
+            .relative()
+            .size(px(240.))
+            .flex_none()
+            .debug_selector(|| "drawing".into())
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .child(curve_drawing::drawing(drawing.curve.clone(), true, cx))
+            .child(mouse.absolute().top_0().left_0().size_full())
+    }
+
     /// Makes a change that isn't typed. `title` is the control that it came
     /// from.
     fn change(
@@ -456,7 +581,8 @@ impl EntryForm {
         let element = match (&control.kind, self.states.get(title)?) {
             (Kind::Text { unit, .. }, State::Text(input)) => {
                 let error = self.errors.contains_key(title);
-                form::text_field(input, title, unit, error, cx).into_any_element()
+                form::text_field_of_width(control.width, input, title, unit, error, cx)
+                    .into_any_element()
             }
             (Kind::Choose { check, .. }, State::Choose(list)) => h_flex()
                 .gap_2()
@@ -464,7 +590,7 @@ impl EntryForm {
                 .child(
                     Select::new(list)
                         .small()
-                        .w(px(if control.wide { 340. } else { 180. }))
+                        .w(control.width)
                         .accessibility_label(title),
                 )
                 .children(check.as_ref().map(|check| self.checkbox(title, check, cx)))
@@ -488,7 +614,10 @@ impl Render for EntryForm {
             for control in controls {
                 controls_shown.extend(self.control(control, cx));
             }
-            rows.push(row().children(controls_shown));
+            // Many small ones belong together.
+            let narrow = controls.iter().all(|control| control.width == NARROW);
+            let row = row().when(narrow, |row| row.gap_x_2());
+            rows.push(row.children(controls_shown));
         }
         let notes = self.layout.notes.iter().map(|note| hint(note.clone(), cx));
         let notes: Vec<_> = notes.collect();
@@ -512,12 +641,22 @@ impl Render for EntryForm {
                 }));
             buttons.push(button);
         }
-        form::body(cx)
+        let controls = v_flex()
+            .gap_4()
             .children(rows)
             .when(!notes.is_empty(), |body| {
                 body.child(v_flex().gap_1().children(notes))
             })
-            .children(errors)
+            .children(errors);
+        let drawing = (self.layout.drawing.as_ref()).map(|drawing| self.drawing(drawing, cx));
+        form::body(cx)
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_6()
+                    .child(controls.flex_1().min_w_0())
+                    .children(drawing),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -540,7 +679,7 @@ mod tests {
 
     use super::*;
     use crate::test_card::TestCard;
-    use crate::{flight_modes, global_variables, logical_switches, special_functions};
+    use crate::{curves, flight_modes, global_variables, logical_switches, special_functions};
 
     fn layout(document: &Document, page: &Page, number: u8) -> Layout {
         let layout = (page.form)(document, number);
@@ -590,38 +729,57 @@ mod tests {
 
     /// Forms must only offer what the library takes, also after a choice that
     /// brings other controls.
-    #[test]
-    fn everything_offered_can_be_chosen() {
+    fn check_everything_offered(page: &Page) {
         let card = TestCard::new();
-        for board in ["", "keyLockEnabled: 1\n", "board: tx16smk3\n"] {
+        // Between them, these offer everything.
+        for board in ["", "board: tx16smk3\nkeyLockEnabled: 1\n"] {
             let settings = RadioSettings::from_bytes(board.as_bytes());
-            if board.starts_with("board") {
+            if !board.is_empty() {
                 assert_eq!(settings.radio(), Some(&TX16S_MK3));
             }
-            for page in [
-                &flight_modes::PAGE,
-                &global_variables::PAGE,
-                &logical_switches::PAGE,
-                &special_functions::PAGE,
-            ] {
-                let number = 1;
-                let first = Document::new(card.model(), &settings);
-                for (name, change) in changes(&layout(&first, page, number)) {
-                    let mut document = Document::new(card.model(), &settings);
-                    (document.edit(change)).unwrap_or_else(|e| panic!("{name}: {e}"));
-                    let chosen = document.model().clone();
-                    for (then, change) in changes(&layout(&document, page, number)) {
-                        let mut document = Document::new(chosen.clone(), &settings);
-                        (document.edit(change)).unwrap_or_else(|e| panic!("{name}, {then}: {e}"));
-                        layout(&document, page, number);
-                        assert!(
-                            (page.rows)(&document)
-                                .iter()
-                                .any(|row| row.number == number)
-                        );
-                    }
+            let number = 1;
+            let first = Document::new(card.model(), &settings);
+            for (name, change) in changes(&layout(&first, page, number)) {
+                let mut chosen = first.clone();
+                (chosen.edit(change)).unwrap_or_else(|e| panic!("{name}: {e}"));
+                for (then, change) in changes(&layout(&chosen, page, number)) {
+                    let mut document = chosen.clone();
+                    (document.edit(change)).unwrap_or_else(|e| panic!("{name}, {then}: {e}"));
+                    layout(&document, page, number);
+                    assert!(
+                        (page.rows)(&document)
+                            .iter()
+                            .any(|row| row.number == number)
+                    );
                 }
             }
         }
+    }
+
+    // One test for each page, so that they run at the same time.
+
+    #[test]
+    fn everything_offered_for_curves_can_be_chosen() {
+        check_everything_offered(&curves::PAGE);
+    }
+
+    #[test]
+    fn everything_offered_for_flight_modes_can_be_chosen() {
+        check_everything_offered(&flight_modes::PAGE);
+    }
+
+    #[test]
+    fn everything_offered_for_global_variables_can_be_chosen() {
+        check_everything_offered(&global_variables::PAGE);
+    }
+
+    #[test]
+    fn everything_offered_for_logical_switches_can_be_chosen() {
+        check_everything_offered(&logical_switches::PAGE);
+    }
+
+    #[test]
+    fn everything_offered_for_special_functions_can_be_chosen() {
+        check_everything_offered(&special_functions::PAGE);
     }
 }

@@ -43,6 +43,7 @@ pub enum Typing {
     Entry(Part, u8, &'static str),
 }
 
+#[cfg_attr(test, derive(Clone))]
 pub struct Document {
     model: Model,
     /// The names in the radio's settings.
@@ -197,6 +198,12 @@ impl Document {
             self.typing = Some(typing);
         }
         result
+    }
+
+    /// What is typed next can be undone on its own, even if it is in the same
+    /// field.
+    pub fn stop_typing(&mut self) {
+        self.typing = None;
     }
 
     /// Goes back to before the typing in this field.

@@ -54,6 +54,7 @@ impl OutputEditor {
     ) -> OutputEditor {
         let mut subscriptions = vec![cx.observe(&document, |_, _, cx| cx.notify())];
         let open = document.read(cx);
+        let (curves, current_curve) = form::curve_select(output.curve, &open.described().curves);
         let names = open.source_names().clone();
         let mut sources = form::source_choices(open);
         sources.retain(|choice| matches!(choice.value, SourceKind::GlobalVariable(_)));
@@ -84,8 +85,7 @@ impl OutputEditor {
         let max = value(Field::Max, &output.max, MAX_LIMIT, cx);
         let subtrim = value(Field::Subtrim, &output.subtrim, 0, cx);
 
-        let (choices, current) = form::curve_select(output.curve);
-        let curve = select(choices, current, true, window, cx);
+        let curve = select(curves, current_curve, true, window, cx);
         subscriptions.push(on_choice(&curve, cx, |this: &mut Self, number, cx| {
             let backwards = this.output(cx).is_some_and(|output| output.curve < 0);
             let number = if backwards { -number } else { number };

@@ -12,6 +12,7 @@ Development has just started. The app can already:
 - show the mixes of any model on the card. Choosing one here doesn't change which one is selected on the radio
 - edit, add, move and delete mixes and input lines, and save them without touching any other setting in the file
 - name inputs and outputs, and set each output's limits, subtrim, direction, curve and centre
+- draw curves by dragging their points, and use them in mixes, input lines and outputs
 - edit flight modes with their trims, global variables, logical switches and special functions, with a warning where the radio would do something unexpected
 - ask which version to keep if the radio changed the same part of the model too
 - show the radio's own settings, read-only

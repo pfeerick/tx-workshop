@@ -6,38 +6,19 @@ use gpui::{
     App, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, Styled, Subscription,
     Window, div, prelude::*, px,
 };
-use gpui_component::{Sizable, h_flex, select::Select};
+use gpui_component::{Sizable, select::Select};
 use tx_workshop_model::{
-    Amount, Curve, CurveFunction, INPUTS, InputEdit, InputLine, InputLineId, InputTrim,
-    MAX_INPUT_NAME_BYTES, MAX_INPUT_PERCENT, MAX_SCALE, Model, Side, Source, SourceKind, Switch,
-    SwitchKind,
+    Amount, INPUTS, InputEdit, InputLine, InputLineId, InputTrim, MAX_INPUT_NAME_BYTES,
+    MAX_INPUT_PERCENT, MAX_SCALE, Model, Side, Source, SourceKind, Switch, SwitchKind,
 };
 
+use crate::curve_field::{CurveEvent, CurveField, with_amount};
 use crate::describe;
 use crate::document::{Document, Field, Typing};
 use crate::form::{
     self, Action, Choice, Choices, Closed, Errors, Inputs, ValueEvent, ValueField, hint, labelled,
     on_choice, row, select, with_current,
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CurveKind {
-    Differential,
-    Expo,
-    Function,
-    Custom,
-    Unknown,
-}
-
-fn curve_kind(curve: &Curve) -> CurveKind {
-    match curve {
-        Curve::Differential(_) => CurveKind::Differential,
-        Curve::Expo(_) => CurveKind::Expo,
-        Curve::Function(_) => CurveKind::Function,
-        Curve::Custom(_) => CurveKind::Custom,
-        Curve::Unknown { .. } => CurveKind::Unknown,
-    }
-}
 
 pub struct InputEditor {
     document: Entity<Document>,
@@ -46,11 +27,7 @@ pub struct InputEditor {
     source: Choices<SourceKind>,
     weight: Entity<ValueField>,
     offset: Entity<ValueField>,
-    curve_kind: Choices<CurveKind>,
-    /// How strong a differential or an expo is.
-    curve_value: Entity<ValueField>,
-    curve_function: Choices<CurveFunction>,
-    custom_curve: Choices<i32>,
+    curve: Entity<CurveField>,
     switch: Choices<SwitchKind>,
     trim: Choices<InputTrim>,
     inputs: Inputs,
@@ -132,52 +109,22 @@ impl InputEditor {
         };
         let weight = value(Field::Weight, &line.weight, 100, cx);
         let offset = value(Field::Offset, &line.offset, 0, cx);
-        let amount = match &line.curve {
-            Curve::Differential(amount) | Curve::Expo(amount) => amount.clone(),
-            _ => Amount::Percent(0),
-        };
-        let curve_value = value(Field::Curve, &amount, 0, cx);
 
-        let kinds = vec![
-            Choice::new("Differential", CurveKind::Differential),
-            Choice::new("Expo", CurveKind::Expo),
-            Choice::new("Function", CurveKind::Function),
-            Choice::new("Custom", CurveKind::Custom),
-        ];
-        let kind = curve_kind(&line.curve);
-        let kinds = with_current(kinds, kind, || "Unknown".into());
-        let curve_kind = select(kinds, Some(kind), false, window, cx);
-        subscriptions.push(on_choice(&curve_kind, cx, Self::choose_curve_kind));
-
-        let functions =
-            CurveFunction::ALL.map(|which| Choice::new(describe::function(which), which));
-        let function = match line.curve {
-            Curve::Function(which) => which,
-            _ => CurveFunction::PositiveOnly,
-        };
-        let curve_function = select(functions, Some(function), false, window, cx);
-        subscriptions.push(on_choice(
-            &curve_function,
-            cx,
-            |this: &mut Self, which, cx| {
-                this.set(cx, InputEdit::Curve(Curve::Function(which)));
-            },
-        ));
-
-        let (choices, current) = form::curve_select(match line.curve {
-            Curve::Custom(number) => number,
-            _ => 0,
-        });
-        let custom_curve = select(choices, current, true, window, cx);
-        subscriptions.push(on_choice(
-            &custom_curve,
-            cx,
-            |this: &mut Self, number, cx| {
-                let backwards = this.line(cx).is_some_and(|line| is_backwards(&line.curve));
-                let number = if backwards { -number } else { number };
-                this.set(cx, InputEdit::Curve(Curve::Custom(number)));
-            },
-        ));
+        let id = line.id;
+        let read = move |document: &Document| Some(document.input(id)?.line.curve.clone());
+        let curve = CurveField::new(&document, &line.curve, read, window, cx);
+        subscriptions.push(cx.subscribe(&curve, |this, curve, event, cx| {
+            match event {
+                CurveEvent::Typed(text) => this.type_in(Field::Curve, text, cx),
+                CurveEvent::Chosen(chosen) => {
+                    // The amount is gone or valid now.
+                    this.errors.clear(Field::Curve);
+                    this.set(cx, InputEdit::Curve(chosen.clone()));
+                }
+            }
+            let error = this.errors.has(Field::Curve);
+            curve.update(cx, |curve, cx| curve.set_error(error, cx));
+        }));
 
         let switch = select(switch_choices, current_switch, true, window, cx);
         subscriptions.push(on_choice(&switch, cx, |this: &mut Self, kind, cx| {
@@ -217,10 +164,7 @@ impl InputEditor {
             source,
             weight,
             offset,
-            curve_kind,
-            curve_value,
-            curve_function,
-            custom_curve,
+            curve,
             switch,
             trim,
             inputs,
@@ -260,33 +204,6 @@ impl InputEditor {
         self.errors.clear(Field::InputName);
         self.inputs.set(Field::InputName, name, window, cx);
         cx.notify();
-    }
-
-    fn choose_curve_kind(&mut self, kind: CurveKind, cx: &mut Context<Self>) {
-        let Some(line) = self.line(cx) else { return };
-        if curve_kind(&line.curve) == kind {
-            return;
-        }
-        let amount = match line.curve {
-            Curve::Differential(amount) | Curve::Expo(amount) => amount,
-            _ => self.curve_value.read(cx).value(cx),
-        };
-        let curve = match kind {
-            CurveKind::Differential => Curve::Differential(amount),
-            CurveKind::Expo => Curve::Expo(amount),
-            CurveKind::Function => {
-                let chosen = self.curve_function.read(cx).selected_value().copied();
-                Curve::Function(chosen.unwrap_or(CurveFunction::PositiveOnly))
-            }
-            CurveKind::Custom => {
-                let chosen = self.custom_curve.read(cx).selected_value().copied();
-                Curve::Custom(chosen.unwrap_or(0))
-            }
-            CurveKind::Unknown => return,
-        };
-        // The field that it belongs to is gone or has a valid value now.
-        self.errors.clear(Field::Curve);
-        self.set(cx, InputEdit::Curve(curve));
     }
 
     fn type_in(&mut self, field: Field, text: &str, cx: &mut Context<Self>) {
@@ -340,59 +257,6 @@ impl InputEditor {
                 model.move_input_line(id, input, position)
             });
         }
-    }
-
-    fn curve_field(&self, line: &InputLine, cx: &mut Context<Self>) -> gpui::Div {
-        let kind = Select::new(&self.curve_kind)
-            .small()
-            .w(px(120.))
-            .accessibility_label("Curve");
-        let backwards = is_backwards(&line.curve);
-        let controls = match &line.curve {
-            Curve::Differential(_) | Curve::Expo(_) => {
-                h_flex().gap_2().child(kind).child(self.curve_value.clone())
-            }
-            Curve::Function(_) => h_flex().gap_2().child(kind).child(
-                Select::new(&self.curve_function)
-                    .small()
-                    .w(px(220.))
-                    .accessibility_label("Function"),
-            ),
-            Curve::Custom(number) => {
-                h_flex()
-                    .gap_2()
-                    .items_start()
-                    .child(kind)
-                    .child(form::curve_controls(
-                        &self.custom_curve,
-                        backwards,
-                        *number == 0,
-                        cx.listener(|this, backwards: &bool, _, cx| {
-                            if let Some(Curve::Custom(number)) =
-                                this.line(cx).map(|line| line.curve)
-                            {
-                                let number = number.saturating_abs();
-                                let number = if *backwards { -number } else { number };
-                                this.set(cx, InputEdit::Curve(Curve::Custom(number)));
-                            }
-                        }),
-                    ))
-            }
-            Curve::Unknown { .. } => h_flex().gap_2().child(kind),
-        };
-        let help = match &line.curve {
-            Curve::Differential(Amount::Percent(0)) | Curve::Expo(Amount::Percent(0)) => {
-                "A straight line."
-            }
-            Curve::Differential(_) => {
-                "Above 0, less travel on the negative side. Below 0, less on the positive."
-            }
-            Curve::Expo(_) => "Above 0, the middle is less sensitive. Below 0, more.",
-            Curve::Function(_) => "x is the source's value.",
-            Curve::Custom(_) => "The curve's own shape can't be edited here yet.",
-            Curve::Unknown { .. } => "The app doesn't know this curve. It is kept as it is.",
-        };
-        labelled("Curve, before the weight", controls, cx).child(hint(help, cx))
     }
 }
 
@@ -490,17 +354,12 @@ impl Render for InputEditor {
                     .child(labelled("Weight", self.weight.clone(), cx))
                     .child(labelled("Offset", self.offset.clone(), cx)),
             )
-            .child(row().child(self.curve_field(&line, cx)))
+            .child(row().child(self.curve.clone()))
             .child(row().child(switch).child(modes))
             .child(row().child(trim).child(name).children(scale))
             .children(self.errors.list(cx))
             .child(form::line_actions("Delete line", place, cx, Self::act))
     }
-}
-
-/// Whether the model's own curve is read from right to left.
-fn is_backwards(curve: &Curve) -> bool {
-    matches!(curve, Curve::Custom(number) if *number < 0)
 }
 
 /// Whether the source is a telemetry sensor. The library doesn't have those by
@@ -513,10 +372,7 @@ fn amount_edit(field: Field, amount: Amount, line: &InputLine) -> Option<InputEd
     match (field, &line.curve) {
         (Field::Weight, _) => Some(InputEdit::Weight(amount)),
         (Field::Offset, _) => Some(InputEdit::Offset(amount)),
-        (Field::Curve, Curve::Differential(_)) => {
-            Some(InputEdit::Curve(Curve::Differential(amount)))
-        }
-        (Field::Curve, Curve::Expo(_)) => Some(InputEdit::Curve(Curve::Expo(amount))),
+        (Field::Curve, curve) => with_amount(curve, amount).map(InputEdit::Curve),
         _ => None,
     }
 }

@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, IntoElement, ParentElement, Pixels,
+    Render, SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable,
@@ -19,8 +19,8 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{
-    Amount, CURVES, FLIGHT_MODES, MAX_NAME_BYTES, Model, PartProblem, RadioType, Source,
-    SourceKind, SourceNames, Switch, SwitchKind,
+    Amount, CURVES, CustomCurve, FLIGHT_MODES, MAX_NAME_BYTES, Model, PartProblem, RadioType,
+    Source, SourceKind, SourceNames, Switch, SwitchKind,
 };
 
 use crate::describe;
@@ -145,8 +145,9 @@ pub fn switch_select(
 }
 
 /// The model's own curves, by their number.
-pub fn curve_select(number: i32) -> (Vec<Choice<i32>>, Option<i32>) {
-    let choices = (0..=CURVES).map(|curve| Choice::new(describe::custom_curve(curve), curve));
+pub fn curve_select(number: i32, curves: &[CustomCurve]) -> (Vec<Choice<i32>>, Option<i32>) {
+    let label = |curve| describe::custom_curve(curve, curves);
+    let choices = (0..=CURVES).map(|curve| Choice::new(label(curve), curve));
     let current = number.saturating_abs();
     let choices = with_current(choices.collect(), current, || current.to_string());
     (choices, Some(current))
@@ -286,8 +287,19 @@ pub fn text_field(
     error: bool,
     cx: &App,
 ) -> gpui::Div {
+    text_field_of_width(px(92.), input, title, unit, error, cx)
+}
+
+pub fn text_field_of_width(
+    width: Pixels,
+    input: &Entity<InputState>,
+    title: &'static str,
+    unit: &'static str,
+    error: bool,
+    cx: &App,
+) -> gpui::Div {
     div()
-        .w(px(92.))
+        .w(width)
         .flex_none()
         .debug_selector(move || format!("field-{title}"))
         .child(

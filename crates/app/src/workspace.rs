@@ -43,7 +43,7 @@ use crate::simulator_panel::{PanelEvent, SimulatorPanel};
 use crate::simulator_window::SimulatorWindow;
 use crate::simulators::{Simulators, SimulatorsView};
 use crate::window_place::{Keeper, Which};
-use crate::{flight_modes, global_variables, logical_switches, special_functions};
+use crate::{curves, flight_modes, global_variables, logical_switches, special_functions};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -72,6 +72,7 @@ enum Screen {
     Inputs,
     Mixes,
     Outputs,
+    Curves,
     GlobalVariables,
     LogicalSwitches,
     SpecialFunctions,
@@ -87,6 +88,7 @@ const SCREENS: [(&str, &[(&str, Screen)]); 3] = [
             ("Inputs", Screen::Inputs),
             ("Mixes", Screen::Mixes),
             ("Outputs", Screen::Outputs),
+            ("Curves", Screen::Curves),
         ],
     ),
     (
@@ -1550,6 +1552,7 @@ fn screens(
     cx: &mut Context<MainWindow>,
 ) -> Rc<[(Screen, Box<dyn ModelScreen>)]> {
     let entries = [
+        (Screen::Curves, &curves::PAGE),
         (Screen::FlightModes, &flight_modes::PAGE),
         (Screen::GlobalVariables, &global_variables::PAGE),
         (Screen::LogicalSwitches, &logical_switches::PAGE),
@@ -2168,6 +2171,71 @@ pub(crate) mod tests {
         assert_eq!(card.read(), before);
         let screen = main.read_with(cx, |main, _| main.screen);
         assert_eq!(screen, Screen::SpecialFunctions);
+    }
+
+    #[gpui::test]
+    async fn edits_and_saves_curves(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let original = card.read();
+        let (main, cx) = open(&card, cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+
+        click("screen-Curves", cx);
+        click("curve-1", cx);
+        type_in("field-Name", "Exp", cx);
+        // A short list has no field to search in.
+        let list = cx.debug_bounds("choice-Type").unwrap().center();
+        cx.simulate_click(list, Modifiers::none());
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        type_in("field-Y1", "-80", cx);
+
+        // Drag the middle point, further than the drawing goes.
+        let drawing = cx.debug_bounds("drawing").unwrap();
+        let start = drawing.center();
+        let quarter = drawing.size.width / 8.;
+        let end = gpui::point(start.x + quarter, drawing.top() - px(30.));
+        let none = Modifiers::none();
+        let left = gpui::MouseButton::Left;
+        cx.simulate_mouse_down(start, left, none);
+        cx.simulate_mouse_move(end, left, none);
+        cx.simulate_mouse_up(end, left, none);
+        cx.simulate_mouse_move(start, None, none);
+        cx.run_until_parked();
+        let curve = |main: &Entity<MainWindow>, cx: &mut VisualTestContext| {
+            let document = document(main, cx);
+            document.read_with(cx, |document, _| document.described().curves[0].clone())
+        };
+        let dragged = curve(&main, cx);
+        assert_eq!(dragged.heights, [-80, 0, 100, 0, 0]);
+        let across = dragged.positions.unwrap()[2];
+        assert!((20..=30).contains(&across), "{across}");
+
+        // The fields follow, and typing in one starts from there.
+        type_in("field-Y3", "90", cx);
+        document(&main, cx).update(cx, |document, _| document.undo());
+        assert_eq!(curve(&main, cx).heights[2], 100);
+        // The whole drag is one step.
+        document(&main, cx).update(cx, |document, _| document.undo());
+        assert_eq!(curve(&main, cx).heights[2], 0);
+        document(&main, cx).update(cx, |document, _| document.redo());
+
+        let id = document(&main, cx).read_with(cx, |document, _| {
+            assert!(document.lines()[0].mix.curve.is_none());
+            document.lines()[0].mix.id
+        });
+        document(&main, cx).update(cx, |document, cx| {
+            let edit = MixEdit::Curve(tx_workshop_model::Curve::Custom(1));
+            document.edit(|model| model.edit_mix(id, edit)).unwrap();
+            cx.notify();
+        });
+        save(cx);
+        assert_eq!(card.model().custom_curves()[0].heights[..3], [-80, 0, 100]);
+        document(&main, cx).read_with(cx, |document, _| {
+            let summary = crate::describe::summary(&document.lines()[0]);
+            assert!(summary.contains("Curve CV1 Exp"), "{summary}");
+        });
+        assert_eq!(card.read().lines().next(), original.lines().next());
     }
 
     #[gpui::test]
