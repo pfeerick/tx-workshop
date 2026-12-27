@@ -44,6 +44,7 @@ use crate::simulators::{Simulators, SimulatorsView};
 use crate::transmitter_form::{FormEvent, TransmitterForm};
 use crate::transmitters::{self, Found, Transmitter};
 use crate::window_place::{Keeper, Which};
+use crate::{buttons, checks, model_settings, timers};
 use crate::{curves, flight_modes, global_variables, logical_switches, special_functions};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +72,10 @@ enum Next {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
+    ModelSettings,
+    Timers,
+    Checks,
+    Buttons,
     FlightModes,
     Inputs,
     Mixes,
@@ -83,7 +88,16 @@ enum Screen {
 }
 
 /// The screens in the order of the list at the side.
-const SCREENS: [(&str, &[(&str, Screen)]); 3] = [
+const SCREENS: [(&str, &[(&str, Screen)]); 4] = [
+    (
+        "Model",
+        &[
+            ("Model settings", Screen::ModelSettings),
+            ("Timers", Screen::Timers),
+            ("Pre-start checks", Screen::Checks),
+            ("Customizable switches", Screen::Buttons),
+        ],
+    ),
     (
         "Controls",
         &[
@@ -107,7 +121,7 @@ const SCREENS: [(&str, &[(&str, Screen)]); 3] = [
 
 /// Next to the simulator in a small window, a table scrolls sideways.
 const SMALLEST_TABLE: Pixels = px(720.);
-const SIDE_LIST_WIDTH: Pixels = px(148.);
+const SIDE_LIST_WIDTH: Pixels = px(184.);
 
 /// A table of a part of the model, with a form to edit it.
 trait ModelScreen {
@@ -1710,6 +1724,10 @@ fn screens(
     cx: &mut Context<MainWindow>,
 ) -> Rc<[(Screen, Box<dyn ModelScreen>)]> {
     let entries = [
+        (Screen::ModelSettings, &model_settings::PAGE),
+        (Screen::Timers, &timers::PAGE),
+        (Screen::Checks, &checks::PAGE),
+        (Screen::Buttons, &buttons::PAGE),
         (Screen::Curves, &curves::PAGE),
         (Screen::FlightModes, &flight_modes::PAGE),
         (Screen::GlobalVariables, &global_variables::PAGE),

@@ -308,7 +308,7 @@ impl SimulatorPanel {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("The radio has the same mixes, inputs and outputs as the table.")
+                    .child("The radio has the same settings as the tables.")
                     .into_any_element(),
             ),
             Sync::NotEditable => Some(

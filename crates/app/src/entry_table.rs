@@ -45,6 +45,21 @@ pub struct Row {
     pub summary: String,
 }
 
+impl Row {
+    /// For a group of settings: its label, and what it says now.
+    pub fn setting(number: u8, label: String, text: String) -> Row {
+        Row {
+            number,
+            summary: format!("{label}: {text}"),
+            cells: vec![label, text],
+            tags: Vec::new(),
+            warnings: Vec::new(),
+            curve: None,
+            used: true,
+        }
+    }
+}
+
 pub struct EntryTable {
     document: Entity<Document>,
     page: &'static Page,

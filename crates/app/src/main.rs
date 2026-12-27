@@ -7,6 +7,8 @@
 )]
 
 mod app;
+mod buttons;
+mod checks;
 mod curve_drawing;
 mod curve_field;
 mod curves;
@@ -23,6 +25,7 @@ mod logical_switches;
 mod mix_editor;
 mod mix_table;
 mod model_picker;
+mod model_settings;
 mod number;
 mod output_editor;
 mod output_table;
@@ -37,6 +40,7 @@ mod simulators;
 mod special_functions;
 #[cfg(test)]
 mod test_card;
+mod timers;
 mod times;
 mod transmitter_form;
 mod transmitters;
