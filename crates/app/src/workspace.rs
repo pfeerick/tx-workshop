@@ -7,11 +7,11 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, IntoElement, ParentElement, PathPromptOptions,
-    Pixels, PromptButton, PromptLevel, Render, SharedString, Styled, Subscription, Window, div,
-    prelude::*, px,
+    Pixels, PromptButton, PromptLevel, Render, SharedString, Styled, Subscription, Window,
+    WindowHandle, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, Theme, WindowExt,
+    ActiveTheme, Disableable, Icon, IconName, Root, Selectable, Sizable, Theme, WindowExt,
     button::{Button, ButtonVariants},
     dialog::DialogFooter,
     h_flex,
@@ -27,7 +27,7 @@ use tx_workshop_model::{
     SaveOutcome,
 };
 
-use crate::app::APP_NAME;
+use crate::app::{APP_NAME, open_window};
 use crate::describe;
 use crate::document::Document;
 use crate::entry_table::EntryTable;
@@ -40,7 +40,9 @@ use crate::recent::{self, Recent};
 use crate::session::{Places, RadioChanges};
 use crate::settings_view::SettingsView;
 use crate::simulator_panel::{PanelEvent, SimulatorPanel};
+use crate::simulator_window::SimulatorWindow;
 use crate::simulators::{Simulators, SimulatorsView};
+use crate::window_place::{Keeper, Which};
 use crate::{flight_modes, global_variables, logical_switches, special_functions};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +214,9 @@ pub struct MainWindow {
     screen: Screen,
     simulator: Entity<SimulatorPanel>,
     simulator_shown: bool,
+    /// The simulator's own window, while it has one.
+    simulator_window: Option<WindowHandle<Root>>,
+    _place: Entity<Keeper>,
     simulators: Entity<Simulators>,
     loading: bool,
     saving: bool,
@@ -258,6 +263,8 @@ impl MainWindow {
             screen: Screen::Mixes,
             simulator,
             simulator_shown: false,
+            simulator_window: None,
+            _place: cx.new(|cx| Keeper::new(Which::Main, window, cx)),
             simulators,
             loading: false,
             saving: false,
@@ -396,6 +403,8 @@ impl MainWindow {
             Command::Quit => {
                 if self.may_leave(Next::Quit, window, cx) {
                     cx.quit();
+                } else {
+                    window.activate_window();
                 }
             }
         }
@@ -653,6 +662,7 @@ impl MainWindow {
             return false;
         };
         self.screen = screen;
+        window.activate_window();
         let text = format!("Correct the value marked in red first. {result}");
         window.push_notification(Notification::error(text), cx);
         cx.notify();
@@ -753,6 +763,8 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         let Some(open) = self.model() else { return };
+        // The question can come from the simulator's own window.
+        window.activate_window();
         let table = open.document.read(cx).model();
         let mut parts = changes.parts.clone();
         parts.retain(|part| !table.has_same_part(*part, &changes.model));
@@ -906,8 +918,68 @@ impl MainWindow {
             PanelEvent::Send => self.send_to_radio(None, window, cx),
             PanelEvent::Use(changes) => self.use_radio_changes(changes, window, cx),
             PanelEvent::Compare(changes) => self.ask_about_radio(changes, window, cx),
-            PanelEvent::ShowSimulators => self.show_simulators(window, cx),
+            PanelEvent::ShowSimulators => {
+                window.activate_window();
+                self.show_simulators(window, cx);
+            }
+            PanelEvent::PopOut => self.pop_out_simulator(window, cx),
+            PanelEvent::PutBack => {
+                let own_window = self.simulator_window;
+                self.put_simulator_back(window, cx);
+                if let Some(own_window) = own_window {
+                    let _ = own_window.update(cx, |_, window, _| window.remove_window());
+                }
+            }
         }
+    }
+
+    /// Moves the simulated radio to a window of its own.
+    fn pop_out_simulator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.simulator.clone();
+        if panel.read(cx).has_own_window {
+            return;
+        }
+        // From here on, the main window doesn't show it any more.
+        panel.update(cx, |panel, cx| panel.move_to(true, window, cx));
+        cx.notify();
+        let (main, main_window) = (cx.weak_entity(), window.window_handle());
+        let shown = panel.clone();
+        let opening = open_window(
+            Which::Simulator,
+            "Simulated radio",
+            cx,
+            move |window, cx| {
+                shown.update(cx, |panel, cx| panel.move_to(true, window, cx));
+                // Closing the window puts the radio back, and doesn't switch it off.
+                window.on_window_should_close(cx, move |_, cx| {
+                    let _ = main_window.update(cx, |_, window, cx| {
+                        let _ = main.update(cx, |main, cx| main.put_simulator_back(window, cx));
+                    });
+                    true
+                });
+                SimulatorWindow::new(shown, window, cx)
+            },
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = opening.await;
+            let _ = this.update_in(cx, |this, window, cx| match opened {
+                Ok(own_window) => this.simulator_window = Some(own_window),
+                Err(error) => {
+                    this.put_simulator_back(window, cx);
+                    let text = format!("The window couldn't be opened: {error:#}");
+                    window.push_notification(Notification::error(text), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn put_simulator_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.simulator_window = None;
+        self.simulator_shown = true;
+        self.simulator
+            .update(cx, |panel, cx| panel.move_to(false, window, cx));
+        cx.notify();
     }
 
     fn send_to_radio(
@@ -1069,6 +1141,7 @@ impl MainWindow {
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_changes = self.has_changes(cx);
+        let has_own_window = self.simulator.read(cx).has_own_window;
         let (can_undo, can_redo) = self.model().map_or((false, false), |model| {
             let document = model.document.read(cx);
             (document.can_undo(), document.can_redo())
@@ -1097,9 +1170,13 @@ impl MainWindow {
                     .small()
                     .outline()
                     .label("Simulator")
-                    .selected(self.simulator_shown)
+                    .selected(self.simulator_shown || has_own_window)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.simulator_shown = !this.simulator_shown;
+                        if let Some(own_window) = this.simulator_window {
+                            let _ = own_window.update(cx, |_, window, _| window.activate_window());
+                        } else {
+                            this.simulator_shown = !this.simulator_shown;
+                        }
                         cx.notify();
                     })),
             )
@@ -1435,6 +1512,7 @@ impl Render for MainWindow {
             },
         };
         let is_open = self.open.is_some();
+        let has_own_window = self.simulator.read(cx).has_own_window;
 
         v_flex()
             .size_full()
@@ -1450,7 +1528,7 @@ impl Render for MainWindow {
                     .items_stretch()
                     .when(is_open, |row| row.child(self.side_list(cx)))
                     .child(div().flex_1().min_w_0().child(content))
-                    .when(is_open && self.simulator_shown, |row| {
+                    .when(is_open && self.simulator_shown && !has_own_window, |row| {
                         row.child(self.simulator.clone())
                     }),
             )
@@ -1497,7 +1575,6 @@ fn sentence(error: &Error) -> SharedString {
 #[cfg(test)]
 pub(crate) mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
-    use gpui_component::Root;
     use tx_workshop_model::{Amount, Limit, MixEdit, OutputEdit};
 
     use super::*;
@@ -1512,6 +1589,7 @@ pub(crate) mod tests {
                     modules: "/no/such/folder".into(),
                     cache: "/no/such/folder".into(),
                     recent: "/no/such/folder/recent.txt".into(),
+                    windows: "/no/such/folder/windows.txt".into(),
                 });
             }
             crate::app::set_up(cx);
@@ -1705,6 +1783,7 @@ pub(crate) mod tests {
                 modules: place.join("modules"),
                 cache: place.join("cache"),
                 recent: list.clone(),
+                windows: place.join("windows.txt"),
             });
         });
         let gone = place.join("gone");
@@ -1964,6 +2043,53 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    #[gpui::test]
+    async fn the_simulator_can_have_its_own_window(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (main, cx) = open(&card, cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        let panel = simulator(&main, cx);
+        cx.run_until_parked();
+        let own_window = |cx: &mut VisualTestContext| {
+            assert_eq!(cx.windows().len(), 2);
+            assert!(panel.read_with(cx, |panel, _| panel.has_own_window));
+            let own_window = main.read_with(cx, |main, _| main.simulator_window);
+            VisualTestContext::from_window(own_window.unwrap().into(), cx)
+        };
+        let is_back = |cx: &mut VisualTestContext| {
+            assert_eq!(cx.windows().len(), 1);
+            assert!(!panel.read_with(cx, |panel, _| panel.has_own_window));
+            assert!(main.read_with(cx, |main, _| main.simulator_window.is_none()));
+            assert!(cx.debug_bounds("move-simulator").is_some());
+        };
+
+        click("move-simulator", cx);
+        let mut other = own_window(cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("move-simulator").is_none());
+        // Closing the window puts the panel back.
+        assert!(other.simulate_close());
+        other.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        is_back(cx);
+
+        // So does its button.
+        click("move-simulator", cx);
+        let mut other = own_window(cx);
+        other.simulate_resize(gpui::size(px(500.), px(700.)));
+        click("move-simulator", &mut other);
+        cx.run_until_parked();
+        is_back(cx);
+
+        // The app's shortcuts work in both windows.
+        click("move-simulator", cx);
+        let mut other = own_window(cx);
+        set_first_weight(&main, 33, cx);
+        other.dispatch_action(crate::app::Undo);
+        cx.run_until_parked();
+        assert_ne!(weights(&main, cx)[0], "33%");
     }
 
     /// Chooses the first item of a list that has this text in it.

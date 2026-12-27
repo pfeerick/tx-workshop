@@ -26,6 +26,8 @@ const WIDTH: Pixels = px(512.);
 const NARROW_WIDTH: Pixels = px(380.);
 /// Below this, the table needs the room more.
 const WIDE_WINDOW: Pixels = px(1180.);
+/// The most of the window's height that the radio's screen takes.
+const SCREEN_PART: f32 = 0.6;
 const PAD: Pixels = px(116.);
 const HANDLE: Pixels = px(18.);
 /// Scrolling this far turns the radio's wheel by one step.
@@ -46,13 +48,23 @@ fn key_for(name: &str, radio: &RadioType) -> Option<Key> {
 impl Render for SimulatorPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wide = window.viewport_size().width >= WIDE_WINDOW;
-        let width = if wide { WIDTH } else { NARROW_WIDTH };
+        let room = window.viewport_size();
+        let width = match (self.has_own_window, wide) {
+            (true, _) => room.width,
+            (false, true) => WIDTH,
+            (false, false) => NARROW_WIDTH,
+        };
+        // In a wide window, leave room for the controls below the screen.
+        let (across, down) = self.hardware.radio.screen;
+        let tallest = room.height * SCREEN_PART;
+        let screen_width = (width - px(32.)).min(tallest * (f32::from(across) / f32::from(down)));
         let error = self.error.clone().map(|error| note(error, true, cx));
         let (top, rest) = if self.is_ready(cx) {
-            let top = v_flex()
-                .gap_3()
-                .children(self.sync_note(cx))
-                .child(self.radio_screen(width - px(32.), cx));
+            let top = v_flex().gap_3().children(self.sync_note(cx)).child(
+                h_flex()
+                    .justify_center()
+                    .child(self.radio_screen(screen_width, cx)),
+            );
             let rest = v_flex()
                 .gap_3()
                 .child(self.keys(cx))
@@ -69,8 +81,9 @@ impl Render for SimulatorPanel {
             .w(width)
             .flex_none()
             .h_full()
-            .border_l_1()
-            .border_color(cx.theme().border)
+            .when(!self.has_own_window, |panel| {
+                panel.border_l_1().border_color(cx.theme().border)
+            })
             .child(self.header(cx))
             // The screen stays in view. It also couldn't use the mouse wheel
             // inside the part that scrolls, which takes the wheel for itself.
@@ -147,6 +160,30 @@ impl SimulatorPanel {
                         })),
                 )
             })
+            .child(self.move_button(cx))
+    }
+
+    /// Moves the panel to its own window, or back.
+    fn move_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (icon, label, event) = if self.has_own_window {
+            let label = "Put it back in the main window";
+            ("icons/picture-in-picture-2.svg", label, PanelEvent::PutBack)
+        } else {
+            let label = "Show it in its own window";
+            (
+                "icons/square-arrow-out-up-right.svg",
+                label,
+                PanelEvent::PopOut,
+            )
+        };
+        Button::new("move-simulator")
+            .debug_selector(|| "move-simulator".into())
+            .small()
+            .ghost()
+            .icon(Icon::empty().path(icon))
+            .accessibility_label(label)
+            .tooltip(label)
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
     }
 
     /// What to do before a radio of this type can be simulated.
