@@ -3,6 +3,7 @@
 //! The radios that the app knows. Everything that differs from one type of
 //! radio to another is described here, once.
 
+use crate::module_type::{ModuleSupport, ModuleType};
 use crate::names::{
     KNOB_POSITIONS, Knob, Position, Stick, Switch, SwitchKind, SwitchLetter, TrimButton,
 };
@@ -130,6 +131,8 @@ pub struct RadioType {
     pub keys: &'static [(&'static str, u8)],
     /// The width and height of the screen.
     pub screen: (u16, u16),
+    /// What it has for transmitter modules.
+    pub modules: ModuleSupport,
     /// Where its simulator module can be downloaded.
     pub simulator_address: &'static str,
 }
@@ -181,11 +184,26 @@ pub struct Hardware {
     pub radio: &'static RadioType,
     /// Whether the settings let the radio lock its keys.
     pub has_key_lock: bool,
+    /// The built-in transmitter module that the settings say there is. `None`
+    /// for one that this library doesn't know.
+    /// [`Hardware::internal_module`] says whether a model can turn it on.
+    pub built_in_module: Option<ModuleType>,
+    /// Whether the settings give an AUX port to the module in the bay.
+    pub(crate) has_module_on_aux_port: bool,
     switches: Vec<SwitchType>,
     /// In the order of the radio's knobs.
     knobs: Vec<KnobType>,
     /// From FL1 on. `None` for one that no knob or slider works.
     flex_switches: Vec<SwitchType>,
+}
+
+/// The settings for [`Hardware`] that don't belong to a control.
+#[derive(Default)]
+pub(crate) struct OtherSettings {
+    pub has_key_lock: bool,
+    /// `internalModule`, if the file has it.
+    pub internal_module: Option<String>,
+    pub has_module_on_aux_port: bool,
 }
 
 impl Hardware {
@@ -194,7 +212,7 @@ impl Hardware {
     pub(crate) fn new(
         radio: &'static RadioType,
         setting: impl Fn(&str, &str, &str) -> Option<String>,
-        has_key_lock: bool,
+        others: OtherSettings,
     ) -> Hardware {
         let switch_type = |name: &str| SwitchType::parse(&setting("switchConfig", name, "type")?);
         let switches = (SwitchLetter::ALL.iter().zip(radio.switches))
@@ -221,7 +239,12 @@ impl Hardware {
             .collect();
         Hardware {
             radio,
-            has_key_lock,
+            has_key_lock: others.has_key_lock,
+            built_in_module: match others.internal_module {
+                Some(name) => ModuleType::read(&name, ""),
+                None => radio.modules.usual_internal,
+            },
+            has_module_on_aux_port: others.has_module_on_aux_port,
             switches,
             knobs,
             flex_switches,
@@ -343,7 +366,7 @@ mod tests {
                 _ => None,
             }
         };
-        let hardware = Hardware::new(&TX16S_MK3, settings("SL1"), false);
+        let hardware = Hardware::new(&TX16S_MK3, settings("SL1"), OtherSettings::default());
         let flex: Vec<_> = hardware.flex_switches().collect();
         assert_eq!(flex, [(1, SwitchType::TwoPositions)]);
         assert_eq!(hardware.knob_type(2), KnobType::Switch);
@@ -354,10 +377,10 @@ mod tests {
         };
         assert_eq!((count("FL1"), count("FL2")), (2, 0));
 
-        let hardware = Hardware::new(&TX16S_MK3, settings(""), false);
+        let hardware = Hardware::new(&TX16S_MK3, settings(""), OtherSettings::default());
         assert_eq!(hardware.flex_switches().count(), 0);
         // A T15 has none.
-        let hardware = Hardware::new(&T15, settings("SL1"), false);
+        let hardware = Hardware::new(&T15, settings("SL1"), OtherSettings::default());
         assert_eq!(hardware.flex_switches().count(), 0);
     }
 }
