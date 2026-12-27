@@ -2,7 +2,8 @@
 
 //! Reads and edits a radio's SD card for TX Workshop.
 //!
-//! - [`Card`] opens an SD card folder and finds the selected model.
+//! - [`Card`] opens an SD card folder and finds the selected model. It also
+//!   creates, copies, deletes and restores models.
 //! - [`Model`] reads a model's mixes, inputs, outputs, curves, flight modes,
 //!   global variables, logical switches, special functions, timers, main
 //!   settings, telemetry, transmitter modules and trainer, edits them, and
@@ -16,6 +17,7 @@
 mod amount;
 mod button;
 mod card;
+mod card_models;
 mod codes;
 mod curve;
 mod custom_curve;
@@ -52,6 +54,7 @@ pub use button::{
     BUTTON_GROUPS, Button, ButtonEdit, ButtonKind, ButtonStart, MAX_BUTTON_NAME_BYTES,
 };
 pub use card::{Card, ModelEntry};
+pub use card_models::{ModelCopy, NewModel};
 pub use curve::{CURVES, Curve, CurveFunction};
 pub use custom_curve::{
     CURVE_SLOPES, CustomCurve, CustomCurveEdit, MAX_CURVE_NAME_BYTES, MAX_CURVE_NUMBERS,

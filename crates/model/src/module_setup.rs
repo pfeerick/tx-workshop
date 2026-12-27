@@ -640,6 +640,14 @@ impl ModuleSetup {
         }
     }
 
+    /// Whether receivers of the one can also belong to the other, if they have the
+    /// same number.
+    pub(crate) fn shares_receivers_with(&self, other: &ModuleSetup) -> bool {
+        self.receivers().is_some()
+            && self.kind == other.kind
+            && self.protocol_number() == other.protocol_number()
+    }
+
     /// The numbers that its receiver can have. `None` if it has none.
     pub fn receivers(&self) -> Option<RangeInclusive<i32>> {
         let highest = match self.module_type()? {

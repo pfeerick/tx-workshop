@@ -61,6 +61,7 @@ pub struct RadioSettings {
     board: Option<String>,
     version: Option<String>,
     stick_mode: Option<u8>,
+    channel_order: Option<u8>,
     names: SourceNames,
     hardware: Hardware,
 }
@@ -141,6 +142,7 @@ impl RadioSettings {
             stick_mode: text("stickMode")
                 .and_then(|mode| mode.parse().ok())
                 .filter(|mode| *mode < 4),
+            channel_order: text("templateSetup").and_then(|order| order.parse().ok()),
             names: SourceNames::new(
                 radio,
                 (in_each(&lines, &nodes, "switchConfig", "name"))
@@ -198,6 +200,12 @@ impl RadioSettings {
     /// What the sticks control, from 0 for mode 1 to 3 for mode 4.
     pub fn stick_mode(&self) -> Option<u8> {
         self.stick_mode
+    }
+
+    /// The order of the sticks on the first channels of a new model: a place in
+    /// [`NewCard::channel_orders`](crate::NewCard::channel_orders).
+    pub fn channel_order(&self) -> Option<u8> {
+        self.channel_order
     }
 
     /// The names that the person gave the switches, buttons, knobs and sticks.
