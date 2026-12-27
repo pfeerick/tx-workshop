@@ -1,0 +1,645 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The names that model files use for sources and switches.
+//!
+//! A name this library doesn't know is kept exactly as it is written.
+
+use std::fmt;
+
+/// What is known about a name on the Jumper T15.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Support {
+    Available,
+    /// Belongs to a control that the T15 doesn't have. The radio replaces it
+    /// with `NONE` when it next saves the model, so warn about it.
+    MissingOnT15,
+    /// Not a name this library knows. Show it as it is.
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Stick {
+    Rudder,
+    Elevator,
+    Throttle,
+    Aileron,
+}
+
+impl Stick {
+    pub const ALL: [Stick; 4] = [
+        Stick::Rudder,
+        Stick::Elevator,
+        Stick::Throttle,
+        Stick::Aileron,
+    ];
+
+    fn code(self) -> &'static str {
+        match self {
+            Stick::Rudder => "Rud",
+            Stick::Elevator => "Ele",
+            Stick::Throttle => "Thr",
+            Stick::Aileron => "Ail",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Stick::Rudder => "Rudder",
+            Stick::Elevator => "Elevator",
+            Stick::Throttle => "Throttle",
+            Stick::Aileron => "Aileron",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SwitchLetter {
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+}
+
+impl SwitchLetter {
+    pub const ALL: [SwitchLetter; 6] = [
+        SwitchLetter::A,
+        SwitchLetter::B,
+        SwitchLetter::C,
+        SwitchLetter::D,
+        SwitchLetter::E,
+        SwitchLetter::F,
+    ];
+
+    /// SE and SF have no middle position.
+    pub fn has_middle(self) -> bool {
+        !matches!(self, SwitchLetter::E | SwitchLetter::F)
+    }
+}
+
+/// What a mix, a weight or an offset takes its value from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Source {
+    /// Written as a `!` in front of the name.
+    pub inverted: bool,
+    pub kind: SourceKind,
+}
+
+/// Numbers are as in the file: inputs, channels, global variables and trainer
+/// channels count from 0, everything else from 1.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SourceKind {
+    None,
+    Input(u8),
+    Stick(Stick),
+    /// S1 or S2.
+    Knob(u8),
+    Min,
+    Max,
+    Switch(SwitchLetter),
+    /// SW1 to SW6.
+    Button(u8),
+    /// Which button of group 1 is on.
+    ButtonGroup,
+    Trim(u8),
+    Channel(u8),
+    GlobalVariable(u8),
+    LogicalSwitch(u8),
+    Trainer(u8),
+    /// Helicopter swash.
+    Cyclic(u8),
+    Unknown(String),
+}
+
+impl From<SourceKind> for Source {
+    fn from(kind: SourceKind) -> Self {
+        Source {
+            inverted: false,
+            kind,
+        }
+    }
+}
+
+impl Source {
+    pub const NONE: Source = Source {
+        inverted: false,
+        kind: SourceKind::None,
+    };
+
+    /// Reads a name from a file. This never fails: see [`SourceKind::Unknown`].
+    pub fn parse(text: &str) -> Source {
+        let (inverted, name) = split_inverted(text);
+        Source {
+            inverted,
+            kind: SourceKind::parse(name),
+        }
+    }
+
+    /// Reads a source used as a weight or offset, where older files can write
+    /// `GV1` or `-GV1` for a global variable.
+    pub(crate) fn parse_amount(text: &str) -> Source {
+        let (inverted, name) = match text.strip_prefix('-') {
+            Some(name) => (true, name),
+            None => (false, text),
+        };
+        match name.strip_prefix("GV").and_then(|n| number(n, 1, 9)) {
+            Some(n) => Source {
+                inverted,
+                kind: SourceKind::GlobalVariable(n - 1),
+            },
+            None => Source::parse(text),
+        }
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.kind == SourceKind::None
+    }
+
+    pub fn support(&self) -> Support {
+        let SourceKind::Unknown(name) = &self.kind else {
+            return Support::Available;
+        };
+        let missing = missing_switch(name).is_some_and(str::is_empty)
+            || ["SL", "P", "T", "SW"]
+                .iter()
+                .any(|p| name.strip_prefix(p).is_some_and(is_index));
+        if missing {
+            Support::MissingOnT15
+        } else {
+            Support::Unknown
+        }
+    }
+
+    /// A short readable name, such as `CH3` or `!GV1`.
+    ///
+    /// Inputs show as `I1`. Use [`Model::source_label`](crate::Model::source_label)
+    /// to show their names instead.
+    pub fn label(&self) -> String {
+        let name = match &self.kind {
+            SourceKind::None => "None".to_owned(),
+            SourceKind::Input(n) => format!("I{}", n + 1),
+            SourceKind::Stick(stick) => stick.label().to_owned(),
+            SourceKind::Knob(n) => format!("S{n}"),
+            SourceKind::Trainer(n) => format!("Trainer {}", n + 1),
+            SourceKind::ButtonGroup => "Button group 1".to_owned(),
+            SourceKind::Trim(n) => format!("Trim {n}"),
+            SourceKind::Channel(n) => format!("CH{}", n + 1),
+            SourceKind::GlobalVariable(n) => format!("GV{}", n + 1),
+            SourceKind::LogicalSwitch(n) => format!("L{n}"),
+            SourceKind::Min
+            | SourceKind::Max
+            | SourceKind::Switch(_)
+            | SourceKind::Button(_)
+            | SourceKind::Cyclic(_)
+            | SourceKind::Unknown(_) => self.kind.to_string(),
+        };
+        if self.inverted {
+            format!("!{name}")
+        } else {
+            name
+        }
+    }
+
+    pub(crate) fn is_writable(&self) -> bool {
+        let name = self.to_string();
+        Source::parse(&name) == *self && is_writable_name(&name)
+    }
+}
+
+impl SourceKind {
+    fn parse(name: &str) -> SourceKind {
+        let numbered =
+            |prefix: &str, low, high| name.strip_prefix(prefix).and_then(|n| number(n, low, high));
+        let called = |prefix: &str, low, high| {
+            name.strip_prefix(prefix)
+                .and_then(|n| n.strip_prefix('('))
+                .and_then(|n| n.strip_suffix(')'))
+                .and_then(|n| number(n, low, high))
+        };
+        match name {
+            "NONE" => return SourceKind::None,
+            "MIN" => return SourceKind::Min,
+            "MAX" => return SourceKind::Max,
+            "GR1" => return SourceKind::ButtonGroup,
+            _ => {}
+        }
+        if let Some(stick) = Stick::ALL.into_iter().find(|s| s.code() == name) {
+            return SourceKind::Stick(stick);
+        }
+        if let Some((letter, "")) = switch_letter(name) {
+            return SourceKind::Switch(letter);
+        }
+        numbered("I", 0, 31)
+            .map(SourceKind::Input)
+            .or_else(|| numbered("P", 1, 2).map(SourceKind::Knob))
+            .or_else(|| numbered("SW", 1, 6).map(SourceKind::Button))
+            .or_else(|| numbered("T", 1, 4).map(SourceKind::Trim))
+            .or_else(|| numbered("CYC", 1, 3).map(SourceKind::Cyclic))
+            .or_else(|| called("ch", 0, 31).map(SourceKind::Channel))
+            .or_else(|| called("gv", 0, 8).map(SourceKind::GlobalVariable))
+            .or_else(|| called("ls", 1, 64).map(SourceKind::LogicalSwitch))
+            .or_else(|| called("tr", 0, 15).map(SourceKind::Trainer))
+            .unwrap_or_else(|| SourceKind::Unknown(name.to_owned()))
+    }
+}
+
+/// Writes the name as it is in a file.
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.inverted {
+            f.write_str("!")?;
+        }
+        self.kind.fmt(f)
+    }
+}
+
+impl fmt::Display for SourceKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SourceKind::None => f.write_str("NONE"),
+            SourceKind::Input(n) => write!(f, "I{n}"),
+            SourceKind::Stick(stick) => f.write_str(stick.code()),
+            SourceKind::Knob(n) => write!(f, "P{n}"),
+            SourceKind::Min => f.write_str("MIN"),
+            SourceKind::Max => f.write_str("MAX"),
+            SourceKind::Switch(letter) => write!(f, "S{letter:?}"),
+            SourceKind::Button(n) => write!(f, "SW{n}"),
+            SourceKind::ButtonGroup => f.write_str("GR1"),
+            SourceKind::Trim(n) => write!(f, "T{n}"),
+            SourceKind::Channel(n) => write!(f, "ch({n})"),
+            SourceKind::GlobalVariable(n) => write!(f, "gv({n})"),
+            SourceKind::LogicalSwitch(n) => write!(f, "ls({n})"),
+            SourceKind::Trainer(n) => write!(f, "tr({n})"),
+            SourceKind::Cyclic(n) => write!(f, "CYC{n}"),
+            SourceKind::Unknown(name) => f.write_str(name),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Position {
+    Up,
+    Middle,
+    Down,
+}
+
+/// One direction of a trim button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TrimButton {
+    RudderLeft,
+    RudderRight,
+    ElevatorDown,
+    ElevatorUp,
+    ThrottleDown,
+    ThrottleUp,
+    AileronLeft,
+    AileronRight,
+}
+
+impl TrimButton {
+    pub const ALL: [TrimButton; 8] = [
+        TrimButton::RudderLeft,
+        TrimButton::RudderRight,
+        TrimButton::ElevatorDown,
+        TrimButton::ElevatorUp,
+        TrimButton::ThrottleDown,
+        TrimButton::ThrottleUp,
+        TrimButton::AileronLeft,
+        TrimButton::AileronRight,
+    ];
+
+    fn code(self) -> &'static str {
+        match self {
+            TrimButton::RudderLeft => "TrimRudLeft",
+            TrimButton::RudderRight => "TrimRudRight",
+            TrimButton::ElevatorDown => "TrimEleDown",
+            TrimButton::ElevatorUp => "TrimEleUp",
+            TrimButton::ThrottleDown => "TrimThrDown",
+            TrimButton::ThrottleUp => "TrimThrUp",
+            TrimButton::AileronLeft => "TrimAilLeft",
+            TrimButton::AileronRight => "TrimAilRight",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            TrimButton::RudderLeft => "Rudder trim left",
+            TrimButton::RudderRight => "Rudder trim right",
+            TrimButton::ElevatorDown => "Elevator trim down",
+            TrimButton::ElevatorUp => "Elevator trim up",
+            TrimButton::ThrottleDown => "Throttle trim down",
+            TrimButton::ThrottleUp => "Throttle trim up",
+            TrimButton::AileronLeft => "Aileron trim left",
+            TrimButton::AileronRight => "Aileron trim right",
+        }
+    }
+}
+
+/// The condition that turns a mix on.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Switch {
+    /// "Not", written as a `!` in front of the name.
+    pub inverted: bool,
+    pub kind: SwitchKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SwitchKind {
+    /// No condition: the mix is always on.
+    None,
+    On,
+    Position(SwitchLetter, Position),
+    /// One of SW1 to SW6, counted from 1, while it is on or off.
+    Button {
+        number: u8,
+        on: bool,
+    },
+    /// Counted from 1.
+    Logical(u8),
+    /// Counted from 0.
+    FlightMode(u8),
+    Trim(TrimButton),
+    Unknown(String),
+}
+
+impl From<SwitchKind> for Switch {
+    fn from(kind: SwitchKind) -> Self {
+        Switch {
+            inverted: false,
+            kind,
+        }
+    }
+}
+
+impl Switch {
+    pub const NONE: Switch = Switch {
+        inverted: false,
+        kind: SwitchKind::None,
+    };
+
+    /// Reads a name from a file. This never fails: see [`SwitchKind::Unknown`].
+    pub fn parse(text: &str) -> Switch {
+        let (inverted, name) = split_inverted(text);
+        Switch {
+            inverted,
+            kind: SwitchKind::parse(name),
+        }
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.kind == SwitchKind::None
+    }
+
+    pub fn support(&self) -> Support {
+        let SwitchKind::Unknown(name) = &self.kind else {
+            return Support::Available;
+        };
+        let missing_button = || {
+            let (number, state) = name.strip_prefix("SW")?.split_at_checked(1)?;
+            Some(is_index(number) && matches!(state, "0" | "2"))
+        };
+        let missing_trim = || {
+            let rest = name.strip_prefix("TrimT")?;
+            Some(rest.starts_with(|c: char| c.is_ascii_digit()))
+        };
+        if missing_switch(name).is_some_and(|rest| matches!(rest, "0" | "1" | "2"))
+            || missing_button().unwrap_or(false)
+            || missing_trim().unwrap_or(false)
+        {
+            Support::MissingOnT15
+        } else {
+            Support::Unknown
+        }
+    }
+
+    /// A short readable name, such as `SA down` or `not L3`.
+    pub fn label(&self) -> String {
+        let name = match &self.kind {
+            SwitchKind::None => "None".to_owned(),
+            SwitchKind::On => "On".to_owned(),
+            SwitchKind::Position(letter, position) => {
+                let position = match position {
+                    Position::Up => "up",
+                    Position::Middle => "middle",
+                    Position::Down => "down",
+                };
+                format!("S{letter:?} {position}")
+            }
+            SwitchKind::Button { number, on } => {
+                format!("SW{number} {}", if *on { "on" } else { "off" })
+            }
+            SwitchKind::Trim(trim) => trim.label().to_owned(),
+            kind => kind.to_string(),
+        };
+        if self.inverted {
+            format!("not {name}")
+        } else {
+            name
+        }
+    }
+
+    /// Every condition the T15 can offer, starting with none.
+    pub fn choices() -> Vec<Switch> {
+        let mut kinds = vec![SwitchKind::None];
+        for letter in SwitchLetter::ALL {
+            kinds.push(SwitchKind::Position(letter, Position::Up));
+            if letter.has_middle() {
+                kinds.push(SwitchKind::Position(letter, Position::Middle));
+            }
+            kinds.push(SwitchKind::Position(letter, Position::Down));
+        }
+        for number in 1..=6 {
+            kinds.push(SwitchKind::Button { number, on: false });
+            kinds.push(SwitchKind::Button { number, on: true });
+        }
+        kinds.extend(TrimButton::ALL.map(SwitchKind::Trim));
+        kinds.extend((1..=64).map(SwitchKind::Logical));
+        kinds.extend((0..=8).map(SwitchKind::FlightMode));
+        kinds.push(SwitchKind::On);
+        kinds.into_iter().map(Switch::from).collect()
+    }
+
+    pub(crate) fn is_writable(&self) -> bool {
+        let name = self.to_string();
+        Switch::parse(&name) == *self && is_writable_name(&name)
+    }
+}
+
+impl SwitchKind {
+    fn parse(name: &str) -> SwitchKind {
+        match name {
+            "NONE" => return SwitchKind::None,
+            "ON" => return SwitchKind::On,
+            _ => {}
+        }
+        if let Some(trim) = TrimButton::ALL.into_iter().find(|t| t.code() == name) {
+            return SwitchKind::Trim(trim);
+        }
+        if let Some((letter, position)) = switch_letter(name) {
+            match position {
+                "0" => return SwitchKind::Position(letter, Position::Up),
+                "1" => return SwitchKind::Position(letter, Position::Middle),
+                "2" => return SwitchKind::Position(letter, Position::Down),
+                _ => {}
+            }
+        }
+        if let Some((button, state)) = name.strip_prefix("SW").and_then(|n| n.split_at_checked(1))
+            && let Some(number) = number(button, 1, 6)
+        {
+            match state {
+                "0" => return SwitchKind::Button { number, on: false },
+                "2" => return SwitchKind::Button { number, on: true },
+                _ => {}
+            }
+        }
+        name.strip_prefix("FM")
+            .and_then(|n| number(n, 0, 8))
+            .map(SwitchKind::FlightMode)
+            .or_else(|| {
+                name.strip_prefix('L')
+                    .and_then(|n| number(n, 1, 64))
+                    .map(SwitchKind::Logical)
+            })
+            .unwrap_or_else(|| SwitchKind::Unknown(name.to_owned()))
+    }
+}
+
+/// Writes the name as it is in a file.
+impl fmt::Display for Switch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.inverted {
+            f.write_str("!")?;
+        }
+        self.kind.fmt(f)
+    }
+}
+
+impl fmt::Display for SwitchKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SwitchKind::None => f.write_str("NONE"),
+            SwitchKind::On => f.write_str("ON"),
+            SwitchKind::Position(letter, position) => write!(f, "S{letter:?}{}", *position as u8),
+            SwitchKind::Button { number, on } => {
+                write!(f, "SW{number}{}", if *on { 2 } else { 0 })
+            }
+            SwitchKind::Logical(n) => write!(f, "L{n}"),
+            SwitchKind::FlightMode(n) => write!(f, "FM{n}"),
+            SwitchKind::Trim(trim) => f.write_str(trim.code()),
+            SwitchKind::Unknown(name) => f.write_str(name),
+        }
+    }
+}
+
+fn split_inverted(text: &str) -> (bool, &str) {
+    match text.strip_prefix('!') {
+        Some(name) => (true, name),
+        None => (false, text),
+    }
+}
+
+/// Accepts only the form the radio writes, so that `I05` stays unknown and is
+/// kept as it is.
+fn number(text: &str, low: u8, high: u8) -> Option<u8> {
+    let value: u8 = text.parse().ok()?;
+    ((low..=high).contains(&value) && value.to_string() == text).then_some(value)
+}
+
+fn is_index(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) && !text.starts_with('0')
+}
+
+/// Splits `SA2` into the switch and what follows.
+fn switch_letter(name: &str) -> Option<(SwitchLetter, &str)> {
+    let mut rest = name.strip_prefix('S')?.chars();
+    let index = match rest.next()? {
+        letter @ 'A'..='F' => letter as usize - 'A' as usize,
+        _ => return None,
+    };
+    Some((SwitchLetter::ALL[index], rest.as_str()))
+}
+
+/// Like [`switch_letter`], for switches that other radios have.
+fn missing_switch(name: &str) -> Option<&str> {
+    name.strip_prefix('S')?
+        .strip_prefix(|c: char| ('G'..='Z').contains(&c))
+}
+
+fn is_writable_name(name: &str) -> bool {
+    let bare = name.strip_prefix('!').unwrap_or(name);
+    !bare.is_empty() && name.bytes().all(|b| b.is_ascii_graphic())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_names_survive_a_round_trip() {
+        for name in [
+            "NONE", "I0", "!I31", "Rud", "Ele", "Thr", "!Ail", "P1", "P2", "MIN", "MAX", "SA",
+            "SF", "SW1", "SW6", "GR1", "T1", "T4", "ch(0)", "!ch(31)", "gv(8)", "ls(64)", "tr(15)",
+            "CYC3",
+        ] {
+            let source = Source::parse(name);
+            assert_eq!(source.to_string(), name);
+            assert_eq!(source.support(), Support::Available, "{name}");
+        }
+        for name in [
+            "tele(3)", "Tmr1", "I32", "I05", "ch(32)", "ls(0)", "", "x y",
+        ] {
+            let source = Source::parse(name);
+            assert_eq!(source.to_string(), name);
+            assert_eq!(source.support(), Support::Unknown, "{name}");
+        }
+        for name in ["SL1", "P3", "!SG", "T5", "SW7"] {
+            assert_eq!(
+                Source::parse(name).support(),
+                Support::MissingOnT15,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn switch_names_survive_a_round_trip() {
+        for switch in Switch::choices() {
+            assert_eq!(Switch::parse(&switch.to_string()), switch);
+            assert!(switch.is_writable());
+        }
+        assert_eq!(
+            Switch::parse("!SA2"),
+            Switch {
+                inverted: true,
+                kind: SwitchKind::Position(SwitchLetter::A, Position::Down)
+            }
+        );
+        assert_eq!(
+            Switch::parse("SW12").kind,
+            SwitchKind::Button {
+                number: 1,
+                on: true
+            }
+        );
+        for name in ["SG0", "TrimT5Down", "SW70"] {
+            assert_eq!(
+                Switch::parse(name).support(),
+                Support::MissingOnT15,
+                "{name}"
+            );
+        }
+        for name in ["SW11", "SA3", "L65", "FM9", "TELEMETRY"] {
+            let switch = Switch::parse(name);
+            assert_eq!(switch.support(), Support::Unknown, "{name}");
+            assert_eq!(switch.to_string(), name);
+        }
+    }
+
+    #[test]
+    fn old_global_variable_names() {
+        assert_eq!(Source::parse_amount("GV1").to_string(), "gv(0)");
+        assert_eq!(Source::parse_amount("-GV9").to_string(), "!gv(8)");
+        assert_eq!(Source::parse_amount("!gv(2)").to_string(), "!gv(2)");
+    }
+}
