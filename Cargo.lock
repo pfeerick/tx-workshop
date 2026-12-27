@@ -7443,6 +7443,7 @@ dependencies = [
  "jiff 1.1.1",
  "tx-workshop-model",
  "tx-workshop-simulator",
+ "tx-workshop-sound",
  "wat",
 ]
 

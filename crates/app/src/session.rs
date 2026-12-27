@@ -61,6 +61,8 @@ pub struct Places {
     pub windows: PathBuf,
     /// How large the simulated radio's screen is shown.
     pub zoom: PathBuf,
+    /// Says how loud the simulated radio is.
+    pub sound: PathBuf,
     /// The app's own settings.
     pub preferences: PathBuf,
     /// Which sections of a page are open.
@@ -81,6 +83,7 @@ impl Places {
             transmitters: data.join("transmitters.txt"),
             windows: data.join("windows.txt"),
             zoom: data.join("zoom.txt"),
+            sound: data.join("sound.txt"),
             sections: data.join("sections.txt"),
             preferences: data.join("preferences.txt"),
         }
@@ -713,6 +716,7 @@ pub mod tests {
             transmitters: folder.join("transmitters.txt"),
             windows: folder.join("windows.txt"),
             zoom: folder.join("zoom.txt"),
+            sound: folder.join("sound.txt"),
             sections: folder.join("sections.txt"),
             preferences: folder.join("preferences.txt"),
         };
@@ -741,6 +745,7 @@ pub mod tests {
             transmitters: folder.join("transmitters.txt"),
             windows: folder.join("windows.txt"),
             zoom: folder.join("zoom.txt"),
+            sound: folder.join("sound.txt"),
             sections: folder.join("sections.txt"),
             preferences: folder.join("preferences.txt"),
         };

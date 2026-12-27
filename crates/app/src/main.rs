@@ -71,7 +71,14 @@ use gpui::{AssetSource, Result, SharedString};
 
 gpui_kit_assets::icon_assets!(
     MoreIcons,
-    [Lock, LockOpen, PictureInPicture2, SquareArrowOutUpRight]
+    [
+        Lock,
+        LockOpen,
+        PictureInPicture2,
+        SquareArrowOutUpRight,
+        Volume2,
+        VolumeX
+    ]
 );
 
 /// The icons that the library's own controls use, and ours.
@@ -110,6 +117,8 @@ mod tests {
             "picture-in-picture-2",
             "square-arrow-out-up-right",
             "plus",
+            "volume-2",
+            "volume-x",
             "ellipsis",
         ] {
             let icon = Icons.load(&format!("icons/{icon}.svg")).unwrap();

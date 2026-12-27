@@ -25,7 +25,7 @@ Development has just started. The app can already:
 - ask which version to keep if the radio changed the same part of the model too
 - show the radio's own settings, its global functions included, in the order of the radio's menus. You can change them for the simulated radio, but not on the card
 - follow the computer's light or dark mode, or always use one of them
-- run the model in a simulated radio next to the table, with its screen, keys, sticks, switches, knobs, buttons and channel outputs. It can have a window of its own, and the radio's screen can be zoomed in
+- run the model in a simulated radio next to the table, with its screen, keys, sticks, switches, knobs, buttons, channel outputs and sound. It can have a window of its own, and the radio's screen can be zoomed in
 - send the edited model to the simulated radio, and take over what was changed on it
 
 Nearly all of these radios have only been tried in the simulator, not with a real radio's card, so work on a copy of yours.
@@ -34,7 +34,7 @@ Nearly all of these radios have only been tried in the simulator, not with a rea
 
 The simulator runs EdgeTX's own simulator modules, one for each type of radio. The EdgeTX project makes them and publishes them under the GNU GPL, version 2. **They aren't part of TX Workshop.** Press **Simulator** in the app to download the one for your radio from `sim.edgetx.org`, 5 to 7 MB, or to choose a file that you have. **Simulators** on the first screen lists them all, to update or remove them. Everything else works without them.
 
-The simulated radio works on a temporary copy of your card. Nothing it does reaches the card, or the table, until you say so. It doesn't play the radio's sound yet.
+The simulated radio works on a temporary copy of your card. Nothing it does reaches the card, or the table, until you say so. You hear its beeps and tones. It can't speak or play music yet, because the app doesn't give it the card's sound files.
 
 ## Try a build
 

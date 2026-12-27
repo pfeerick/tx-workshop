@@ -13,6 +13,7 @@ use gpui_component::{
     h_flex,
     menu::{DropdownMenu, PopupMenuItem},
     scroll::{ScrollableElement, Scrollbar, ScrollbarMode},
+    slider::Slider,
     spinner::Spinner,
     switch::Switch as Toggle,
     v_flex,
@@ -21,6 +22,7 @@ use tx_workshop_model::{self as model, KnobType, RadioType, SwitchLetter};
 use tx_workshop_simulator::{Analog, Key, Position, fixed_position, position_of};
 
 use crate::buttons;
+use crate::form;
 use crate::radio_document;
 use crate::simulator_panel::{Drag, PanelEvent, Press, SimulatorPanel, Sync};
 use crate::zoom::Zoom;
@@ -111,6 +113,7 @@ impl Render for SimulatorPanel {
             let rest = v_flex()
                 .gap_3()
                 .children(self.keys(cx))
+                .child(self.sound(cx))
                 .child(self.sticks(cx))
                 .child(self.switches(cx))
                 .children(self.custom_buttons(cx))
@@ -225,6 +228,51 @@ impl SimulatorPanel {
                     }))
                 })
             })
+    }
+
+    /// How loud the radio is on this computer.
+    fn sound(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let muted = self.volume.is_muted();
+        let (icon, label) = match muted {
+            true => ("icons/volume-x.svg", "Turn the sound on"),
+            false => ("icons/volume-2.svg", "Turn the sound off"),
+        };
+        let text = match muted {
+            true => "Off".to_owned(),
+            false => format!("{}%", self.volume.percent()),
+        };
+        let mute = Button::new("mute")
+            .debug_selector(|| "mute".into())
+            .small()
+            .ghost()
+            .icon(Icon::empty().path(icon))
+            .accessibility_label(label)
+            .tooltip(label)
+            .on_click(cx.listener(move |this, _, _, cx| this.mute(!muted, cx)));
+        let slider = Slider::new(&self.volume_slider)
+            .accessibility_label("Volume on this computer")
+            .disabled(muted);
+        let note = self.no_sound.clone();
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(mute)
+                    .child(
+                        div()
+                            .w(px(140.))
+                            .debug_selector(|| "volume".into())
+                            .child(slider),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(text),
+                    ),
+            )
+            .children(note.map(|note| form::hint(note, cx)))
     }
 
     /// Moves the panel to its own window, or back.
