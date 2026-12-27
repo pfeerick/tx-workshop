@@ -6,8 +6,8 @@
 //!   creates, copies, deletes and restores models.
 //! - [`Model`] reads a model's mixes, inputs, outputs, curves, flight modes,
 //!   global variables, logical switches, special functions, timers, main
-//!   settings, telemetry, transmitter modules, trainer and helicopter mix, edits
-//!   them, and saves them without touching any other setting in the file.
+//!   settings, telemetry, transmitter modules, trainer, helicopter mix and USB
+//!   joystick, edits them, and saves them without touching any other setting in the file.
 //! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text. Only
 //!   [`Card::select_for_simulator`] writes that file, on a temporary copy.
 //!
@@ -50,6 +50,7 @@ mod telemetry;
 mod text;
 mod timer;
 mod trainer;
+mod usb_joystick;
 
 pub use amount::Amount;
 pub use button::{
@@ -125,3 +126,8 @@ pub use timer::{
     TimerMode,
 };
 pub use trainer::{PPM_DELAYS, PPM_FRAMES, Trainer, TrainerEdit, TrainerMode};
+pub use usb_joystick::{
+    ControlAxis, JOYSTICK_BUTTONS, JOYSTICK_CHANNELS, JoystickAxis, JoystickChannel,
+    JoystickCircles, JoystickKind, JoystickPress, JoystickRole, MAX_JOYSTICK_POSITIONS, UsbEdit,
+    UsbMode, UsbSetup,
+};

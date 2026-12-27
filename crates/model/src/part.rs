@@ -36,10 +36,12 @@ pub enum Part {
     Transmitter,
     /// The mix for a swashplate.
     Helicopter,
+    /// What the radio does on a computer, such as working as a joystick.
+    Usb,
 }
 
 impl Part {
-    pub const ALL: [Part; 15] = [
+    pub const ALL: [Part; 16] = [
         Part::Mixes,
         Part::Inputs,
         Part::Outputs,
@@ -55,6 +57,7 @@ impl Part {
         Part::Telemetry,
         Part::Transmitter,
         Part::Helicopter,
+        Part::Usb,
     ];
 }
 
@@ -77,6 +80,7 @@ impl fmt::Display for Part {
             Part::Telemetry => "telemetry",
             Part::Transmitter => "transmitter settings",
             Part::Helicopter => "helicopter settings",
+            Part::Usb => "USB settings",
         })
     }
 }
