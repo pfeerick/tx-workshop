@@ -28,6 +28,10 @@ impl SettingsView {
         }
     }
 
+    pub fn settings(&self) -> &RadioSettings {
+        &self.settings
+    }
+
     pub fn show(&mut self, settings: RadioSettings, cx: &mut Context<Self>) {
         if self.settings != settings {
             self.settings = settings;

@@ -5,12 +5,13 @@
 use std::path::PathBuf;
 
 use gpui::{
-    App, Bounds, KeyBinding, Menu, MenuItem, Task, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowOptions, actions, prelude::*, px, size,
+    App, KeyBinding, Menu, MenuItem, Task, TitlebarOptions, Window, WindowHandle, WindowOptions,
+    actions, prelude::*,
 };
 use gpui_component::{Root, Theme, ThemeRegistry};
 
 use crate::session::Places;
+use crate::window_place::{self, Which};
 use crate::workspace::{Command, MainWindow};
 
 pub const APP_NAME: &str = "TX Workshop";
@@ -96,7 +97,8 @@ pub fn set_up(cx: &mut App) {
         ]),
     ]);
     cx.on_window_closed(|cx, _| {
-        if cx.windows().is_empty() {
+        // The simulator's window is of no use without the main one.
+        if main_window(cx).is_none() {
             cx.quit();
         }
     })
@@ -122,16 +124,21 @@ fn set_up_theme(cx: &mut App) {
 fn command(command: Command, cx: &mut App) {
     // The action can arrive while the window is being updated, which would keep
     // it out of reach here.
-    cx.defer(move |cx| {
-        let window = cx.windows().first().and_then(|w| w.downcast::<Root>());
-        match window {
-            Some(window) => update_main_window(window, cx, |main, window, cx| {
-                main.command(command, window, cx);
-            }),
-            None if command == Command::Quit => cx.quit(),
-            None => {}
-        }
+    cx.defer(move |cx| match main_window(cx) {
+        Some(window) => update_main_window(window, cx, |main, window, cx| {
+            main.command(command, window, cx);
+        }),
+        None if command == Command::Quit => cx.quit(),
+        None => {}
     });
+}
+
+fn main_window(cx: &App) -> Option<WindowHandle<Root>> {
+    let mut windows = (cx.windows().into_iter()).filter_map(|window| window.downcast::<Root>());
+    windows.find(|window| {
+        let root = window.read(cx);
+        root.is_ok_and(|root| root.view().clone().downcast::<MainWindow>().is_ok())
+    })
 }
 
 fn update_main_window<C: gpui::AppContext>(
@@ -148,20 +155,31 @@ fn update_main_window<C: gpui::AppContext>(
 }
 
 fn open_main_window(cx: &mut App) -> Task<gpui::Result<WindowHandle<Root>>> {
-    let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+    open_window(Which::Main, APP_NAME, cx, MainWindow::new)
+}
+
+/// Opens one of the app's windows where it was last time.
+pub fn open_window<V: Render>(
+    which: Which,
+    title: &str,
+    cx: &mut App,
+    view: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
+) -> Task<gpui::Result<WindowHandle<Root>>> {
+    let (bounds, display_id) = window_place::opening(which, cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(800.), px(480.))),
+        window_bounds: Some(bounds),
+        display_id,
+        window_min_size: Some(which.smallest()),
         titlebar: Some(TitlebarOptions {
-            title: Some(APP_NAME.into()),
+            title: Some(title.to_owned().into()),
             ..Default::default()
         }),
         app_id: Some(APP_ID.into()),
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
-        let main = cx.new(|cx| MainWindow::new(window, cx));
-        cx.new(|cx| Root::new(main, window, cx))
+        let view = cx.new(|cx| view(window, cx));
+        cx.new(|cx| Root::new(view, window, cx))
     })
 }
 

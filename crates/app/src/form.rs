@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Controls that the forms for mixes, inputs and outputs share.
+//! Controls that the forms share.
 
 use std::collections::BTreeMap;
 
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, IntoElement, ParentElement, Pixels,
+    Render, SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable,
@@ -19,8 +19,8 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{
-    Amount, CURVES, FLIGHT_MODES, MAX_NAME_BYTES, Model, PartProblem, RadioType, Source,
-    SourceKind, SourceNames, Switch, SwitchKind,
+    Amount, CURVES, CustomCurve, FLIGHT_MODES, MAX_INPUT_NAME_BYTES, MAX_NAME_BYTES, Model,
+    PartProblem, RadioType, Source, SourceKind, SourceNames, Switch, SwitchKind,
 };
 
 use crate::describe;
@@ -129,7 +129,10 @@ pub fn switch_select(
     switch: &Switch,
 ) -> (Vec<Choice<SwitchKind>>, Option<SwitchKind>) {
     let names = document.source_names();
-    let switches = document.hardware().switch_choices().into_iter();
+    let switches = document
+        .model()
+        .switch_choices(document.hardware())
+        .into_iter();
     let choices = switches.map(|switch| {
         let label = match switch.is_none() {
             true => "Always on".into(),
@@ -145,8 +148,9 @@ pub fn switch_select(
 }
 
 /// The model's own curves, by their number.
-pub fn curve_select(number: i32) -> (Vec<Choice<i32>>, Option<i32>) {
-    let choices = (0..=CURVES).map(|curve| Choice::new(describe::custom_curve(curve), curve));
+pub fn curve_select(number: i32, curves: &[CustomCurve]) -> (Vec<Choice<i32>>, Option<i32>) {
+    let label = |curve| describe::custom_curve(curve, curves);
+    let choices = (0..=CURVES).map(|curve| Choice::new(label(curve), curve));
     let current = number.saturating_abs();
     let choices = with_current(choices.collect(), current, || current.to_string());
     (choices, Some(current))
@@ -239,6 +243,82 @@ impl Errors {
     }
 }
 
+/// What a name can hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// So many of the letters that the radio has.
+    Radio(usize),
+    /// So many letters of any kind, for names that only the app uses.
+    Letters(usize),
+}
+
+impl Limit {
+    fn allows(self, text: &str) -> bool {
+        match self {
+            Limit::Radio(longest) => name(text, longest).is_ok(),
+            Limit::Letters(longest) => text.chars().count() <= longest,
+        }
+    }
+
+    /// What of `text` can still be added to `rest`.
+    fn cut(self, text: &str, rest: &str) -> String {
+        let room = match self {
+            Limit::Radio(longest) => longest.saturating_sub(rest.len()),
+            Limit::Letters(longest) => longest.saturating_sub(rest.chars().count()),
+        };
+        let one_line = text
+            .trim_matches(['\r', '\n'])
+            .replace("\r\n", " ")
+            .replace(['\r', '\n', '\t'], " ");
+        one_line
+            .chars()
+            .filter(|letter| self.has(*letter))
+            .take(room)
+            .collect()
+    }
+
+    fn has(self, letter: char) -> bool {
+        match self {
+            Limit::Radio(_) => (' '..='~').contains(&letter),
+            Limit::Letters(_) => !letter.is_control(),
+        }
+    }
+}
+
+/// The text of a field. With a limit, the field takes nothing beyond it. A text
+/// that is already too long stays until it is edited.
+pub fn text_state(
+    text: String,
+    limit: Option<Limit>,
+    window: &mut Window,
+    cx: &mut Context<InputState>,
+) -> InputState {
+    let state = InputState::new(window, cx).default_value(text);
+    match limit {
+        Some(limit) => state.validate(move |text, _| limit.allows(text)),
+        None => state,
+    }
+}
+
+/// Pastes as much as fits, where the field itself would refuse all of it.
+pub fn paste_what_fits(field: Input, input: &Entity<InputState>, limit: Limit) -> Input {
+    let input = input.clone();
+    field.on_paste(move |clipboard, window, cx| {
+        let Some(text) = clipboard.text() else {
+            return false;
+        };
+        input.update(cx, |input, cx| {
+            let mut rest = input.value().to_string();
+            rest.replace_range(input.selected_range(), "");
+            let fits = limit.cut(&text, &rest);
+            if !fits.is_empty() {
+                input.replace(fits, window, cx);
+            }
+        });
+        true
+    })
+}
+
 /// The text fields of a form.
 #[derive(Default)]
 pub struct Inputs(BTreeMap<Field, Entity<InputState>>);
@@ -253,7 +333,7 @@ impl Inputs {
         cx: &mut Context<E>,
         typed: impl Fn(&mut E, Field, &str, &mut Context<E>) + 'static,
     ) -> Subscription {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
+        let input = cx.new(|cx| text_state(text, field_limit(field), window, cx));
         self.0.insert(field, input.clone());
         cx.subscribe(&input, move |this, input, event, cx| {
             if let InputEvent::Change = event {
@@ -273,21 +353,43 @@ impl Inputs {
             &self.0[&field],
             field_name(field),
             unit,
+            field_limit(field),
             errors.has(field),
             cx,
         )
     }
 }
 
-fn text_field(
+fn field_limit(field: Field) -> Option<Limit> {
+    match field {
+        Field::Name => Some(Limit::Radio(MAX_NAME_BYTES)),
+        Field::InputName => Some(Limit::Radio(MAX_INPUT_NAME_BYTES)),
+        _ => None,
+    }
+}
+
+pub fn text_field(
     input: &Entity<InputState>,
     title: &'static str,
     unit: &'static str,
+    limit: Option<Limit>,
+    error: bool,
+    cx: &App,
+) -> gpui::Div {
+    text_field_of_width(px(92.), input, title, unit, limit, error, cx)
+}
+
+pub fn text_field_of_width(
+    width: Pixels,
+    input: &Entity<InputState>,
+    title: &'static str,
+    unit: &'static str,
+    limit: Option<Limit>,
     error: bool,
     cx: &App,
 ) -> gpui::Div {
     div()
-        .w(px(92.))
+        .w(width)
         .flex_none()
         .debug_selector(move || format!("field-{title}"))
         .child(
@@ -295,6 +397,7 @@ fn text_field(
                 .small()
                 .w_full()
                 .aria_label(title)
+                .when_some(limit, |field, limit| paste_what_fits(field, input, limit))
                 .when(!unit.is_empty(), |input| {
                     input.suffix(
                         div()
@@ -409,7 +512,7 @@ impl Render for ValueField {
                     .accessibility_label(title),
             )
             .map(|row| match &self.source {
-                None => row.child(text_field(&self.input, title, "%", self.error, cx)),
+                None => row.child(text_field(&self.input, title, "%", None, self.error, cx)),
                 Some(source) => row.child(
                     Checkbox::new("invert")
                         .small()
@@ -749,4 +852,32 @@ pub fn bar(percent: i32, cx: &App) -> gpui::Div {
                 .w(gpui::relative(length))
                 .bg(cx.theme().primary),
         )
+}
+/// Puts groups of controls next to each other, so many in a row.
+pub fn side_by_side<T>(groups: Vec<Vec<T>>, count: usize) -> Vec<Vec<T>> {
+    let mut rows: Vec<Vec<T>> = Vec::new();
+    for (index, group) in groups.into_iter().enumerate() {
+        match rows.last_mut() {
+            Some(row) if index % count != 0 => row.extend(group),
+            _ => rows.push(group),
+        }
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_paste_is_cut_to_fit() {
+        let radio = Limit::Radio(6);
+        assert_eq!(radio.cut("Aileron", ""), "Ailero");
+        assert_eq!(radio.cut("Größe\n", "ab"), "Gre");
+        assert_eq!(radio.cut("one\r\ntwo", ""), "one tw");
+        assert_eq!(radio.cut("more", "Rudder"), "");
+        // One that is too long already.
+        assert_eq!(radio.cut("more", "Rudder left"), "");
+        assert_eq!(Limit::Letters(3).cut("Größe", "x"), "Gr");
+    }
 }

@@ -16,6 +16,7 @@ use crate::flight_mode::{
 use crate::global_variable::{
     GLOBAL_VARIABLE_DATA, GlobalValue, GlobalVariable, GlobalVariableEdit, set_value,
 };
+use crate::helicopter::{HELICOPTER_DATA, Helicopter, HelicopterEdit};
 use crate::input::{
     INPUT_LINES, INPUT_NAMES, INPUTS, InputEdit, InputLine, InputLineId, MAX_INPUT_LINES,
     MAX_INPUT_NAME_BYTES, new_input_line,
@@ -36,6 +37,7 @@ use crate::names::{
     SwitchKind,
 };
 use crate::output::{EXTENDED_LIMITS, OUTPUTS, Output, OutputEdit};
+use crate::page::{Page, PageChoice};
 use crate::part::{Part, PartProblem, ProblemKind};
 use crate::preflight::{
     CheckEdit, KNOB_CHECK_MODE, KNOB_PLACES, KnobChecks, OLDER_SWITCH_CHECKS, PreflightChecks,
@@ -55,9 +57,11 @@ use crate::telemetry::{
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
 use crate::timer::{TIMER_DATA, TIMERS, Timer, TimerEdit};
 use crate::trainer::{TRAINER_DATA, Trainer, TrainerEdit, TrainerMode};
+use crate::usb_joystick::{UsbEdit, UsbSetup};
 use crate::{
-    button, custom_curve, flight_mode, global_variable, input, logical_switch, mix, module_setup,
-    output, preflight, setup, special_function, telemetry, timer, trainer,
+    button, custom_curve, flight_mode, global_variable, helicopter, input, logical_switch, mix,
+    module_setup, output, page, preflight, setup, special_function, telemetry, timer, trainer,
+    usb_joystick,
 };
 
 pub const CHANNELS: u32 = 32;
@@ -193,7 +197,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 42] = [
+static KINDS: [(Part, Kind); 59] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -239,6 +243,23 @@ static KINDS: [(Part, Kind); 42] = [
     (Part::Transmitter, Kind::Section(&MODULE_DATA)),
     (Part::Transmitter, Kind::Section(&FAILSAFE_DATA)),
     (Part::Transmitter, Kind::Section(&TRAINER_DATA)),
+    (Part::Helicopter, Kind::Section(&HELICOPTER_DATA)),
+    (Part::Usb, Kind::Section(&usb_joystick::USB_MODE)),
+    (Part::Usb, Kind::Section(&usb_joystick::HAS_ROLES)),
+    (Part::Usb, Kind::Section(&usb_joystick::JOYSTICK_KIND)),
+    (Part::Usb, Kind::Section(&usb_joystick::CIRCLES)),
+    (Part::Usb, Kind::Section(&usb_joystick::ROLES)),
+    (Part::Pages, Kind::Section(&page::HELICOPTER)),
+    (Part::Pages, Kind::Section(&page::FLIGHT_MODES)),
+    (Part::Pages, Kind::Section(&page::CURVES)),
+    (Part::Pages, Kind::Section(&page::GLOBAL_VARIABLES)),
+    (Part::Pages, Kind::Section(&page::LOGICAL_SWITCHES)),
+    (Part::Pages, Kind::Section(&page::SPECIAL_FUNCTIONS)),
+    (Part::Pages, Kind::Section(&page::SCRIPTS)),
+    (Part::Pages, Kind::Section(&page::TELEMETRY)),
+    (Part::Pages, Kind::Section(&page::THEMES)),
+    (Part::Pages, Kind::Section(&page::GLOBAL_FUNCTIONS)),
+    (Part::Pages, Kind::Section(&page::TRAINER)),
 ];
 
 /// A model file, with its mixes, inputs, outputs, curves, flight modes,
@@ -1222,6 +1243,54 @@ impl Model {
         edit.apply(self.section_mut(&TRAINER_DATA), &choices)
     }
 
+    pub fn helicopter(&self) -> Helicopter {
+        Helicopter::read(self.section(&HELICOPTER_DATA))
+    }
+
+    /// The sources that the radio can use in the helicopter mix.
+    pub fn swash_source_choices(&self, hardware: &Hardware) -> Vec<Source> {
+        let mut choices = self.source_choices(hardware);
+        choices.retain(|source| helicopter::takes(source, hardware.radio));
+        choices
+    }
+
+    pub fn edit_helicopter(
+        &mut self,
+        edit: HelicopterEdit,
+        radio: &RadioType,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::Helicopter)?;
+        edit.apply(self.section_mut(&HELICOPTER_DATA), radio)
+    }
+
+    /// What the radio does when it is plugged into a computer.
+    pub fn usb(&self) -> UsbSetup {
+        UsbSetup::read(&self.read_setting())
+    }
+
+    pub fn edit_usb(&mut self, edit: UsbEdit) -> Result<(), Error> {
+        self.check_editable(Part::Usb)?;
+        let changes = edit.changes(&self.read_setting())?;
+        for (kind, path, value) in changes {
+            let path: Vec<_> = path.iter().map(String::as_str).collect();
+            self.section_mut(kind).set(&path, &value);
+        }
+        Ok(())
+    }
+
+    /// Whether the radio shows a page for this model.
+    pub fn page(&self, page: Page) -> PageChoice {
+        PageChoice::read(&self.section(page.setting()).get(&[]))
+    }
+
+    pub fn set_page(&mut self, page: Page, choice: PageChoice) -> Result<(), Error> {
+        self.check_editable(Part::Pages)?;
+        if self.page(page) != choice {
+            self.section_mut(page.setting()).set(&[], choice.text());
+        }
+        Ok(())
+    }
+
     /// Sets the values of timers and sensors that the radio has stored in the
     /// model to 0.
     pub(crate) fn reset_stored_values(&mut self) -> Result<(), Error> {
@@ -1295,6 +1364,11 @@ impl Model {
                     if setup::is_throttle_after_saving(sent, section, radio) {
                         section.replace(sent);
                     }
+                }
+                (Block::Section(section), Some(Block::Section(sent)))
+                    if usb_joystick::is_value_after_saving(sent, section) =>
+                {
+                    section.replace(sent);
                 }
                 (Block::Section(section), Some(Block::Section(sent))) => {
                     for entry in sent.entries() {
@@ -1547,6 +1621,8 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &R
         return button::is_after_saving(sent, saved, entry, radio);
     } else if sent.kind.key == TRAINER_DATA.key {
         return trainer::is_after_saving(sent, saved, entry);
+    } else if sent.kind.key == HELICOPTER_DATA.key {
+        return helicopter::is_after_saving(sent, saved, entry, radio);
     }
     let Ok(number) = entry.parse::<u32>() else {
         return false;
@@ -1574,6 +1650,8 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &R
         telemetry::is_after_saving(sent, saved, entry, radio)
     } else if sent.kind.key == MODULE_DATA.key {
         module_setup::is_after_saving(sent, saved, entry, radio)
+    } else if sent.kind.key == usb_joystick::ROLES.key {
+        usb_joystick::is_after_saving(sent, saved, entry)
     } else if sent.kind.key == FAILSAFE_DATA.key {
         number >= CHANNELS && !saved.entries().iter().any(|other| other == entry)
     } else {

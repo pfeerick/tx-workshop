@@ -162,7 +162,14 @@ pub enum ModuleSetting {
     /// Whether the channels go out in the order aileron, elevator, throttle,
     /// rudder.
     SendsAetr,
+    /// Which antenna the built-in module uses, on the few radios that can switch
+    /// it. Warn before choosing the external one: transmitting without an
+    /// antenna can damage the module.
+    Antenna,
 }
+
+/// The names of [`ModuleSetting::Antenna`] in the file.
+const ANTENNAS: [&str; 3] = ["MODE_INTERNAL", "MODE_ASK", "MODE_EXTERNAL"];
 
 /// What a setting can be.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -420,7 +427,11 @@ impl ModuleSetup {
             _ => &[],
         };
         let variant = (variants(module).len() > 1).then_some(S::Variant);
-        variant.into_iter().chain(own.iter().copied()).collect()
+        let antenna = (self.place == Module::Internal).then_some(S::Antenna);
+        (variant.into_iter())
+            .chain(own.iter().copied())
+            .chain(antenna)
+            .collect()
     }
 
     fn read_value(&self, modules: &Reader, setting: ModuleSetting) -> Option<i32> {
@@ -436,6 +447,14 @@ impl ModuleSetup {
                 let index = names.position(|(code, _)| *code == name)?;
                 index.try_into().ok()
             }
+            ModuleSetting::Antenna => match modules.get(&[entry, "antennaMode"]).as_str() {
+                // The radio treats this as the internal one.
+                "" | "MODE_PER_MODEL" => Some(0),
+                name => (0..)
+                    .zip(ANTENNAS)
+                    .find(|(_, own)| *own == name)
+                    .map(|(n, _)| n),
+            },
             ModuleSetting::Protocol | ModuleSetting::Subtype => {
                 let (protocol, subtype) = read_protocol(&modules.get(&[entry, "subType"]))?;
                 Some(if setting == ModuleSetting::Protocol {
@@ -536,6 +555,8 @@ impl ModuleSetup {
                 "Fast, 8 channels",
                 "Lora, 12 channels",
             ])),
+            S::Antenna if !hardware.offers_antenna(module) => None,
+            S::Antenna => Some(SettingValues::choices(["Internal", "Ask", "External"])),
             S::Region => Some(SettingValues::Choices(vec![
                 (1, "CE".to_owned()),
                 (2, "FCC".to_owned()),
@@ -557,8 +578,11 @@ impl ModuleSetup {
                 "25 mW, 16 channels",
                 "100 mW, no telemetry",
             ])),
-            ModuleType::R9mLitePxx1 if variant == "FCC" => None,
-            ModuleType::R9mPxx1 | ModuleType::R9mLitePxx1 => {
+            ModuleType::R9mLitePxx1 if hardware.radio.has_fixed_r9m_lite_power() => None,
+            // The radios that let a person choose offer the powers of the bigger
+            // R9M, but this one doesn't reach them.
+            ModuleType::R9mLitePxx1 => Some(SettingValues::choices(["10 mW", "100 mW"])),
+            ModuleType::R9mPxx1 => {
                 Some(SettingValues::choices(["10 mW", "100 mW", "500 mW", "1 W"]))
             }
             ModuleType::FlyskyAfhds2a => Some(SettingValues::choices(["Normal", "High"])),
@@ -684,7 +708,7 @@ fn read_protocol(text: &str) -> Option<(i32, i32)> {
 fn path(module: ModuleType, setting: ModuleSetting) -> Option<[&'static str; 2]> {
     use ModuleSetting as S;
     Some(match (setting, module) {
-        (S::Variant | S::Protocol | S::Subtype, _) => return None,
+        (S::Variant | S::Protocol | S::Subtype | S::Antenna, _) => return None,
         (S::ProtocolOption | S::DsmFullThrow | S::DsmFastServos | S::DsmCloned, _) => {
             ["multi", "optionValue"]
         }
@@ -914,6 +938,10 @@ fn set(
                 }
             }
         }
+        ModuleSetting::Antenna => {
+            let name = usize::try_from(value).ok().and_then(|n| ANTENNAS.get(n));
+            modules.set(&[entry, "antennaMode"], name.unwrap_or(&ANTENNAS[0]));
+        }
         ModuleSetting::Subtype => {
             let protocol = before.value(ModuleSetting::Protocol).unwrap_or(1);
             modules.set(&[entry, "subType"], &format!("{protocol},{value}"));
@@ -1066,6 +1094,9 @@ pub(crate) fn is_after_saving(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Model;
+    use crate::radios::OtherSettings;
+    use crate::trainer::TrainerMode;
 
     fn names(board: &str) -> Vec<(i32, String)> {
         let mut radios = RadioType::DESCRIBED.iter();
@@ -1118,5 +1149,83 @@ mod tests {
         let expected = "boxer f16 gx12 mt12 pocket t12max t14 t15 t16 t18 tx12mk2 tx16s v14 \
                         v14lcd x10 x10express x12s x7access x9d+2019 x9e zorro";
         assert_eq!(boards.join(" "), expected);
+    }
+
+    fn hardware(board: &str) -> Hardware {
+        let mut radios = RadioType::DESCRIBED.iter();
+        let radio = radios.find(|radio| radio.board == board).unwrap();
+        let mut hardware = Hardware::new(radio, |_, _, _| None, OtherSettings::default());
+        hardware.has_antenna_per_model = true;
+        hardware.bluetooth_mode = Some("TRAINER".to_owned());
+        hardware
+    }
+
+    fn model(text: &str) -> Model {
+        let text = format!("semver: 3.1.0\nmoduleData:\n{text}");
+        Model::from_bytes("model1.yml", text.into_bytes())
+    }
+
+    fn offered(model: &Model, place: Module, setting: ModuleSetting, board: &str) -> Vec<String> {
+        let settings = model.module(place).settings(&hardware(board));
+        let names = settings.into_iter().find(|(own, _)| *own == setting);
+        match names {
+            Some((_, SettingValues::Choices(choices))) => {
+                choices.into_iter().map(|(_, name)| name).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn few_radios_can_switch_the_antenna() {
+        let (inside, outside) = (Module::Internal, Module::External);
+        let antenna = ModuleSetting::Antenna;
+        let entry = "      type: TYPE_CROSSFIRE\n      antennaMode: MODE_PER_MODEL\n";
+        let mut model = model(&format!("   0:\n{entry}   1:\n{entry}"));
+        let names = ["Internal", "Ask", "External"];
+        assert_eq!(offered(&model, inside, antenna, "v12"), names);
+        assert!(offered(&model, outside, antenna, "v12").is_empty());
+        assert!(offered(&model, inside, antenna, "t15").is_empty());
+        // The older radios have it only for their own XJT.
+        assert!(offered(&model, inside, antenna, "x12s").is_empty());
+
+        assert_eq!(model.module(inside).value(antenna), Some(0));
+        let edit = ModuleEdit::Setting(antenna, 2);
+        assert!(
+            model
+                .edit_module(inside, edit.clone(), &hardware("t15"))
+                .is_err()
+        );
+        model.edit_module(inside, edit, &hardware("v12")).unwrap();
+        assert_eq!(model.module(inside).value(antenna), Some(2));
+        let text = String::from_utf8(model.to_bytes()).unwrap();
+        assert_eq!(text.matches("antennaMode: MODE_EXTERNAL").count(), 1);
+    }
+
+    #[test]
+    fn a_small_r9m_has_little_power() {
+        let powers = |region: &str, board| {
+            let entry = "   1:\n      type: TYPE_R9M_LITE_PXX1\n      subType: ";
+            let model = model(&format!("{entry}{region}\n"));
+            offered(&model, Module::External, ModuleSetting::Power, board).join(", ")
+        };
+        assert_eq!(powers("EUPLUS", "zorro"), "");
+        assert_eq!(powers("FCC", "gx10"), "10 mW, 100 mW");
+        assert!(powers("EU", "zorro").ends_with("100 mW, no telemetry"));
+    }
+
+    #[test]
+    fn some_radios_have_a_trainer_over_bluetooth() {
+        let model = model("   1:\n      type: TYPE_GHOST\n");
+        let has = |board| {
+            let modes = model.trainer_mode_choices(&hardware(board));
+            let bluetooth = [
+                TrainerMode::TeacherByBluetooth,
+                TrainerMode::StudentByBluetooth,
+            ];
+            bluetooth.iter().all(|mode| modes.contains(mode))
+        };
+        assert!(has("x12s"));
+        assert!(!has("t15") && !has("x9e"));
     }
 }

@@ -9,7 +9,7 @@ use std::sync::mpsc::Receiver;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use tx_workshop_model::{Card, Model, Overwrite, Part, RadioType};
+use tx_workshop_model::{Card, Model, NewCard, Overwrite, Part, RadioType};
 use tx_workshop_simulator::{
     Controls, Event, Firmware, ModuleStore, Simulator, StartOptions, WorkingCard,
 };
@@ -53,8 +53,12 @@ pub struct Places {
     pub modules: PathBuf,
     /// Compiled modules. The system may delete them.
     pub cache: PathBuf,
-    /// The list of cards that were opened last.
-    pub recent: PathBuf,
+    /// The cards that the app made, unless the person chose another place.
+    pub cards: PathBuf,
+    /// The list of the person's transmitters.
+    pub transmitters: PathBuf,
+    /// The places of the app's windows.
+    pub windows: PathBuf,
 }
 
 impl gpui::Global for Places {}
@@ -67,7 +71,9 @@ impl Places {
         Places {
             modules: data.join("simulator"),
             cache: folder(dirs::cache_dir()).join("simulator/compiled"),
-            recent: data.join("recent-cards.txt"),
+            cards: data.join("cards"),
+            transmitters: data.join("transmitters.txt"),
+            windows: data.join("windows.txt"),
         }
     }
 
@@ -148,6 +154,24 @@ impl Places {
             }
         }
     }
+}
+
+/// Lets the radio make a card with its first model in `folder`. That can have
+/// other files already, but no settings or models.
+pub fn make_card(
+    firmware: &Firmware,
+    radio: &RadioType,
+    choices: &NewCard,
+    folder: &Path,
+) -> Result<()> {
+    let card = WorkingCard::empty().map_err(text)?;
+    card.let_radio_fill(firmware).map_err(text)?;
+    Card::open(card.path())
+        .and_then(|card| card.set_up_new(radio, choices))
+        .map_err(text)?;
+    // The first model is made again, in the chosen order.
+    card.let_radio_fill(firmware).map_err(text)?;
+    card.copy_to_new(folder).map_err(text)
 }
 
 fn module_name(radio: &RadioType) -> String {
@@ -582,9 +606,11 @@ pub mod tests {
     fn a_module_that_does_not_start_leaves_the_old_one_in_use() {
         let folder = own_folder();
         let places = Places {
+            cards: "/no/such/folder/cards".into(),
             modules: folder.join("modules"),
             cache: folder.join("cache"),
-            recent: folder.join("recent.txt"),
+            transmitters: folder.join("transmitters.txt"),
+            windows: folder.join("windows.txt"),
         };
         let chosen = folder.join("chosen.wasm");
         fs::write(&chosen, &*STAND_IN).unwrap();
@@ -605,9 +631,11 @@ pub mod tests {
     fn each_radio_has_its_own_module() {
         let folder = own_folder();
         let places = Places {
+            cards: "/no/such/folder/cards".into(),
             modules: folder.join("modules"),
             cache: folder.join("cache"),
-            recent: folder.join("recent.txt"),
+            transmitters: folder.join("transmitters.txt"),
+            windows: folder.join("windows.txt"),
         };
         // Where the app kept the T15's before it knew other radios.
         fs::create_dir_all(&places.modules).unwrap();

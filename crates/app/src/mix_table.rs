@@ -138,7 +138,7 @@ impl MixTable {
             tags.push(Tag::primary().outline().small().child(mix.name.clone()));
         }
         tags.extend(
-            describe::extras(mix)
+            describe::extras(line)
                 .into_iter()
                 .map(|text| Tag::secondary().small().child(text)),
         );

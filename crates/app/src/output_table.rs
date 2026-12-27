@@ -80,7 +80,7 @@ impl OutputTable {
             let cell = div().w(width).flex_none().pr_2().truncate();
             cell.when(quiet, |cell| cell.text_color(muted))
         };
-        let tags = (describe::output_extras(output).into_iter())
+        let tags = (describe::output_extras(row).into_iter())
             .map(|text| Tag::secondary().small().child(text));
         let tags: Vec<_> = tags.collect();
         let title = describe::channel(Some(channel));

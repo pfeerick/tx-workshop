@@ -12,6 +12,7 @@ use gpui_component::{
 };
 use tx_workshop_model::ModelEntry;
 
+use crate::models::shown_name;
 use crate::workspace::MainWindow;
 
 pub struct ModelList {
@@ -151,13 +152,6 @@ impl ListDelegate for ModelList {
         window.defer(cx, move |window, cx| {
             let _ = main.update(cx, |main, cx| main.model_picked(file, window, cx));
         });
-    }
-}
-
-fn shown_name(entry: &ModelEntry) -> &str {
-    match entry.name.as_str() {
-        "" => "No name",
-        name => name,
     }
 }
 

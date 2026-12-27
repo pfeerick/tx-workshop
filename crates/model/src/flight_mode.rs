@@ -7,11 +7,10 @@ use crate::names::Switch;
 use crate::radios::RadioType;
 use crate::section::{Layout, Reader, Section, SectionKind, plain_number};
 
-/// The trims whose settings this library can change, T1 to T6. The first ones
-/// belong to [`RadioType::sticks`], in that order. [`RadioType::trims`] says how
-/// many of them a radio has. The PL18 and PL18EV have two more, which stay as
-/// they are in the file.
-pub const TRIMS: usize = 6;
+/// The most trims that a radio has, T1 to T8. The first ones belong to
+/// [`RadioType::sticks`], in that order. [`RadioType::trims`] says how many of
+/// them a radio has.
+pub const TRIMS: usize = 8;
 pub const MAX_FLIGHT_MODE_NAME_BYTES: usize = 10;
 /// The longest fade, in tenths of a second.
 pub const MAX_FADE: u32 = 250;

@@ -12,8 +12,10 @@ use gpui::{
     App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, RenderImage, SharedString,
     Subscription, Task, WeakEntity, Window, prelude::*,
 };
-use tx_workshop_model::{Hardware, Model, Part, RadioSettings, SwitchLetter};
-use tx_workshop_simulator::{Analog, Controls, Event, Firmware, Key, Position, Screen, Switch};
+use tx_workshop_model::{Hardware, KnobType, Model, Part, RadioSettings, SwitchLetter};
+use tx_workshop_simulator::{
+    Analog, Controls, Event, Firmware, Key, Position, Screen, Switch, fixed_position,
+};
 
 use crate::describe;
 use crate::document::Document;
@@ -38,6 +40,10 @@ pub enum PanelEvent {
     Compare(RadioChanges),
     /// Show the list of simulator modules.
     ShowSimulators,
+    /// Show the panel in a window of its own.
+    PopOut,
+    /// Show the panel next to the table again.
+    PutBack,
 }
 
 /// How the table's model compares with the radio's.
@@ -58,8 +64,8 @@ pub enum Drag {
     Screen,
     LeftStick,
     RightStick,
-    /// A knob or slider, counted from 0.
-    Knob(u8),
+    /// Something that moves in one direction, such as a knob or a car's wheel.
+    Slider(Analog),
 }
 
 /// Something that is held down.
@@ -118,9 +124,11 @@ pub struct SimulatorPanel {
     pub(crate) channels: Vec<i16>,
     pub(crate) buttons: Vec<bool>,
     pub(crate) focus: FocusHandle,
+    pub(crate) has_own_window: bool,
+    _blur: Subscription,
     _refresh: Option<Task<()>>,
     _watch: Option<Task<()>>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 2],
 }
 
 const SWITCHING_ON: &str = "Switching on";
@@ -143,8 +151,7 @@ impl SimulatorPanel {
         // For the panel to have some radio before a card is opened.
         let hardware = RadioSettings::from_bytes(b"").hardware().clone();
         let focus = cx.focus_handle();
-        // The release of a key goes elsewhere once the focus has moved.
-        let blur = cx.on_blur(&focus, window, |this, _, cx| this.release_all(cx));
+        let blur = release_on_blur(&focus, window, cx);
         let modules = cx.observe(&simulators, |_, _, cx| cx.notify());
         SimulatorPanel {
             places,
@@ -175,11 +182,24 @@ impl SimulatorPanel {
             channels: Vec::new(),
             buttons: Vec::new(),
             focus,
+            has_own_window: false,
+            _blur: blur,
             _refresh: None,
             _watch: None,
-            _subscriptions: [quit, blur, modules],
+            _subscriptions: [quit, modules],
             simulators,
         }
+    }
+
+    /// Gets ready to be shown in another window. The radio keeps running.
+    pub fn move_to(&mut self, own_window: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // The old window won't tell when a key or the mouse is let go.
+        self.release_all(cx);
+        self.end_drag(cx);
+        self.focus = cx.focus_handle();
+        self._blur = release_on_blur(&self.focus, window, cx);
+        self.has_own_window = own_window;
+        cx.notify();
     }
 
     pub fn is_on(&self) -> bool {
@@ -396,14 +416,7 @@ impl SimulatorPanel {
 
     fn switched_on(&mut self, radio: Radio, cx: &mut Context<Self>) {
         // They may have been moved while it was starting.
-        let sticks = [
-            Analog::LeftStickAcross,
-            Analog::LeftStickUp,
-            Analog::RightStickUp,
-            Analog::RightStickAcross,
-        ];
-        let knobs = (0..self.hardware.radio.knobs.len()).map(|knob| Analog::Knob(knob as u8));
-        for input in sticks.into_iter().chain(knobs) {
+        for input in self.controls.inputs() {
             radio
                 .simulator
                 .set_analog(input, self.controls.analog(input));
@@ -806,7 +819,7 @@ impl SimulatorPanel {
                 self.set_analog(Analog::RightStickAcross, across);
                 self.set_analog(Analog::RightStickUp, up);
             }
-            Drag::Knob(knob) => self.set_analog(Analog::Knob(knob), across),
+            Drag::Slider(input) => self.set_analog(input, across),
         }
         cx.notify();
     }
@@ -830,16 +843,13 @@ impl SimulatorPanel {
                 .detach();
                 return;
             }
-            Some(Drag::LeftStick) => [Analog::LeftStickAcross, Analog::LeftStickUp],
-            Some(Drag::RightStick) => [Analog::RightStickAcross, Analog::RightStickUp],
-            _ => return,
+            Some(Drag::LeftStick) => vec![Analog::LeftStickAcross, Analog::LeftStickUp],
+            Some(Drag::RightStick) => vec![Analog::RightStickAcross, Analog::RightStickUp],
+            Some(Drag::Slider(input)) => vec![input],
+            None => return,
         };
         if !self.hold_sticks {
-            for stick in sticks {
-                if stick != self.throttle() {
-                    self.set_analog(stick, 0);
-                }
-            }
+            self.let_go(sticks);
         }
         cx.notify();
     }
@@ -847,15 +857,31 @@ impl SimulatorPanel {
     pub(crate) fn set_hold_sticks(&mut self, hold: bool, cx: &mut Context<Self>) {
         self.hold_sticks = hold;
         if !hold {
-            for stick in [Drag::LeftStick, Drag::RightStick] {
-                self.drag = Some(stick);
-                self.end_drag(cx);
-            }
+            self.let_go(self.controls.inputs().collect());
         }
         cx.notify();
     }
 
-    fn set_analog(&mut self, input: Analog, position: i16) {
+    /// Whether a control goes back to its middle by itself.
+    fn is_sprung(&self, input: Analog) -> bool {
+        match input {
+            Analog::Knob(number) => matches!(
+                self.hardware.knob_type(number.into()),
+                KnobType::JoystickAcross | KnobType::JoystickUp
+            ),
+            _ => input != self.throttle(),
+        }
+    }
+
+    fn let_go(&mut self, inputs: Vec<Analog>) {
+        for input in inputs {
+            if self.is_sprung(input) && self.controls.analog(input) != 0 {
+                self.set_analog(input, 0);
+            }
+        }
+    }
+
+    pub(crate) fn set_analog(&mut self, input: Analog, position: i16) {
         self.controls.set_analog(input, position);
         if let Some(radio) = &self.radio {
             radio.simulator.set_analog(input, position);
@@ -863,9 +889,30 @@ impl SimulatorPanel {
     }
 }
 
+/// The release of a key goes elsewhere once the focus has moved.
+fn release_on_blur(
+    focus: &FocusHandle,
+    window: &mut Window,
+    cx: &mut Context<SimulatorPanel>,
+) -> Subscription {
+    cx.on_blur(focus, window, |this, _, cx| this.release_all(cx))
+}
+
 /// The radio's controls, with the sticks and knobs in the middle.
 fn middle(hardware: &Hardware) -> Controls {
-    Controls::new(hardware.radio.knobs.len(), hardware.radio.switch_count())
+    let radio = hardware.radio;
+    let mut controls = if radio.is_for_cars() {
+        Controls::for_car(radio.knobs.len(), radio.switch_count())
+    } else {
+        Controls::new(radio.knobs.len(), radio.switch_count())
+    };
+    // One with fixed positions is always at one of them.
+    for (knob, _) in hardware.knobs() {
+        if hardware.knob_type(knob) == KnobType::SixPositions {
+            controls.set_analog(Analog::Knob(knob as u8), fixed_position(0));
+        }
+    }
+    controls
 }
 
 /// The simulator's number for a switch.
@@ -945,7 +992,7 @@ mod tests {
         px,
     };
 
-    use tx_workshop_model::{T15, TX16S_MK3};
+    use tx_workshop_model::{RadioType, T15, TX16S_MK3};
 
     use super::*;
     use crate::session::tests::{STAND_IN, own_folder};
@@ -964,9 +1011,11 @@ mod tests {
     ) {
         let folder = own_folder();
         let places = Places {
+            cards: "/no/such/folder/cards".into(),
             modules: folder.join("modules"),
             cache: folder.join("cache"),
-            recent: folder.join("recent.txt"),
+            transmitters: folder.join("transmitters.txt"),
+            windows: folder.join("windows.txt"),
         };
         if has_module {
             fs::create_dir_all(&places.modules).unwrap();
@@ -1332,6 +1381,110 @@ mod tests {
         cx.run_until_parked();
         assert!(!panel.read_with(cx, |panel, cx| panel.is_ready(cx)));
         assert!(cx.debug_bounds("press-SW2").is_none());
+    }
+
+    /// Checks every fourth radio, from `first` on. Doing them all in one test
+    /// takes long.
+    fn check_controls(first: usize, cx: &mut TestAppContext) {
+        let file = own_folder().join("chosen.wasm");
+        fs::write(&file, &*STAND_IN).unwrap();
+        for radio in RadioType::ALL.iter().skip(first).step_by(4) {
+            let card = TestCard::new();
+            card.change_radio("board: t15", &format!("board: {}", radio.board));
+            let (_main, panel, cx) = open(&card, true, cx);
+            let simulators = panel.read_with(cx, |panel, _| panel.simulators.clone());
+            simulators.update(cx, |all, cx| all.import(radio, file.clone(), cx));
+            cx.run_until_parked();
+
+            let hardware = panel.read_with(cx, |panel, _| panel.hardware.clone());
+            assert_eq!(hardware.radio.board, radio.board);
+            let mut shown: Vec<String> = match radio.is_for_cars() {
+                true => ["Steering", "Throttle"].map(str::to_owned).into(),
+                false => ["LeftStick", "RightStick"].map(str::to_owned).into(),
+            };
+            shown.extend((hardware.knobs()).map(
+                |(number, place)| match hardware.knob_type(number) {
+                    KnobType::SixPositions => format!("{}-6", place.label),
+                    _ => place.label.to_owned(),
+                },
+            ));
+            shown.extend(hardware.switches().map(|switch| format!("{switch}-Down")));
+            shown.extend(radio.keys.iter().map(|(key, _)| format!("press-{key}")));
+            shown.extend((1..=radio.buttons).map(|number| format!("press-SW{number}")));
+            for (width, panel_width) in [(1000., 380.), (1400., 512.)] {
+                cx.simulate_resize(gpui::size(px(width), px(2000.)));
+                cx.run_until_parked();
+                let mut places = Vec::new();
+                for name in &shown {
+                    // The names of the parts of the window have to be static.
+                    let name: &'static str = name.clone().leak();
+                    let place = (cx.debug_bounds(name))
+                        .unwrap_or_else(|| panic!("{}: no {name}", radio.name));
+                    assert!(
+                        place.left() >= px(width - panel_width) && place.right() <= px(width),
+                        "{}: {name} is outside the panel at {width}: {place:?}",
+                        radio.name
+                    );
+                    for (other, its_place) in &places {
+                        assert!(
+                            !place.intersects(its_place),
+                            "{}: {name} covers {other} at {width}",
+                            radio.name
+                        );
+                    }
+                    places.push((name, place));
+                }
+            }
+            assert_eq!(
+                cx.debug_bounds("press-SW1").is_some(),
+                radio.buttons > 0,
+                "{}",
+                radio.name
+            );
+            assert_eq!(
+                cx.debug_bounds("screen-Customizable switches").is_some(),
+                radio.buttons > 0
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn every_radio_shows_all_its_controls_first(cx: &mut TestAppContext) {
+        check_controls(0, cx);
+    }
+
+    #[gpui::test]
+    async fn every_radio_shows_all_its_controls_second(cx: &mut TestAppContext) {
+        check_controls(1, cx);
+    }
+
+    #[gpui::test]
+    async fn every_radio_shows_all_its_controls_third(cx: &mut TestAppContext) {
+        check_controls(2, cx);
+    }
+
+    #[gpui::test]
+    async fn every_radio_shows_all_its_controls_fourth(cx: &mut TestAppContext) {
+        check_controls(3, cx);
+    }
+
+    #[gpui::test]
+    async fn a_car_has_a_wheel_and_a_trigger(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.change_radio("board: t15", "board: nb4p");
+        let (_main, panel, cx) = open(&card, true, cx);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                for input in [Analog::Steering, Analog::Trigger, Analog::Knob(0)] {
+                    panel.drag_to(Drag::Slider(input), 1., 0., cx);
+                    assert_eq!(panel.controls.analog(input), 1024);
+                    panel.end_drag(cx);
+                }
+                // Only the knob stays.
+                let now = panel.controls.inputs().map(|i| panel.controls.analog(i));
+                assert_eq!(now.collect::<Vec<_>>(), [0, 0, 1024, 0]);
+            });
+        });
     }
 
     #[gpui::test]

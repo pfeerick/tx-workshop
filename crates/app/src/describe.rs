@@ -3,34 +3,84 @@
 //! The parts of a model in words.
 
 use tx_workshop_model::{
-    Amount, Curve, CurveFunction, DEFAULT_CENTER, InputLine, InputTrim, Limit, Mix, Model,
-    Multiplex, Output, Part, Side, SourceKind, SourceNames, TimeUnit,
+    Amount, BUTTON_GROUPS, Button, Curve, CurveFunction, CustomCurve, DEFAULT_CENTER,
+    FailsafePosition, FlightMode, GlobalVariable, Hardware, InputLine, InputTrim, Limit,
+    LogicalSwitch, Mix, Model, ModelSetup, Module, ModuleSetup, Multiplex, Output, Part,
+    PreflightChecks, RadioType, Sensor, Side, Source, SourceKind, SourceNames, SpecialFunction,
+    Support, Switch, TelemetrySetup, TimeUnit, Timer, Trainer,
 };
 
 use crate::parts;
 use crate::percent;
 use crate::times::seconds;
+use crate::{buttons, checks, model_settings, modules, telemetry, timers};
+use crate::{curves, flight_modes, global_variables, logical_switches, special_functions};
 
 /// Everything that the app shows of a model.
+#[cfg_attr(test, derive(Clone))]
 pub struct Described {
     pub names: SourceNames,
     pub mixes: Vec<Line>,
     pub inputs: Vec<InputRow>,
     pub outputs: Vec<OutputRow>,
     pub extended_limits: bool,
+    /// The model's own ones.
+    pub curves: Vec<CustomCurve>,
+    pub flight_modes: Vec<FlightMode>,
+    pub extended_trims: bool,
+    pub variables: Vec<GlobalVariable>,
+    pub logical_switches: Vec<LogicalSwitch>,
+    pub special_functions: Vec<SpecialFunction>,
+    pub timers: Vec<Timer>,
+    pub setup: ModelSetup,
+    pub checks: PreflightChecks,
+    pub buttons: Vec<Button>,
+    /// The internal one and the external one.
+    pub modules: [ModuleSetup; 2],
+    /// Where each channel goes when the signal is lost.
+    pub failsafe_positions: Vec<FailsafePosition>,
+    pub trainer: Trainer,
+    pub sensors: Vec<Sensor>,
+    pub telemetry: TelemetrySetup,
+    /// For each group of buttons, whether one of them always stays on.
+    pub always_on: [bool; BUTTON_GROUPS as usize],
+    /// The radio that the model is for.
+    pub radio: &'static RadioType,
+    /// The same with how it is set up.
+    pub hardware: Hardware,
 }
 
 impl Described {
     /// `radio_names` are the ones in the radio's settings.
-    pub fn new(model: &Model, radio_names: &SourceNames) -> Described {
+    pub fn new(model: &Model, radio_names: &SourceNames, hardware: &Hardware) -> Described {
+        let radio = hardware.radio;
         let names = model.source_names(radio_names);
-        let mixes = lines(model, &names);
+        let curves = model.custom_curves();
+        let mixes = lines(model, &names, &curves);
         Described {
-            inputs: input_rows(model, &names),
-            outputs: output_rows(model, &names, &mixes),
+            inputs: input_rows(model, &names, &curves),
+            outputs: output_rows(model, &names, &mixes, &curves),
+            curves,
             mixes,
             names,
             extended_limits: model.extended_limits(),
+            flight_modes: model.flight_modes(),
+            extended_trims: model.extended_trims(),
+            variables: model.global_variables(radio),
+            logical_switches: model.logical_switches(),
+            special_functions: model.special_functions(),
+            timers: model.timers(),
+            setup: model.setup(radio),
+            checks: model.checks(hardware),
+            buttons: model.buttons(radio),
+            modules: [Module::Internal, Module::External].map(|place| model.module(place)),
+            failsafe_positions: model.failsafe_positions(),
+            trainer: model.trainer(),
+            sensors: model.sensors(),
+            telemetry: model.telemetry(),
+            always_on: model.always_on_groups(),
+            radio,
+            hardware: hardware.clone(),
         }
     }
 }
@@ -47,8 +97,23 @@ pub struct Line {
     pub source_name: Option<String>,
     pub weight: String,
     pub offset: String,
+    /// `None` if the line is straight.
+    pub curve: Option<String>,
     /// The condition. `None` if the mix is always on.
     pub switch: Option<String>,
+}
+
+/// The names of those that the radio doesn't have.
+pub fn missing(sources: &[&Source], switches: &[&Switch], radio: &RadioType) -> Vec<String> {
+    let sources = (sources.iter())
+        .filter(|source| source.support(radio) == Support::Missing)
+        .map(|source| source.to_string());
+    let switches = (switches.iter())
+        .filter(|switch| switch.support(radio) == Support::Missing)
+        .map(|switch| switch.to_string());
+    let mut names: Vec<_> = sources.chain(switches).collect();
+    names.dedup();
+    names
 }
 
 fn amount_text(amount: &Amount, names: &SourceNames) -> String {
@@ -58,7 +123,7 @@ fn amount_text(amount: &Amount, names: &SourceNames) -> String {
     }
 }
 
-fn lines(model: &Model, names: &SourceNames) -> Vec<Line> {
+fn lines(model: &Model, names: &SourceNames, curves: &[CustomCurve]) -> Vec<Line> {
     let amount = |amount: &Amount| amount_text(amount, names);
     let mut previous = None;
     model
@@ -70,6 +135,7 @@ fn lines(model: &Model, names: &SourceNames) -> Vec<Line> {
             source_name: names.get(&mix.source.kind).map(str::to_owned),
             weight: amount(&mix.weight),
             offset: amount(&mix.offset),
+            curve: (!mix.curve.is_none()).then(|| curve(&mix.curve, names, curves)),
             switch: (!mix.switch.is_none()).then(|| names.switch_label(&mix.switch)),
             mix,
         })
@@ -94,7 +160,7 @@ pub struct InputRow {
     pub never_reached: bool,
 }
 
-fn input_rows(model: &Model, names: &SourceNames) -> Vec<InputRow> {
+fn input_rows(model: &Model, names: &SourceNames, curves: &[CustomCurve]) -> Vec<InputRow> {
     let mut rows: Vec<InputRow> = Vec::new();
     for line in model.input_lines() {
         let never_reached =
@@ -104,7 +170,7 @@ fn input_rows(model: &Model, names: &SourceNames) -> Vec<InputRow> {
             source_name: names.get(&line.source.kind).map(str::to_owned),
             weight: amount_text(&line.weight, names),
             offset: amount_text(&line.offset, names),
-            curve: (!line.curve.is_none()).then(|| curve(&line.curve, names)),
+            curve: (!line.curve.is_none()).then(|| curve(&line.curve, names, curves)),
             switch: (!line.switch.is_none()).then(|| names.switch_label(&line.switch)),
             trim: match line.trim {
                 InputTrim::OwnStick => None,
@@ -133,16 +199,35 @@ pub fn trim(number: u8, names: &SourceNames) -> String {
     names.own_label(&SourceKind::Trim(number).into())
 }
 
-/// The name that the radio shows for one of the model's own curves.
-pub fn custom_curve(number: i32) -> String {
+/// One of the model's own curves by the name that the radio shows, and the
+/// one that the person gave it.
+pub fn custom_curve(number: i32, curves: &[CustomCurve]) -> String {
+    let place = number.unsigned_abs();
+    let given = (curves.iter())
+        .find(|curve| u32::from(curve.number) == place)
+        .map(|curve| curve.name.trim())
+        .filter(|name| !name.is_empty());
+    let label = with_name(&format!("CV{place}"), given);
     match number {
         0 => "None".into(),
-        1.. => format!("CV{number}"),
-        _ => format!("CV{} from right to left", number.unsigned_abs()),
+        1.. => label,
+        _ => format!("{label} from right to left"),
     }
 }
 
+/// The name that the radio shows.
 pub fn function(function: CurveFunction) -> &'static str {
+    match function {
+        CurveFunction::PositiveOnly => "x>0",
+        CurveFunction::NegativeOnly => "x<0",
+        CurveFunction::Absolute => "|x|",
+        CurveFunction::FullAbove => "f>0",
+        CurveFunction::FullBelow => "f<0",
+        CurveFunction::FullEitherSide => "|f|",
+    }
+}
+
+pub fn function_help(function: CurveFunction) -> &'static str {
     match function {
         CurveFunction::PositiveOnly => "x above 0, otherwise 0",
         CurveFunction::NegativeOnly => "x below 0, otherwise 0",
@@ -153,12 +238,12 @@ pub fn function(function: CurveFunction) -> &'static str {
     }
 }
 
-fn curve(curve: &Curve, names: &SourceNames) -> String {
+fn curve(curve: &Curve, names: &SourceNames, curves: &[CustomCurve]) -> String {
     match curve {
-        Curve::Differential(amount) => format!("Differential {}", amount_text(amount, names)),
+        Curve::Differential(amount) => format!("Diff {}", amount_text(amount, names)),
         Curve::Expo(amount) => format!("Expo {}", amount_text(amount, names)),
-        Curve::Function(which) => function(*which).into(),
-        Curve::Custom(number) => format!("Curve {}", custom_curve(*number)),
+        Curve::Function(which) => format!("Curve {}", function(*which)),
+        Curve::Custom(number) => format!("Curve {}", custom_curve(*number, curves)),
         Curve::Unknown { kind, value } => format!("Curve {kind} {value}"),
     }
 }
@@ -228,11 +313,18 @@ pub struct OutputRow {
     pub min: String,
     pub max: String,
     pub subtrim: String,
+    /// `None` if it has no curve.
+    pub curve: Option<String>,
     /// Whether a mix sets the channel.
     pub used: bool,
 }
 
-fn output_rows(model: &Model, names: &SourceNames, mixes: &[Line]) -> Vec<OutputRow> {
+fn output_rows(
+    model: &Model,
+    names: &SourceNames,
+    mixes: &[Line],
+    curves: &[CustomCurve],
+) -> Vec<OutputRow> {
     let limit = |limit: &Limit| match limit {
         Limit::Tenths(tenths) => format!("{}%", percent::from_tenths(*tenths)),
         Limit::Source(source) => names.label(source),
@@ -242,6 +334,8 @@ fn output_rows(model: &Model, names: &SourceNames, mixes: &[Line]) -> Vec<Output
             min: limit(&output.min),
             max: limit(&output.max),
             subtrim: limit(&output.subtrim),
+            curve: (output.curve != 0)
+                .then(|| format!("Curve {}", custom_curve(output.curve, curves))),
             used: (mixes.iter()).any(|line| line.mix.channel == Some(output.channel)),
             output,
         })
@@ -249,14 +343,13 @@ fn output_rows(model: &Model, names: &SourceNames, mixes: &[Line]) -> Vec<Output
 }
 
 /// The settings that most outputs leave alone, except for the reverse.
-pub fn output_extras(output: &Output) -> Vec<String> {
+pub fn output_extras(row: &OutputRow) -> Vec<String> {
+    let output = &row.output;
     let mut extras = Vec::new();
     if output.symmetrical {
         extras.push("Subtrim keeps the slope".into());
     }
-    if output.curve != 0 {
-        extras.push(format!("Curve {}", custom_curve(output.curve)));
-    }
+    extras.extend(row.curve.clone());
     if output.center != DEFAULT_CENTER {
         extras.push(format!("Centre {} µs", output.center));
     }
@@ -272,7 +365,7 @@ pub fn output_summary(row: &OutputRow) -> String {
     if output.reversed {
         parts.push("reversed".into());
     }
-    parts.extend(output_extras(output));
+    parts.extend(output_extras(row));
     if !output.name.is_empty() {
         parts.push(format!("“{}”", output.name));
     }
@@ -299,8 +392,10 @@ pub fn combine(line: &Line) -> String {
 }
 
 /// The settings that most mixes leave alone, one text for each that is used.
-pub fn extras(mix: &Mix) -> Vec<String> {
+pub fn extras(line: &Line) -> Vec<String> {
+    let mix = &line.mix;
     let mut extras = Vec::new();
+    extras.extend(line.curve.clone());
     extras.extend(flight_modes(&mix.flight_modes));
     let pair = |name, up, down, unit: TimeUnit| {
         let part = |label, time| (time != 0).then(|| format!("{label} {} s", seconds(time, unit)));
@@ -317,9 +412,6 @@ pub fn extras(mix: &Mix) -> Vec<String> {
     }
     if mix.warning != 0 {
         extras.push(format!("Warning sound {}", mix.warning));
-    }
-    if mix.has_curve {
-        extras.push("Curve".into());
     }
     extras
 }
@@ -355,7 +447,7 @@ pub fn summary(line: &Line) -> String {
     if let Some(switch) = &line.switch {
         parts.push(format!("when {switch}"));
     }
-    parts.extend(extras(mix));
+    parts.extend(extras(line));
     if !mix.name.is_empty() {
         parts.push(format!("“{}”", mix.name));
     }
@@ -373,7 +465,7 @@ pub struct Difference {
 }
 
 /// What differs in these parts. A part has none if the only difference is in
-/// something the app doesn't show, such as the curve of a mix.
+/// something the app doesn't show.
 pub fn differences(mine: &Described, theirs: &Described, parts: &[Part]) -> Vec<Difference> {
     let mut differences = Vec::new();
     for part in parts {
@@ -440,8 +532,67 @@ fn texts(model: &Described, part: Part) -> Vec<Text> {
             });
             std::iter::once(limits).chain(outputs).collect()
         }
+        Part::Curves => (model.curves.iter())
+            .map(|curve| {
+                let text = curves::summary(curve);
+                (curve.number.into(), format!("CV{}", curve.number), text)
+            })
+            .collect(),
+        Part::FlightModes => {
+            let furthest = if model.extended_trims { 512 } else { 128 };
+            let trims = (0, "Trims".into(), format!("Up to {furthest}"));
+            let modes = model.flight_modes.iter().flat_map(|mode| {
+                let place = u32::from(mode.number) + 1;
+                let label = format!("FM{}", mode.number);
+                std::iter::once(flight_modes::summary(mode, model))
+                    .chain(flight_modes::variables(mode, model))
+                    .map(move |text| (place, label.clone(), text))
+            });
+            std::iter::once(trims).chain(modes).collect()
+        }
+        Part::GlobalVariables => (model.variables.iter())
+            .map(|variable| {
+                let place = u32::from(variable.number) + 1;
+                (
+                    place,
+                    format!("GV{place}"),
+                    global_variables::summary(variable),
+                )
+            })
+            .collect(),
+        Part::LogicalSwitches => (model.logical_switches.iter())
+            .map(|switch| {
+                let label = logical_switches::title(switch.number, model);
+                let text = logical_switches::summary(switch, model);
+                (switch.number.into(), label, text)
+            })
+            .collect(),
+        Part::SpecialFunctions => (model.special_functions.iter())
+            .map(|function| {
+                let label = format!("SF{}", function.number);
+                let text = special_functions::summary(function, model);
+                (function.number.into(), label, text)
+            })
+            .collect(),
+        Part::Timers => (model.timers.iter())
+            .map(|timer| {
+                let label = format!("Timer {}", timer.number);
+                (timer.number.into(), label, timers::summary(timer, model))
+            })
+            .collect(),
+        Part::Setup => settings(model_settings::summaries(model)),
+        Part::Checks => settings(checks::summaries(model)),
+        Part::Buttons => settings(buttons::summaries(model)),
+        Part::Transmitter => settings(modules::summaries(model)),
+        Part::Telemetry => settings(telemetry::summaries(model)),
         _ => Vec::new(),
     }
+}
+
+fn settings<T: Into<String>>(all: Vec<(u8, T, String)>) -> Vec<(u32, String, String)> {
+    let all = all.into_iter();
+    all.map(|(number, label, text)| (number.into(), label.into(), text))
+        .collect()
 }
 
 /// Names what was changed, such as `mixes for CH1 and outputs CH2, CH3`.
@@ -501,7 +652,8 @@ mixData:
     fn model(text: &str) -> Described {
         let radio = "switchConfig:\n  SA:\n    name: Flaps\n  SB:\n    name: \"\"\n";
         let radio = RadioSettings::from_bytes(radio.as_bytes());
-        Described::new(&Model::from_bytes("model1.yml", text.into()), radio.names())
+        let model = Model::from_bytes("model1.yml", text.into());
+        Described::new(&model, radio.names(), radio.hardware())
     }
 
     #[test]
@@ -610,5 +762,126 @@ limitData:
         );
         assert_eq!(found[0].mine[0], "Named “Roll”");
         assert_eq!(found[1].theirs, ["Up to 100%"]);
+    }
+
+    const LOGIC: &str = "\
+extendedTrims: 1
+flightModeData:
+  0:
+    gvars:
+      0:
+        val: 30
+  1:
+    name: Land
+    swtch: SB2
+    fadeIn: 5
+    trim:
+      0:
+        value: -7
+        mode: 1
+      1:
+        mode: 31
+    gvars:
+      0:
+        val: -20
+gvars:
+  0:
+    name: Rat
+    min: 924
+    max: 924
+    prec: 1
+    unit: 1
+logicalSw:
+  0:
+    func: FUNC_VPOS
+    def: \"I0,50\"
+    andsw: SB0
+    delay: 5
+  1:
+    func: FUNC_DIFFEGREATER
+    def: \"gv(0),-15\"
+  2:
+    func: FUNC_EDGE
+    def: \"SA0,5,-\"
+    duration: 20
+  3:
+    func: FUNC_VNEG
+    def: \"TX_VOLTAGE,74\"
+  4:
+    func: FUNC_XOR
+    def: \"!SA0,L1\"
+  5:
+    func: FUNC_STICKY
+    def: \"SB0,SB2\"
+    lsPersist: 1
+customFn:
+  0:
+    swtch: SB2
+    func: OVERRIDE_CHANNEL
+    def: \"2,-100,0\"
+  1:
+    swtch: SA0
+    func: PLAY_TRACK
+    def: \"gearup,1,10\"
+  2:
+    swtch: SA0
+    func: ADJUST_GVAR
+    def: \"0,IncDec,-5,1\"
+  3:
+    swtch: SA0
+    func: SET_TIMER
+    def: \"Tmr2,90,1\"
+  4:
+    swtch: SA0
+    func: MAKE_TEA
+    def: \"1,2\"
+";
+
+    #[test]
+    fn describes_the_logic() {
+        let model = model(LOGIC);
+        let texts = |part| -> Vec<String> {
+            let texts = texts(&model, part).into_iter();
+            texts
+                .map(|(_, label, text)| format!("{label}: {text}"))
+                .collect()
+        };
+        assert_eq!(
+            texts(Part::FlightModes)[..5],
+            [
+                "Trims: Up to 512",
+                "FM0: Used when no other mode is",
+                "FM0: GV1 3%",
+                "FM1: when SB↓, fade in 0.5 s, Trim Rud: FM0 -7, Trim Ele: none, “Land”",
+                "FM1: GV1 -2%",
+            ]
+        );
+        assert_eq!(
+            texts(Part::GlobalVariables)[0],
+            "GV1: -10% to 10%, one decimal, “Rat”"
+        );
+        assert_eq!(
+            texts(Part::LogicalSwitches)[..7],
+            [
+                "L01: a>x: I01 is above 50%, and SB↑, delay 0.5 s",
+                "L02: Δ≥x: GV1 Rat goes down by 1.5% or more",
+                "L03: Edge: SA↑ Flaps released after 0.5 s or more, duration 2 s",
+                "L04: a<x: Batt is below 7.4 V",
+                "L05: XOR: Either !SA↑ Flaps or L01, not both",
+                "L06: Sticky: From SB↑ until SB↓, keeps its state",
+                "L07: ---",
+            ]
+        );
+        assert_eq!(
+            texts(Part::SpecialFunctions)[..6],
+            [
+                "SF1: Override: CH3 with -100%, when SB↓, turned off",
+                "SF2: Play Track: “gearup”, when SA↑ Flaps, every 10 s",
+                "SF3: Adjust: GV1 Rat down by 0.5%, when SA↑ Flaps",
+                "SF4: Set: Tmr2 to 1:30, when SA↑ Flaps",
+                "SF5: Unknown: MAKE_TEA 1,2, when SA↑ Flaps",
+                "SF6: ---",
+            ]
+        );
     }
 }

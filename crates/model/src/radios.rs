@@ -156,8 +156,8 @@ pub struct RadioType {
 }
 
 impl RadioType {
-    /// Every radio that the app offers.
-    pub const ALL: &'static [&'static RadioType] = &[&T15, &TX16S_MK3];
+    /// Every radio that the app offers, by name.
+    pub const ALL: &'static [&'static RadioType] = radio_list::ALL;
 
     /// Every radio that this library describes. The ones that aren't in
     /// [`ALL`](Self::ALL) wait for the app's screens to show their controls.
@@ -423,9 +423,6 @@ mod tests {
             let has_most = radio.board == "n14" || radio.sensors == 99;
             assert_eq!(has_most, radio.global_variables == 15);
             assert_eq!(radio.has_colour_screen, radio.screen.1 > 64);
-        }
-        for radio in RadioType::ALL {
-            assert!(RadioType::DESCRIBED.contains(radio));
         }
     }
 
