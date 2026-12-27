@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement, Pixels, Render, ScrollHandle,
-    SharedString, Styled, Subscription, Window, div, prelude::*, px, relative,
+    SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable,
@@ -13,16 +13,16 @@ use gpui_component::{
     menu::{DropdownMenu, PopupMenuItem},
     scroll::ScrollableElement,
     tag::Tag,
-    tooltip::Tooltip,
     v_flex,
 };
-use tx_workshop_model::{Amount, CHANNELS, MAX_MIXES, MixId, RadioType, Source};
+use tx_workshop_model::{Amount, CHANNELS, MAX_MIXES, MixId, Part, RadioType, Source};
 
 use crate::describe::{self, Line};
 use crate::document::Document;
-use crate::mix_editor::{Closed, MixEditor};
+use crate::form::{self, Closed};
+use crate::mix_editor::MixEditor;
 
-const CHANNEL_WIDTH: Pixels = px(72.);
+const CHANNEL_WIDTH: Pixels = px(84.);
 const COMBINE_WIDTH: Pixels = px(84.);
 const SOURCE_WIDTH: Pixels = px(156.);
 const WEIGHT_WIDTH: Pixels = px(116.);
@@ -97,20 +97,22 @@ impl MixTable {
             .label("Add mix")
             .disabled(full)
             .dropdown_menu(move |menu, _, cx| {
-                let used: Vec<_> = table
-                    .upgrade()
-                    .map(|table| {
-                        let document = table.read(cx).document.read(cx);
-                        (document.lines().iter()).map(|l| l.mix.channel).collect()
-                    })
-                    .unwrap_or_default();
-                (0..CHANNELS).fold(menu.scrollable(true).max_h(px(320.)), |menu, channel| {
+                let Some(open) = table.upgrade() else {
+                    return menu;
+                };
+                let document = open.read(cx).document.read(cx);
+                let labels = (0..CHANNELS).map(|channel| {
+                    let name = document.channel_label(channel);
+                    let mut lines = document.lines().iter();
+                    match lines.any(|line| line.mix.channel == Some(channel)) {
+                        true => (channel, name),
+                        false => (channel, format!("{name} (unused)")),
+                    }
+                });
+                let labels: Vec<_> = labels.collect();
+                let menu = menu.scrollable(true).max_h(px(320.));
+                labels.into_iter().fold(menu, |menu, (channel, label)| {
                     let table = table.clone();
-                    let name = describe::channel(Some(channel));
-                    let label = match used.contains(&Some(channel)) {
-                        true => name,
-                        false => format!("{name} (unused)"),
-                    };
                     menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
                         let _ = table.update(cx, |this, cx| this.add(channel, window, cx));
                     }))
@@ -167,33 +169,10 @@ impl MixTable {
                     .child(describe::combine(line)),
             )
             .child(
-                h_flex()
+                form::source_cell(&mix.source, &line.source, line.source_name.as_deref(), cx)
                     .w(SOURCE_WIDTH)
                     .flex_none()
-                    .gap_1()
                     .pr_2()
-                    .child(
-                        div()
-                            .when(line.source_name.is_some(), |cell| cell.flex_none())
-                            .truncate()
-                            .when(mix.source.is_none(), |cell| cell.text_color(muted))
-                            .when(!mix.source.is_none(), |cell| {
-                                cell.font_weight(gpui::FontWeight::MEDIUM)
-                            })
-                            .child(if mix.source.is_none() {
-                                "---".to_owned()
-                            } else {
-                                line.source.clone()
-                            }),
-                    )
-                    .children(line.source_name.clone().map(|name| {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(muted)
-                            .child(name)
-                    }))
                     .children(warning(
                         index,
                         line,
@@ -201,13 +180,11 @@ impl MixTable {
                         cx,
                     )),
             )
-            .child(
-                div()
-                    .w(WEIGHT_WIDTH)
-                    .flex_none()
-                    .pr_4()
-                    .child(weight(line, cx)),
-            )
+            .child(div().w(WEIGHT_WIDTH).flex_none().pr_4().child(weight(
+                &line.weight,
+                &line.mix.weight,
+                cx,
+            )))
             .child(
                 cell(OFFSET_WIDTH)
                     .when(no_offset, |cell| cell.text_color(muted))
@@ -263,6 +240,7 @@ impl MixTable {
         });
         let rows: Vec<_> = rows.collect();
         let name = describe::channel(channel);
+        let given = channel.and_then(|channel| self.document.read(cx).channel_name(channel));
         h_flex()
             .items_stretch()
             .border_b_1()
@@ -275,14 +253,11 @@ impl MixTable {
                     .items_start()
                     .justify_between()
                     .pt_2()
+                    .pb_1()
                     .pl_3()
                     .pr_1()
                     .bg(cx.theme().muted)
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(name.clone()),
-                    )
+                    .child(form::group_name(name.clone(), given, cx))
                     .children(channel.map(|channel| {
                         Button::new(("add-to", channel))
                             .xsmall()
@@ -304,17 +279,11 @@ impl MixTable {
 impl Render for MixTable {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let document = self.document.read(cx);
-        let problem = document.model().mix_list_problem();
+        let problem = document.model().problem(Part::Mixes);
         let lines: Vec<_> = document.lines().iter().cloned().enumerate().collect();
         let muted = cx.theme().muted_foreground;
         if let Some(problem) = problem {
-            return v_flex()
-                .p_6()
-                .gap_1()
-                .child("These mixes can't be shown or edited.")
-                .child(div().text_sm().text_color(muted).child(format!(
-                    "The app isn't sure how to read them: {problem}. The file is left as it is."
-                )));
+            return form::problem(problem, cx);
         }
         let full = lines.len() >= MAX_MIXES;
         let groups: Vec<_> = lines
@@ -381,62 +350,22 @@ impl Render for MixTable {
 }
 
 /// A sign on a mix that won't do what it seems to.
-fn warning(index: usize, line: &Line, radio: &RadioType, cx: &App) -> Option<impl IntoElement> {
-    let missing = line.mix.missing_on(radio);
-    let text = if missing.is_empty() {
-        line.mix
-            .source
-            .is_none()
-            .then(|| "This mix has no effect until it has a source.".to_owned())?
-    } else {
-        format!(
-            "The {} doesn't have {}. The radio will replace that the next time it saves this \
-             model.",
-            radio.short_name,
-            missing.join(" or ")
-        )
-    };
-    Some(
-        div()
-            .id(("warning", index))
-            .flex_none()
-            .child(
-                Icon::new(IconName::TriangleAlert)
-                    .small()
-                    .text_color(cx.theme().warning),
-            )
-            .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx)),
-    )
+fn warning(index: usize, line: &Line, radio: &RadioType, cx: &App) -> Option<AnyElement> {
+    let text = form::missing(&line.mix.missing_on(radio), radio).or_else(|| {
+        let none = line.mix.source.is_none();
+        none.then(|| "This mix has no effect until it has a source.".to_owned())
+    })?;
+    Some(form::sign(("warning", index), text, cx))
 }
 
-/// The weight as text, over a bar that starts in the middle and is full at
-/// 100% either way.
-fn weight(line: &Line, cx: &App) -> impl IntoElement {
-    let bar = match line.mix.weight {
-        Amount::Percent(percent) => {
-            let length = percent.unsigned_abs().min(100) as f32 / 200.;
-            let start = if percent < 0 { 0.5 - length } else { 0.5 };
-            Some((start, length))
-        }
+/// The weight as text, over a bar.
+pub fn weight(text: &str, weight: &Amount, cx: &App) -> impl IntoElement + use<> {
+    let bar = match weight {
+        Amount::Percent(percent) => Some(form::bar(*percent, cx)),
         Amount::Source(_) => None,
     };
     v_flex()
         .gap_1()
-        .child(div().truncate().child(line.weight.clone()))
-        .children(bar.map(|(start, length)| {
-            div()
-                .relative()
-                .h(px(3.))
-                .w_full()
-                .rounded_full()
-                .bg(cx.theme().border)
-                .child(
-                    div()
-                        .absolute()
-                        .h_full()
-                        .left(relative(start))
-                        .w(relative(length))
-                        .bg(cx.theme().primary),
-                )
-        }))
+        .child(div().truncate().child(text.to_owned()))
+        .children(bar)
 }

@@ -10,11 +10,12 @@ Development has just started. The app can already:
 
 - open the folder of a Jumper T15's or RadioMaster TX16S MK3's SD card, or one of the last ten that you opened
 - show the mixes of any model on the card. Choosing one here doesn't change which one is selected on the radio
-- edit, add, move and delete mixes, and save them without touching any other setting in the file
-- ask which mixes to keep if the radio changed them too
+- edit, add, move and delete mixes and input lines, and save them without touching any other setting in the file
+- name inputs and outputs, and set each output's limits, subtrim, direction, curve and centre
+- ask which version to keep if the radio changed the same part of the model too
 - show the radio's own settings, read-only
 - run the model in a simulated radio next to the table, with its screen, keys, sticks, switches, knobs, buttons and channel outputs
-- send edited mixes to the simulated radio, and take over mixes that were changed on it
+- send edited mixes, inputs and outputs to the simulated radio, and take over what was changed on it
 
 It hasn't been tried with a real radio's card yet, so work on a copy of yours.
 
