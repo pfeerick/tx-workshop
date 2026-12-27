@@ -181,7 +181,7 @@ impl MixTable {
                                 cell.font_weight(gpui::FontWeight::MEDIUM)
                             })
                             .child(if mix.source.is_none() {
-                                "No source".to_owned()
+                                "---".to_owned()
                             } else {
                                 line.source.clone()
                             }),

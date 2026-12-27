@@ -612,6 +612,7 @@ fn takes_each_name_from_its_own_place() {
 #[test]
 fn writes_sources_and_switches_like_the_radio() {
     let sources = [
+        ("NONE", "---"),
         ("Rud", "Rud"),
         ("Ele", "Ele"),
         ("Thr", "Thr"),

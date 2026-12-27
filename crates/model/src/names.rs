@@ -179,7 +179,7 @@ impl Source {
     /// [`SourceNames::label`] adds the name that the person gave it.
     pub fn label(&self) -> String {
         let name = match &self.kind {
-            SourceKind::None => "None".to_owned(),
+            SourceKind::None => "---".to_owned(),
             SourceKind::Input(n) => format!("I{:02}", n + 1),
             SourceKind::Stick(stick) => stick.code().to_owned(),
             SourceKind::Knob(n) => format!("S{n}"),
