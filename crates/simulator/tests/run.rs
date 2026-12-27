@@ -173,6 +173,22 @@ fn a_radio_that_fills_a_card_saves_before_it_ends() {
 }
 
 #[test]
+fn settings_can_be_tried() {
+    let settings = "board: t15\r\nstickMode: 2\r\nimperial: 1\r\n";
+    let try_out = |comment: &str| {
+        let settings = format!("{comment}\r\n{settings}");
+        let saved = WorkingCard::try_settings(&STAND_IN, settings.as_bytes()).unwrap();
+        saved.map(|saved| String::from_utf8(saved).unwrap())
+    };
+    let same = format!("# nothing\r\n{settings}");
+    assert_eq!(try_out("# nothing"), Some(same));
+    let changed = try_out("# one stick mode").unwrap();
+    let expected = settings.replace("stickMode: 2", "stickMode: 1");
+    assert_eq!(changed, format!("# one stick mode\r\n{expected}"));
+    assert_eq!(try_out("# refuse"), None);
+}
+
+#[test]
 fn a_card_with_settings_gets_no_defaults() {
     let card = card();
     fs::create_dir(card.path().join("RADIO")).unwrap();

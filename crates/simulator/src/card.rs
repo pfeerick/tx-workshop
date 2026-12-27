@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use tempfile::TempDir;
 
@@ -15,6 +15,10 @@ use crate::simulator::{Simulator, StartOptions};
 /// The radio needs a few milliseconds to make its files.
 const FILL_LIMIT: Duration = Duration::from_secs(20);
 const SETTINGS: &str = "RADIO/radio.yml";
+/// What the radio calls settings that it refused.
+const REFUSED: &str = "RADIO/radio_error.yml";
+/// Some time after 1980, where the times of some file systems start.
+const LONG_AGO: Duration = Duration::from_secs(1_000_000_000);
 
 /// Folders that can be large and that the radio doesn't need to run. Of the
 /// sounds, it needs only one language, see [`WorkingCard::copy_sounds`].
@@ -72,6 +76,63 @@ impl WorkingCard {
     /// To make a card with other settings than the radio's own, change them
     /// after this, remove the model, and call this again.
     pub fn let_radio_fill(&self, firmware: &Firmware) -> Result<()> {
+        self.run_until(firmware, || self.is_filled())?;
+        match self.is_filled() {
+            true => Ok(()),
+            false => Err(Error::TimedOut("making the card")),
+        }
+    }
+
+    /// Tries settings in a radio, on a card with nothing else, without showing
+    /// it. Takes the contents of a `radio.yml`, and returns what the radio saved
+    /// after it started with them. `None` means that it refused them: it put the
+    /// file aside and started with its default settings. Call this away from the
+    /// user interface thread.
+    pub fn try_settings(firmware: &Firmware, settings: &[u8]) -> Result<Option<Vec<u8>>> {
+        let card = Self::empty()?;
+        for folder in ["RADIO", "MODELS"] {
+            let folder = card.path().join(folder);
+            fs::create_dir(&folder).at(&folder)?;
+        }
+        let path = card.path().join(SETTINGS);
+        let mut file = fs::File::create(&path).at(&path)?;
+        file.write_all(settings).at(&path)?;
+        // Shows whether the radio saves them, also if it changes nothing.
+        file.set_modified(SystemTime::UNIX_EPOCH + LONG_AGO)
+            .at(&path)?;
+        drop(file);
+        let modified = || path.metadata().and_then(|file| file.modified());
+        let written = modified().at(&path)?;
+        let is_saved = || modified().is_ok_and(|now| now != written);
+        let is_refused = || card.path().join(REFUSED).exists();
+        // Some radios save only what has changed, and only when they are switched
+        // off. After a second they have counted how long they were on.
+        for longest in [Duration::from_millis(1500), Duration::from_secs(5)] {
+            let mut filled = None;
+            let result = card.run_until(firmware, || {
+                if card.is_filled() {
+                    filled.get_or_insert_with(Instant::now);
+                }
+                let has_time = |filled: Instant| filled.elapsed() < longest;
+                is_refused() || filled.is_some_and(|filled| is_saved() || !has_time(filled))
+            });
+            if is_refused() {
+                return Ok(None);
+            }
+            result?;
+            if is_saved() {
+                return fs::read(&path).at(&path).map(Some);
+            }
+            if filled.is_none() {
+                break;
+            }
+        }
+        Err(Error::TimedOut("reading the settings"))
+    }
+
+    /// Runs a radio with this card until something is done, or for as long as
+    /// that may take, and switches it off.
+    fn run_until(&self, firmware: &Firmware, mut is_done: impl FnMut() -> bool) -> Result<()> {
         let options = StartOptions {
             card: self.path().to_owned(),
             startup_warnings: false,
@@ -80,14 +141,10 @@ impl WorkingCard {
         };
         let (radio, _events) = Simulator::start(firmware, options)?;
         let deadline = Instant::now() + FILL_LIMIT;
-        while !self.is_filled() && radio.is_running() && Instant::now() < deadline {
+        while !is_done() && radio.is_running() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
-        match radio.stop() {
-            Ok(()) if self.is_filled() => Ok(()),
-            Ok(()) => Err(Error::TimedOut("making the card")),
-            Err(error) => Err(error),
-        }
+        radio.stop()
     }
 
     fn is_filled(&self) -> bool {

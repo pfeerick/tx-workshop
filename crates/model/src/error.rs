@@ -52,6 +52,9 @@ pub enum Error {
     /// power while it wrote them, or their checksum is wrong. Changing the rest
     /// would make the radio accept it.
     Damaged(PathBuf),
+    /// The new settings couldn't be tried in a simulated radio, so nothing was
+    /// written.
+    NotTried(Box<dyn std::error::Error + Send + Sync>),
 }
 
 impl Error {
@@ -116,6 +119,11 @@ impl fmt::Display for Error {
                  Restore a backup, or open the card again if the radio has other firmware now",
                 path.display()
             ),
+            Error::NotTried(source) => write!(
+                f,
+                "the card wasn't changed, because the new settings couldn't be tried in the \
+                 simulator: {source}"
+            ),
         }
     }
 }
@@ -125,6 +133,7 @@ impl std::error::Error for Error {
         match self {
             Error::Io { source, .. } => Some(source),
             Error::InModel { source, .. } | Error::PartlyChanged { source, .. } => Some(source),
+            Error::NotTried(source) => Some(&**source),
             _ => None,
         }
     }

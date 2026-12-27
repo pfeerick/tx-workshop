@@ -1375,9 +1375,9 @@ pub(crate) fn usual(file: &File, list: &str, entry: &str, setting: &str) -> Stri
                 .and_then(|key: usize| USUAL_PAGES.get(key));
             page.copied().unwrap_or_default()
         }
-        ("trainer", "srcChn") => return entry.to_owned(),
+        // The radio leaves out an entry that has only these.
+        ("trainer", "srcChn" | "studWeight") => "0",
         ("trainer", "mode") => "OFF",
-        ("trainer", "studWeight") => "100",
         ("serialPort", "power") | ("potsConfig" | "sticksConfig", "inv") => "0",
         _ => "",
     };

@@ -20,13 +20,14 @@ use crate::error::Error;
 use crate::item::{aligned, normal_number};
 use crate::model::{Model, Overwrite};
 use crate::names::{Switch, SwitchKind};
-use crate::radio::{RadioSettings, Setting, given_names, with_selected_model};
+use crate::radio::{RadioSettings, Setting, given_names, with_selected_model, with_settings};
 use crate::radio_backup::{RadioBackup, RadioBackups};
 use crate::radio_control::{RadioControl, RadioValue};
 use crate::radio_fields::{
     File, Kind, NO_PAGE, NO_TWO_ALIKE, Which, in_use, kind_of, port_mode, settings_of, unused_port,
     usual,
 };
+use crate::radio_trial::RadioTrial;
 use crate::radios::RadioType;
 use crate::script_file::ScriptFile;
 use crate::section::{Layout, Section, SectionKind, plain_number};
@@ -91,11 +92,13 @@ type Unit = Vec<String>;
 /// The settings at the top of the file that go with this one.
 fn belonging(key: &str) -> &'static [&'static str] {
     const BATTERY: &[&str] = &["vBatMin", "vBatMax"];
+    const TIME_ZONE: &[&str] = &["timezone", "timezoneMinutes"];
     const VARIO: &[&str] = &["varioPitch", "varioRange"];
     const BRIGHTNESS: &[&str] = &["backlightBright", "blOffBright"];
     const MODULE: &[&str] = &["internalModule", "internalModuleBaudrate"];
     match key {
         "vBatMin" | "vBatMax" => BATTERY,
+        "timezone" | "timezoneMinutes" => TIME_ZONE,
         "varioPitch" | "varioRange" => VARIO,
         "backlightBright" | "blOffBright" => BRIGHTNESS,
         "internalModule" | "internalModuleBaudrate" => MODULE,
@@ -165,7 +168,7 @@ pub struct RadioChange {
     /// Whether they were also changed here, in another way, or can't go together
     /// with a change here, such as the same use for two serial ports.
     pub is_conflict: bool,
-    unit: Unit,
+    pub(crate) unit: Unit,
 }
 
 impl RadioChange {
@@ -185,6 +188,12 @@ pub enum RadioSaveOutcome {
     /// file, or can't go together. `before` is what they are here, and `after` in
     /// the file.
     ChangedOnDisk(Vec<RadioChange>),
+    /// Nothing was written, because the simulated radio refused the new file and
+    /// started with its default settings.
+    Refused,
+    /// Nothing was written, because the simulated radio changed these settings by
+    /// itself. `before` is what it was given, and `after` what it made of that.
+    NotKept(Vec<RadioChange>),
 }
 
 /// How the file compares with what was last read or saved.
@@ -405,10 +414,15 @@ impl RadioFile {
     ///
     /// If the radio changed something else in the meantime, that is kept. If it
     /// changed a setting that was changed here too, `overwrite` decides.
+    ///
+    /// `trial` tries the new file first, and the card only gets it if the
+    /// simulated radio starts with these settings. Nothing checks them without it,
+    /// so leave it out only for a card that no radio gets.
     pub fn save(
         &mut self,
         overwrite: Overwrite,
         backups: &RadioBackups,
+        trial: Option<&RadioTrial>,
     ) -> Result<RadioSaveOutcome, Error> {
         if !self.has_changes() {
             return Ok(RadioSaveOutcome::NothingToSave);
@@ -428,6 +442,14 @@ impl RadioFile {
             new.take_over(&changes, self)?;
         }
         let bytes = new.to_bytes();
+        if let Some(trial) = trial.filter(|_| bytes != on_disk) {
+            let Some(changes) = self.changed_by_radio(&bytes, &on_disk, trial)? else {
+                return Ok(RadioSaveOutcome::Refused);
+            };
+            if !changes.is_empty() {
+                return Ok(RadioSaveOutcome::NotKept(changes));
+            }
+        }
         self.replace_file(Some(&on_disk), bytes, backups)?;
         Ok(RadioSaveOutcome::Saved)
     }
@@ -470,6 +492,10 @@ impl RadioFile {
             && let Some(model) = now.find(|model| is_there(model))
         {
             bytes = with_selected_model(&bytes, model).unwrap_or(bytes);
+        }
+        if checksum::fits_as_if_edited(&bytes) {
+            // The radio can have newer firmware by now, which would refuse this.
+            bytes = with_settings(&bytes, &[]);
         }
         self.replace_file(on_disk.as_deref(), bytes, backups)
     }
@@ -608,14 +634,33 @@ impl RadioFile {
     }
 
     /// The same file with something else in it.
-    fn with_bytes(&self, bytes: Vec<u8>) -> RadioFile {
+    pub(crate) fn with_bytes(&self, bytes: Vec<u8>) -> RadioFile {
         RadioFile {
             script_files: self.script_files.clone(),
             ..RadioFile::from_bytes(&self.path, bytes)
         }
     }
 
-    fn board(&self) -> Option<String> {
+    /// The lines of the file with settings that belong together.
+    pub(crate) fn written(&self, unit: &[String]) -> Vec<Option<Vec<&[u8]>>> {
+        let nodes = parse(&self.lines);
+        let Some((first, rest)) = unit.split_first() else {
+            return Vec::new();
+        };
+        let keys = match (rest, belonging(first)) {
+            ([], keys @ [_, ..]) => keys.to_vec(),
+            _ => vec![first.as_str()],
+        };
+        let lines = |key: &str| {
+            let first = find(&nodes, key)?;
+            let node = (rest.iter()).try_fold(first, |node, key| node.child(key))?;
+            let lines = &self.lines[node.line..=node.last_line()];
+            Some(lines.iter().map(|line| &*line.text).collect())
+        };
+        keys.into_iter().map(lines).collect()
+    }
+
+    pub(crate) fn board(&self) -> Option<String> {
         let nodes = parse(&self.lines);
         find(&nodes, "board").map(|node| node.text(&self.lines))
     }

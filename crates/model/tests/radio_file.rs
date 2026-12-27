@@ -3,6 +3,7 @@
 //! The files in these tests were written by hand from the specification and
 //! from the names of the settings. They don't come from a radio or a simulator.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -588,7 +589,7 @@ fn adds_what_a_list_lacks() {
     for part in [
         "         b: 255\n   SC:\n      name: \"Arm\"\n      type: 3POS\npotsConfig:\n",
         "   P2:\n      type: without_detent\n      inv: 0\n      name: \"\"\ntrainer:\n",
-        "   mix:\n      0:\n         srcChn: 0\n         mode: ADD\n         studWeight: 100\n      2:\n",
+        "   mix:\n      0:\n         srcChn: 0\n         mode: ADD\n         studWeight: 0\n      2:\n",
         "   0:\n      shortcut: MODEL_SETUP\n   3:\n      shortcut: MODEL_MIXES\nselectedTheme",
         "\nserialPort:\n   AUX1:\n      mode: LUA\n      power: 0\nsticksConfig:\n   1:\n      inv: 1\n      name: \"\"\n",
     ] {
@@ -756,12 +757,12 @@ fn saving_keeps_a_copy_and_what_the_radio_changed() {
     let card = TestCard::new("radio-save");
     let mut file = card.open();
     let backups = card.backups();
-    let outcome = file.save(Overwrite::Ask, &backups).unwrap();
+    let outcome = file.save(Overwrite::Ask, &backups, None).unwrap();
     assert_eq!(outcome, RadioSaveOutcome::NothingToSave);
     assert_eq!(card.backed_up(), Vec::<String>::new());
 
     file.set(&["imperial"], &choice("1")).unwrap();
-    let outcome = file.save(Overwrite::Ask, &backups).unwrap();
+    let outcome = file.save(Overwrite::Ask, &backups, None).unwrap();
     assert_eq!(outcome, RadioSaveOutcome::Saved);
     let first = RADIO
         .replace("checksum: 0\n", "")
@@ -778,7 +779,7 @@ fn saving_keeps_a_copy_and_what_the_radio_changed() {
     file.set(&["switchConfig", "SA", "name"], &name("Gr"))
         .unwrap();
     assert_eq!(file.check_disk().unwrap(), RadioDiskState::Changed);
-    let outcome = file.save(Overwrite::Ask, &backups).unwrap();
+    let outcome = file.save(Overwrite::Ask, &backups, None).unwrap();
     assert_eq!(outcome, RadioSaveOutcome::Saved);
     let second = counted
         .replace("ppmunit: 0", "ppmunit: 2")
@@ -792,7 +793,7 @@ fn saving_keeps_a_copy_and_what_the_radio_changed() {
     card.write(&third);
     file.set(&["ppmunit"], &choice("0")).unwrap();
     file.set(&["imperial"], &choice("0")).unwrap();
-    let conflicts = match file.save(Overwrite::Ask, &backups).unwrap() {
+    let conflicts = match file.save(Overwrite::Ask, &backups, None).unwrap() {
         RadioSaveOutcome::ChangedOnDisk(conflicts) => conflicts,
         other => panic!("{other:?}"),
     };
@@ -805,7 +806,7 @@ fn saving_keeps_a_copy_and_what_the_radio_changed() {
     assert_eq!(card.text(), third);
     let state = RadioDiskState::Conflict(conflicts);
     assert_eq!(file.check_disk().unwrap(), state);
-    let outcome = file.save(Overwrite::ChangedParts, &backups).unwrap();
+    let outcome = file.save(Overwrite::ChangedParts, &backups, None).unwrap();
     assert_eq!(outcome, RadioSaveOutcome::Saved);
     let fourth = second
         .replace("ppmunit: 2", "ppmunit: 0")
@@ -815,8 +816,196 @@ fn saving_keeps_a_copy_and_what_the_radio_changed() {
     // Another radio's card in the same place.
     card.write(&RADIO.replace("board: t15", "board: tx16s"));
     file.set(&["ppmunit"], &choice("1")).unwrap();
-    assert!(file.save(Overwrite::ChangedParts, &backups).is_err());
+    assert!(file.save(Overwrite::ChangedParts, &backups, None).is_err());
     assert_eq!(card.backed_up().len(), 3);
+}
+
+/// What a radio saves that changes these texts in every file by itself. It also
+/// counts how long it is on, and makes a model of its own.
+fn saved_by_radio(file: &[u8], changes: &[(&str, &str)]) -> Vec<u8> {
+    let text = String::from_utf8(file.to_vec()).unwrap();
+    let text = text.replace("\r\n", "\n");
+    let text = text.split_once("semver").unwrap().1;
+    let text = format!("semver{text}");
+    let text = text.replace("globalTimer: 3725", "globalTimer: 3730");
+    let text = text.replace("semver: 2.11.0", "semver: 3.1.0");
+    let text = text.replace("model1.yml", "model2.yml");
+    let text = (changes.iter()).fold(text, |text, (from, to)| text.replace(from, to));
+    contents(&with_checksum(&format!("checksum: 0\n{text}")))
+}
+
+#[test]
+fn the_card_gets_only_what_the_simulated_radio_starts_with() {
+    let card = TestCard::new("radio-trial");
+    let mut file = card.open();
+    let backups = card.backups();
+    let outcome = file.save(Overwrite::Ask, &backups, Some(&|_| panic!("a trial")));
+    assert_eq!(outcome.unwrap(), RadioSaveOutcome::NothingToSave);
+
+    file.set(&["imperial"], &choice("1")).unwrap();
+    let old = RADIO.replace("checksum: 0\n", "");
+    let new = old.replace("imperial: 0", "imperial: 1");
+    let mut save = |trial: &RadioTrial| {
+        let outcome = file.save(Overwrite::Ask, &backups, Some(trial));
+        assert_eq!(card.text(), RADIO);
+        assert_eq!(card.backed_up(), Vec::<String>::new());
+        assert!(file.has_changes());
+        outcome
+    };
+    let not_kept = |outcome: Result<_, Error>| match outcome.unwrap() {
+        RadioSaveOutcome::NotKept(changes) => changes,
+        other => panic!("{other:?}"),
+    };
+    let outcome = save(&|_| Ok(None)).unwrap();
+    assert_eq!(outcome, RadioSaveOutcome::Refused);
+    let error = save(&|_| Err("it has no memory left".into())).unwrap_err();
+    let text = error.to_string();
+    assert!(text.ends_with("in the simulator: it has no memory left"));
+
+    // Not what a radio of this kind saves.
+    let bad = [
+        saved_by_radio(&contents(&new), &[("board: t15", "board: tx16s")]),
+        contents(&format!("checksum: 1\n{new}")),
+        contents(&new[..new.len() / 2])
+            .into_iter()
+            .chain([0])
+            .collect(),
+        Vec::new(),
+    ];
+    for bad in bad {
+        let error = save(&|_| Ok(Some(bad.clone()))).unwrap_err();
+        assert!(matches!(error, Error::NotTried(_)), "{error}");
+    }
+
+    // It changes the new setting back. The other one it changes in the old file
+    // too.
+    let own = [("gpsFormat: 0", "gpsFormat: 1")];
+    let more = [own[0], ("imperial: 1", "imperial: 0")];
+    let tried = RefCell::new(Vec::new());
+    let outcome = save(&|file| {
+        tried.borrow_mut().push(file.to_vec());
+        Ok(Some(saved_by_radio(file, &more)))
+    });
+    let changes = not_kept(outcome);
+    assert_eq!(*tried.borrow(), [contents(&new), contents(&old)]);
+    let labels: Vec<_> = (changes.iter())
+        .flat_map(|change| change.differences.iter().map(|d| &*d.label))
+        .collect();
+    assert_eq!(labels, ["Units"]);
+    assert!(!changes[0].is_conflict);
+
+    // It loses a part of the calibration, which nobody changed. Neither file
+    // keeps the owner.
+    let owner = ("ownerRegistrationID: \"EXAMPLE1\"\n", "");
+    let always = [own[0], owner, ("spanNeg: 987", "spanNeg: 900")];
+    let lost = ("mid: 1019", "mid: 1024");
+    let outcome = save(&|file| {
+        let saved = saved_by_radio(file, &always);
+        Ok(Some(match file == contents(&new) {
+            true => saved_by_radio(&saved, &[lost]),
+            false => saved,
+        }))
+    });
+    let changes = not_kept(outcome);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].group, "Calibration");
+    assert_eq!(changes[0].name.as_deref(), Some("Left stick, across"));
+    let [difference] = &*changes[0].differences else {
+        panic!("{changes:?}")
+    };
+    assert_eq!((&*difference.before, &*difference.after), ("1019", "1024"));
+    // What it does with the old file has to be known then.
+    let lost_owner = |file: &[u8], old: Result<Option<Vec<u8>>, _>| match file == contents(&new) {
+        true => Ok(Some(saved_by_radio(file, &[owner]))),
+        false => old,
+    };
+    let error = save(&|file| lost_owner(file, Err("it has stopped".into()))).unwrap_err();
+    assert!(matches!(error, Error::NotTried(_)));
+    let outcome = save(&|file| lost_owner(file, Ok(None)));
+    let changes = not_kept(outcome);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].differences.len(), 1);
+    let text = format!("{changes:?}");
+    assert!(text.contains("Owner ID") && !text.contains("EXAMPLE"));
+
+    // Without that, the file is fine. The trial has what the card then gets.
+    let trial = |file: &[u8]| Ok(Some(saved_by_radio(file, &own)));
+    let outcome = file.save(Overwrite::Ask, &backups, Some(&trial));
+    assert_eq!(outcome.unwrap(), RadioSaveOutcome::Saved);
+    assert_eq!(card.text(), new);
+    assert_eq!(card.backed_up(), [RADIO]);
+}
+
+#[test]
+fn a_trial_finds_only_what_the_radio_does_not_keep() {
+    let card = TestCard::new("radio-trial-usual");
+    let backups = card.backups();
+    let saves = |file: &mut RadioFile, changes: &[(&str, &str)]| {
+        let trial = |file: &[u8]| Ok(Some(saved_by_radio(file, changes)));
+        let outcome = file.save(Overwrite::Ask, &backups, Some(&trial));
+        assert_eq!(outcome.unwrap(), RadioSaveOutcome::Saved);
+    };
+
+    // The radio leaves out a trainer control that is off and has only zeros.
+    let mut file = card.open();
+    let path = |key| ["trainer", "mix", "2", key];
+    file.set(&path("mode"), &choice("OFF")).unwrap();
+    file.set(&path("studWeight"), &RadioValue::Number(0))
+        .unwrap();
+    let empty =
+        "   mix:\n      2:\n         srcChn: 0\n         mode: OFF\n         studWeight: 0\n";
+    saves(&mut file, &[(empty, "")]);
+    assert!(card.text().contains(empty));
+    let settings = file.settings();
+    let trainer = ["srcChn", "mode", "studWeight"];
+    let trainer = trainer.map(|key| settings.setting(&["trainer", "mix", "0", key]).unwrap());
+    let values = trainer.map(|setting| &*setting.value);
+    assert_eq!(values, ["CH1", "Off", "0%"]);
+
+    // Newer firmware has another name for a knob, which now gets one of its own.
+    card.write(&RADIO.replace("volumeSrc: \"NONE\"", "volumeSrc: \"S1\""));
+    let mut file = card.open();
+    file.set(&["potsConfig", "P1", "name"], &name("Vol"))
+        .unwrap();
+    saves(&mut file, &[("\"S1\"", "\"P1\"")]);
+}
+
+#[test]
+fn the_trial_has_what_the_radio_changed_on_the_card() {
+    let card = TestCard::new("radio-trial-merged");
+    let mut file = card.open();
+    let backups = card.backups();
+    let written = RADIO.replace("checksum: 0\n", "");
+    let radio = written.replace("ppmunit: 0", "ppmunit: 1");
+    card.write(&radio);
+    file.set(&["ppmunit"], &choice("2")).unwrap();
+    file.set(&["imperial"], &choice("1")).unwrap();
+    let outcome = file.save(Overwrite::Ask, &backups, Some(&|_| panic!("a trial")));
+    let is_conflict = matches!(outcome, Ok(RadioSaveOutcome::ChangedOnDisk(_)));
+    assert!(is_conflict);
+
+    // Someone saves on the radio while the trial runs.
+    let later = radio.replace("gpsFormat: 0", "gpsFormat: 1");
+    let slow = |file: &[u8]| {
+        card.write(&later);
+        Ok(Some(saved_by_radio(file, &[])))
+    };
+    let outcome = file.save(Overwrite::ChangedParts, &backups, Some(&slow));
+    assert!(matches!(outcome, Err(Error::StillChanging(_))));
+    assert_eq!(card.text(), later);
+
+    let tried = RefCell::new(Vec::new());
+    let trial = |file: &[u8]| {
+        tried.borrow_mut().push(file.to_vec());
+        Ok(Some(saved_by_radio(file, &[])))
+    };
+    let outcome = file.save(Overwrite::ChangedParts, &backups, Some(&trial));
+    assert_eq!(outcome.unwrap(), RadioSaveOutcome::Saved);
+    let both = later
+        .replace("ppmunit: 1", "ppmunit: 2")
+        .replace("imperial: 0", "imperial: 1");
+    assert_eq!(card.text(), both);
+    assert_eq!(*tried.borrow(), [contents(&both)]);
 }
 
 #[test]
@@ -825,7 +1014,7 @@ fn a_damaged_file_stays_until_a_copy_is_put_back() {
     let backups = card.backups();
     let mut file = card.open();
     file.set(&["imperial"], &choice("1")).unwrap();
-    let outcome = file.save(Overwrite::Ask, &backups).unwrap();
+    let outcome = file.save(Overwrite::Ask, &backups, None).unwrap();
     assert_eq!(outcome, RadioSaveOutcome::Saved);
     let good = backups.all().unwrap().remove(0);
 
@@ -839,7 +1028,7 @@ fn a_damaged_file_stays_until_a_copy_is_put_back() {
         let error = file.check_disk().unwrap_err();
         assert!(matches!(error, Error::Damaged(_)), "{error:?}");
         for overwrite in [Overwrite::Ask, Overwrite::ChangedParts] {
-            let error = file.save(overwrite, &backups).unwrap_err();
+            let error = file.save(overwrite, &backups, None).unwrap_err();
             assert!(matches!(error, Error::Damaged(_)), "{error:?}");
         }
         assert_eq!(card.text(), whole[..end]);
@@ -849,7 +1038,7 @@ fn a_damaged_file_stays_until_a_copy_is_put_back() {
     fs::write(&path, "board: tx16s\nstickMode: 1\n").unwrap();
     let errors = [
         file.check_disk().unwrap_err(),
-        file.save(Overwrite::Ask, &backups).unwrap_err(),
+        file.save(Overwrite::Ask, &backups, None).unwrap_err(),
     ];
     assert!(errors.iter().all(|e| matches!(e, Error::BadValue(_))));
 
@@ -904,7 +1093,9 @@ fn the_checksum_shows_what_is_missing() {
     let mut file = card.open();
     file.set(&["stickMode"], &choice("0")).unwrap();
     card.write(&whole.replace("imperial: 0", "imperial: ?"));
-    let error = file.save(Overwrite::Ask, &card.backups()).unwrap_err();
+    let error = file
+        .save(Overwrite::Ask, &card.backups(), None)
+        .unwrap_err();
     assert!(matches!(error, Error::Damaged(_)), "{error:?}");
 }
 
@@ -918,7 +1109,7 @@ fn a_copy_stays_if_putting_it_back_fails() {
         file.set(&["alarmsFlash"], &on).unwrap();
         let name = name(&number.to_string());
         file.set(&["switchConfig", "SA", "name"], &name).unwrap();
-        let outcome = file.save(Overwrite::Ask, &backups).unwrap();
+        let outcome = file.save(Overwrite::Ask, &backups, None).unwrap();
         assert_eq!(outcome, RadioSaveOutcome::Saved);
     }
     let all = backups.all().unwrap();
@@ -965,7 +1156,7 @@ fn merging_keeps_what_belongs_together() {
     // The USB port means something else with the new module, but nobody changed it.
     let usb = "   VCP:\n      mode: LUA\n      power: 0\n";
     card.write(&(later.clone() + usb));
-    let outcome = file.save(Overwrite::Ask, &backups).unwrap();
+    let outcome = file.save(Overwrite::Ask, &backups, None).unwrap();
     assert_eq!(outcome, RadioSaveOutcome::Saved);
     assert_eq!(card.text(), expected + usb);
 
@@ -994,7 +1185,7 @@ fn merging_keeps_what_belongs_together() {
         );
 
         card.write(&lua("AUX2", &later));
-        match file.save(overwrite, &backups).unwrap() {
+        match file.save(overwrite, &backups, None).unwrap() {
             RadioSaveOutcome::ChangedOnDisk(conflicts) => {
                 assert_eq!((overwrite, conflicts.len()), (Overwrite::Ask, 2));
             }
@@ -1026,7 +1217,7 @@ fn merging_keeps_a_usb_port_that_was_chosen() {
     simulated.take_over(&changes, &file).unwrap();
     assert_eq!(text(&simulated), text(&file));
     card.write(&on_card.replace("globalTimer: 3725", "globalTimer: 4000"));
-    let outcome = file.save(Overwrite::Ask, &card.backups()).unwrap();
+    let outcome = file.save(Overwrite::Ask, &card.backups(), None).unwrap();
     assert_eq!(outcome, RadioSaveOutcome::Saved);
     assert!(card.text().contains("   VCP:\n      mode: CLI\n"));
 }
@@ -1064,13 +1255,13 @@ fn two_keys_can_open_the_same_page_already() {
     for (here, there) in [("4", "5"), ("5", "4")] {
         let mut file = set(here);
         card.write(&keys(there, "MODEL_MIXES"));
-        let outcome = file.save(Overwrite::Ask, &card.backups()).unwrap();
+        let outcome = file.save(Overwrite::Ask, &card.backups(), None).unwrap();
         let RadioSaveOutcome::ChangedOnDisk(conflicts) = outcome else {
             panic!("{outcome:?}");
         };
         assert_eq!(conflicts.len(), 2);
         let expected = labels_of_keys(&file);
-        let outcome = file.save(Overwrite::ChangedParts, &card.backups());
+        let outcome = file.save(Overwrite::ChangedParts, &card.backups(), None);
         assert_eq!(outcome.unwrap(), RadioSaveOutcome::Saved);
         assert_eq!(labels_of_keys(&file), expected);
     }
@@ -1111,7 +1302,7 @@ fn merging_leaves_other_bytes_alone() {
         .unwrap();
     let later = RADIO.replace("globalTimer: 3725", "globalTimer: 4000");
     fs::write(&path, with_name(&later)).unwrap();
-    let outcome = file.save(Overwrite::Ask, &card.backups()).unwrap();
+    let outcome = file.save(Overwrite::Ask, &card.backups(), None).unwrap();
     assert_eq!(outcome, RadioSaveOutcome::Saved);
     let expected = later
         .replace("checksum: 0\n", "")
@@ -1124,7 +1315,9 @@ fn merging_leaves_other_bytes_alone() {
     file.set(&at("switchConfig.SA.type"), &choice("2POS"))
         .unwrap();
     fs::write(&path, contents(&later)).unwrap();
-    let outcome = file.save(Overwrite::ChangedParts, &card.backups()).unwrap();
+    let outcome = file
+        .save(Overwrite::ChangedParts, &card.backups(), None)
+        .unwrap();
     assert_eq!(outcome, RadioSaveOutcome::Saved);
     // Written in the way of the radio.
     assert_eq!(card.text(), expected.replace("Flp", "a\\xC3"));
@@ -1151,7 +1344,7 @@ fn a_copy_can_be_put_back() {
     let backups = card.backups();
     let mut file = card.open();
     file.set(&["imperial"], &choice("1")).unwrap();
-    let outcome = file.save(Overwrite::Ask, &backups).unwrap();
+    let outcome = file.save(Overwrite::Ask, &backups, None).unwrap();
     assert_eq!(outcome, RadioSaveOutcome::Saved);
     let changed = card.text();
     file.set(&["ppmunit"], &choice("1")).unwrap();
@@ -1179,6 +1372,32 @@ fn a_copy_can_be_put_back() {
     card.write("board: tx16s\n");
     assert!(file.restore(&backup, &backups).is_err());
     assert_eq!(card.text(), "board: tx16s\n");
+}
+
+#[test]
+fn a_copy_from_older_firmware_can_be_put_back() {
+    // Up to 2.12.5, a radio can save the checksum of the file as it was edited by
+    // hand. Newer firmware refuses that.
+    let card = TestCard::new("radio-restore-edited");
+    let backups = card.backups();
+    let with = |edited: &str| {
+        let text = format!("semver: 2.11.0\nmanuallyEdited: {edited}");
+        RADIO.replace("semver: 2.11.0", &text)
+    };
+    let by_radio = with_checksum(&with("0"));
+    let older = with_checksum(&with("1")).replace("manuallyEdited: 1", "manuallyEdited: 0");
+    let plain = with("0").replace("checksum: 0\n", "");
+    for (saved, expected) in [(&by_radio, &by_radio), (&older, &plain)] {
+        card.write(saved);
+        let mut file = card.open();
+        file.set(&["imperial"], &choice("1")).unwrap();
+        let outcome = file.save(Overwrite::Ask, &backups, None).unwrap();
+        assert_eq!(outcome, RadioSaveOutcome::Saved);
+        let backup = backups.all().unwrap().remove(0);
+        assert_eq!(card.backed_up()[0], *saved);
+        file.restore(&backup, &backups).unwrap();
+        assert_eq!(card.text(), *expected);
+    }
 }
 
 #[test]
