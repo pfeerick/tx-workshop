@@ -1,0 +1,37 @@
+[package]
+name = "tx-workshop-simulator"
+description = "Loads and runs a radio simulator module for TX Workshop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+cap-fs-ext = "4"
+cap-std = "4"
+getrandom = "0.3"
+tempfile = "3"
+thiserror = "2"
+# Named so that ureq doesn't bring its own list of root certificates.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+ureq = { version = "3", default-features = false, features = [
+    "platform-verifier",
+    "rustls-no-provider",
+] }
+# The same versions as Wasmtime and wat use.
+wasm-encoder = { version = "0.264", features = ["wasmparser"] }
+wasmparser = "0.264"
+wasmtime = { version = "52", default-features = false, features = [
+    "cache",
+    "cranelift",
+    "gc",
+    "gc-drc",
+    "parallel-compilation",
+    "runtime",
+    "std",
+    "threads",
+] }
+
+[dev-dependencies]
+wat = "1"
