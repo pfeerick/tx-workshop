@@ -9,12 +9,18 @@
 mod app;
 mod describe;
 mod document;
+mod entry_form;
+mod entry_table;
+mod flight_modes;
 mod form;
+mod global_variables;
 mod input_editor;
 mod input_table;
+mod logical_switches;
 mod mix_editor;
 mod mix_table;
 mod model_picker;
+mod number;
 mod output_editor;
 mod output_table;
 mod parts;
@@ -25,6 +31,7 @@ mod settings_view;
 mod simulator_panel;
 mod simulator_view;
 mod simulators;
+mod special_functions;
 #[cfg(test)]
 mod test_card;
 mod times;

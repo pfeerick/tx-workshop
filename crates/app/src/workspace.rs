@@ -3,14 +3,16 @@
 //! The main window: opening a card, switching between screens, and saving.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::{
-    App, Context, Entity, Focusable, IntoElement, ParentElement, PathPromptOptions, PromptButton,
-    PromptLevel, Render, SharedString, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable, IntoElement, ParentElement, PathPromptOptions,
+    Pixels, PromptButton, PromptLevel, Render, SharedString, Styled, Subscription, Window, div,
+    prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, Theme, WindowExt,
-    button::{Button, ButtonGroup, ButtonVariants},
+    button::{Button, ButtonVariants},
     dialog::DialogFooter,
     h_flex,
     list::{List, ListState},
@@ -28,6 +30,7 @@ use tx_workshop_model::{
 use crate::app::APP_NAME;
 use crate::describe;
 use crate::document::Document;
+use crate::entry_table::EntryTable;
 use crate::input_table::InputTable;
 use crate::mix_table::MixTable;
 use crate::model_picker::ModelList;
@@ -38,6 +41,7 @@ use crate::session::{Places, RadioChanges};
 use crate::settings_view::SettingsView;
 use crate::simulator_panel::{PanelEvent, SimulatorPanel};
 use crate::simulators::{Simulators, SimulatorsView};
+use crate::{flight_modes, global_variables, logical_switches, special_functions};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -62,32 +66,87 @@ enum Next {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
+    FlightModes,
     Inputs,
     Mixes,
     Outputs,
+    GlobalVariables,
+    LogicalSwitches,
+    SpecialFunctions,
     Settings,
 }
 
+/// The screens in the order of the list at the side.
+const SCREENS: [(&str, &[(&str, Screen)]); 3] = [
+    (
+        "Controls",
+        &[
+            ("Flight modes", Screen::FlightModes),
+            ("Inputs", Screen::Inputs),
+            ("Mixes", Screen::Mixes),
+            ("Outputs", Screen::Outputs),
+        ],
+    ),
+    (
+        "Logic",
+        &[
+            ("Global variables", Screen::GlobalVariables),
+            ("Logical switches", Screen::LogicalSwitches),
+            ("Special functions", Screen::SpecialFunctions),
+        ],
+    ),
+    ("Radio", &[("Radio settings", Screen::Settings)]),
+];
+
+const SIDE_LIST_WIDTH: Pixels = px(148.);
+
+/// A table of a part of the model, with a form to edit it.
+trait ModelScreen {
+    /// Whether the open form holds something that isn't valid.
+    fn has_errors(&self, cx: &App) -> bool;
+    /// Fills the open form again after the model changed outside it.
+    fn refresh(&self, window: &mut Window, cx: &mut App);
+    fn view(&self) -> AnyElement;
+}
+
+macro_rules! model_screen {
+    ($($table:ty),*) => {$(
+        impl ModelScreen for Entity<$table> {
+            fn has_errors(&self, cx: &App) -> bool {
+                self.read(cx).has_errors(cx)
+            }
+
+            fn refresh(&self, window: &mut Window, cx: &mut App) {
+                self.update(cx, |table, cx| table.refresh_editor(window, cx));
+            }
+
+            fn view(&self) -> AnyElement {
+                self.clone().into_any_element()
+            }
+        }
+    )*};
+}
+
+model_screen!(InputTable, MixTable, OutputTable, EntryTable);
+
 struct OpenModel {
     document: Entity<Document>,
-    inputs: Entity<InputTable>,
-    mixes: Entity<MixTable>,
-    outputs: Entity<OutputTable>,
+    screens: Rc<[(Screen, Box<dyn ModelScreen>)]>,
     _observer: Subscription,
 }
 
 impl OpenModel {
     /// The screen with a form that holds something that isn't valid.
     fn screen_with_errors(&self, cx: &App) -> Option<Screen> {
-        if self.inputs.read(cx).has_errors(cx) {
-            Some(Screen::Inputs)
-        } else if self.mixes.read(cx).has_errors(cx) {
-            Some(Screen::Mixes)
-        } else if self.outputs.read(cx).has_errors(cx) {
-            Some(Screen::Outputs)
-        } else {
-            None
-        }
+        let mut screens = self.screens.iter();
+        let (screen, _) = screens.find(|(_, table)| table.has_errors(cx))?;
+        Some(*screen)
+    }
+
+    fn table(&self, screen: Screen) -> Option<&dyn ModelScreen> {
+        let mut screens = self.screens.iter();
+        let (_, table) = screens.find(|(other, _)| *other == screen)?;
+        Some(table.as_ref())
     }
 }
 
@@ -462,9 +521,7 @@ impl MainWindow {
             model: model.map(|model| {
                 let document = cx.new(|_| Document::new(model, &settings));
                 OpenModel {
-                    inputs: cx.new(|cx| InputTable::new(document.clone(), cx)),
-                    mixes: cx.new(|cx| MixTable::new(document.clone(), cx)),
-                    outputs: cx.new(|cx| OutputTable::new(document.clone(), cx)),
+                    screens: screens(&document, cx),
                     _observer: cx.observe_in(&document, window, |this, _, window, cx| {
                         window.set_window_edited(this.has_changes(cx));
                         cx.notify();
@@ -936,18 +993,78 @@ impl MainWindow {
         change: impl FnOnce(&mut Document),
     ) {
         let Some(open) = self.model() else { return };
-        let (inputs, mixes, outputs) = (
-            open.inputs.clone(),
-            open.mixes.clone(),
-            open.outputs.clone(),
-        );
+        let screens = open.screens.clone();
         open.document.update(cx, |document, cx| {
             change(document);
             cx.notify();
         });
-        inputs.update(cx, |table, cx| table.refresh_editor(window, cx));
-        mixes.update(cx, |table, cx| table.refresh_editor(window, cx));
-        outputs.update(cx, |table, cx| table.refresh_editor(window, cx));
+        for (_, table) in screens.iter() {
+            table.refresh(window, cx);
+        }
+    }
+
+    fn show_screen(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen = screen;
+        // Its form can show names and limits that were changed on another
+        // screen. A field with an error keeps what was typed.
+        let screens = self.model().map(|open| open.screens.clone());
+        for (other, table) in screens.iter().flat_map(|screens| screens.iter()) {
+            if *other == screen && !table.has_errors(cx) {
+                table.refresh(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The list of screens at the side.
+    fn side_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let mut groups = Vec::new();
+        for (title, screens) in SCREENS {
+            let mut items = Vec::new();
+            for (label, screen) in screens {
+                let (label, screen) = (*label, *screen);
+                let selected = self.screen == screen;
+                let item = h_flex()
+                    .id(label)
+                    .debug_selector(move || format!("screen-{label}"))
+                    .h_7()
+                    .px_2()
+                    .rounded(cx.theme().radius)
+                    .cursor_pointer()
+                    .tab_index(0)
+                    .aria_label(label)
+                    .aria_selected(selected)
+                    .hover(|item| item.bg(cx.theme().accent.opacity(0.6)))
+                    .focus_visible(|item| item.bg(cx.theme().accent))
+                    .when(selected, |item| {
+                        item.bg(cx.theme().accent)
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_screen(screen, window, cx);
+                    }))
+                    .child(label);
+                items.push(item);
+            }
+            groups.push(
+                v_flex()
+                    .gap_0p5()
+                    .child(div().px_2().text_xs().text_color(muted).child(title))
+                    .children(items),
+            );
+        }
+        v_flex()
+            .id("screens")
+            .w(SIDE_LIST_WIDTH)
+            .flex_none()
+            .h_full()
+            .overflow_y_scroll()
+            .gap_4()
+            .p_2()
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .children(groups)
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -964,30 +1081,6 @@ impl MainWindow {
                 .text_color(cx.theme().muted_foreground)
                 .child(open.card.folder().display().to_string())
         });
-        let screens = [
-            ("Inputs", Screen::Inputs),
-            ("Mixes", Screen::Mixes),
-            ("Outputs", Screen::Outputs),
-            ("Radio settings", Screen::Settings),
-        ];
-        let this = cx.entity().downgrade();
-        let tabs = ButtonGroup::new("screens")
-            .outline()
-            .small()
-            .children(screens.map(|(label, screen)| {
-                Button::new(label)
-                    .label(label)
-                    .selected(self.screen == screen)
-            }))
-            .on_click(move |selected: &Vec<usize>, _, cx| {
-                if let Some((_, screen)) = selected.first().and_then(|index| screens.get(*index)) {
-                    let _ = this.update(cx, |this, cx| {
-                        this.screen = *screen;
-                        cx.notify();
-                    });
-                }
-            });
-
         h_flex()
             .flex_none()
             .gap_3()
@@ -999,7 +1092,6 @@ impl MainWindow {
             .children(self.model_menu(cx))
             .children(folder)
             .child(div().flex_1())
-            .child(tabs)
             .child(
                 Button::new("simulator")
                     .small()
@@ -1325,10 +1417,9 @@ impl Render for MainWindow {
             (None, _) => self.welcome(cx).into_any_element(),
             (Some(open), Screen::Settings) => open.settings.clone().into_any_element(),
             (Some(open), screen) => match &open.model {
-                Ok(model) => match screen {
-                    Screen::Inputs => model.inputs.clone().into_any_element(),
-                    Screen::Outputs => model.outputs.clone().into_any_element(),
-                    _ => model.mixes.clone().into_any_element(),
+                Ok(model) => match model.table(screen) {
+                    Some(table) => table.view(),
+                    None => div().into_any_element(),
                 },
                 Err(error) => v_flex()
                     .p_6()
@@ -1357,12 +1448,39 @@ impl Render for MainWindow {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
+                    .when(is_open, |row| row.child(self.side_list(cx)))
                     .child(div().flex_1().min_w_0().child(content))
                     .when(is_open && self.simulator_shown, |row| {
                         row.child(self.simulator.clone())
                     }),
             )
     }
+}
+
+/// The screens for the parts of a model.
+fn screens(
+    document: &Entity<Document>,
+    cx: &mut Context<MainWindow>,
+) -> Rc<[(Screen, Box<dyn ModelScreen>)]> {
+    let entries = [
+        (Screen::FlightModes, &flight_modes::PAGE),
+        (Screen::GlobalVariables, &global_variables::PAGE),
+        (Screen::LogicalSwitches, &logical_switches::PAGE),
+        (Screen::SpecialFunctions, &special_functions::PAGE),
+    ];
+    let inputs = cx.new(|cx| InputTable::new(document.clone(), cx));
+    let mixes = cx.new(|cx| MixTable::new(document.clone(), cx));
+    let outputs = cx.new(|cx| OutputTable::new(document.clone(), cx));
+    let mut screens: Vec<(Screen, Box<dyn ModelScreen>)> = vec![
+        (Screen::Inputs, Box::new(inputs)),
+        (Screen::Mixes, Box::new(mixes)),
+        (Screen::Outputs, Box::new(outputs)),
+    ];
+    for (screen, page) in entries {
+        let table = cx.new(|cx| EntryTable::new(document.clone(), page, cx));
+        screens.push((screen, Box::new(table)));
+    }
+    screens.into()
 }
 
 /// An error as a sentence of its own.
@@ -1824,6 +1942,16 @@ pub(crate) mod tests {
                 "output-0",
                 &["field-Min", "field-Max", "field-Subtrim", "field-Centre"][..],
             ),
+            (
+                Screen::FlightModes,
+                "flight-mode-0",
+                &["field-Fade out", "choice-Trim Ail"][..],
+            ),
+            (
+                Screen::GlobalVariables,
+                "variable-0",
+                &["field-Highest", "choice-FM8"][..],
+            ),
         ] {
             show(&main, screen, cx);
             click(first, cx);
@@ -1836,6 +1964,75 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    /// Chooses the first item of a list that has this text in it.
+    fn choose(selector: &'static str, text: &str, cx: &mut VisualTestContext) {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        let list = gpui::point(bounds.left() + px(20.), bounds.center().y);
+        cx.simulate_click(list, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_input(text);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn edits_and_saves_the_logic(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let original = card.read();
+        let (main, cx) = open(&card, cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+
+        click("screen-Flight modes", cx);
+        click("flight-mode-1", cx);
+        type_in("field-Name", "Land", cx);
+        type_in("field-Fade in", "1.5", cx);
+
+        click("screen-Global variables", cx);
+        click("variable-0", cx);
+        type_in("field-Highest", "50", cx);
+        type_in("field-Value in FM0", "40", cx);
+
+        click("screen-Logical switches", cx);
+        click("logical-switch-1", cx);
+        choose("choice-Function", "a>x", cx);
+        type_in("field-Number", "35", cx);
+        type_in("field-Delay", "0.5", cx);
+
+        click("screen-Special functions", cx);
+        click("special-function-1", cx);
+        choose("choice-Function", "override", cx);
+        choose("choice-Switch", "L01", cx);
+        type_in("field-Value", "-60", cx);
+        save(cx);
+
+        let saved = card.model();
+        assert_eq!(saved.flight_modes()[1].name, "Land");
+        assert_eq!(saved.flight_modes()[1].fade_in, 15);
+        let variable = &saved.global_variables(&tx_workshop_model::T15)[0];
+        assert_eq!(variable.max, 50);
+        assert_eq!(variable.values[0], tx_workshop_model::GlobalValue::Own(40));
+        document(&main, cx).read_with(cx, |document, _| {
+            let model = document.described();
+            let logical = logical_switches::summary(&model.logical_switches[0], model);
+            assert_eq!(logical, "a>x: --- is above 35%, delay 0.5 s");
+            let special = special_functions::summary(&model.special_functions[0], model);
+            assert_eq!(special, "Override: CH1 with -60%, when L01");
+        });
+        assert!(!main.read_with(cx, |main, cx| main.has_changes(cx)));
+        assert!(card.read().starts_with(original.trim_end()));
+
+        // A value that isn't valid keeps everything from being saved.
+        type_in("field-Value", "101", cx);
+        click("screen-Mixes", cx);
+        set_first_weight(&main, 80, cx);
+        let before = card.read();
+        save(cx);
+        assert_eq!(card.read(), before);
+        let screen = main.read_with(cx, |main, _| main.screen);
+        assert_eq!(screen, Screen::SpecialFunctions);
     }
 
     #[gpui::test]

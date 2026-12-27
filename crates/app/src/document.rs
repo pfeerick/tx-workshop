@@ -38,6 +38,9 @@ pub enum Typing {
     InputName(u32),
     /// A channel, counted from 0.
     Output(u32, Field),
+    /// The number of a flight mode, global variable, logical switch or special
+    /// function, and the title of the field.
+    Entry(Part, u8, &'static str),
 }
 
 pub struct Document {
@@ -54,7 +57,7 @@ pub struct Document {
 impl Document {
     pub fn new(model: Model, settings: &RadioSettings) -> Document {
         Document {
-            described: Described::new(&model, settings.names()),
+            described: Described::new(&model, settings.names(), settings.hardware().radio),
             model,
             radio_names: settings.names().clone(),
             hardware: settings.hardware().clone(),
@@ -104,7 +107,7 @@ impl Document {
 
     /// Another copy of the model in words, with the same radio's names.
     pub fn describe(&self, other: &Model) -> Described {
-        Described::new(other, &self.radio_names)
+        Described::new(other, &self.radio_names, self.hardware.radio)
     }
 
     /// The names of this model's sources.
@@ -118,10 +121,12 @@ impl Document {
     }
 
     pub fn set_radio(&mut self, settings: &RadioSettings) {
+        let changed = self.hardware.radio != settings.hardware().radio
+            || self.radio_names != *settings.names();
         self.hardware = settings.hardware().clone();
-        if self.radio_names != *settings.names() {
+        if changed {
             self.radio_names = settings.names().clone();
-            self.described = Described::new(&self.model, &self.radio_names);
+            self.described = self.describe(&self.model);
         }
     }
 
@@ -213,7 +218,7 @@ impl Document {
         if changed.to_bytes() != self.model.to_bytes() {
             self.undo.push(std::mem::replace(&mut self.model, changed));
             self.redo.clear();
-            self.described = Described::new(&self.model, &self.radio_names);
+            self.described = self.describe(&self.model);
         }
         Ok(result)
     }
@@ -234,7 +239,7 @@ impl Document {
 
     fn after_step(&mut self) {
         self.typing = None;
-        self.described = Described::new(&self.model, &self.radio_names);
+        self.described = self.describe(&self.model);
     }
 
     /// Continues from the file as it is now. `sent` is the content that was
