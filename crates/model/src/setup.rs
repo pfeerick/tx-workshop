@@ -5,6 +5,7 @@
 use crate::codes::codes;
 use crate::error::Error;
 use crate::item::{check_name, normal_number};
+use crate::labels;
 use crate::mix::shorten;
 use crate::names::{Source, SourceKind, Stick, Support};
 use crate::radios::{Hardware, RadioType};
@@ -183,7 +184,7 @@ pub enum SetupEdit {
     Name(String),
     /// Whether the model has a label. The radio adds one that it doesn't know
     /// yet to its list. Fails if [`label_fits`](crate::label_fits) says no. Check
-    /// a name that a person typed with [`check_label_name`](crate::check_label_name).
+    /// a name that a person typed with [`LabelLanguage`](crate::LabelLanguage).
     Label(String, bool),
     /// All of the model's labels.
     Labels(Vec<String>),
@@ -296,8 +297,13 @@ pub(crate) fn is_header_after_saving(
             shorten(&mut name, radio.model_name_bytes);
             name == saved.get(&["name"])
         }
-        // Radios without colour leave these out, also if the file had them.
-        "labels" | "bitmap" => !saved.entries().iter().any(|entry| entry == setting),
+        // Radios without colour leave these out, also if the file had them. The
+        // others save only the labels that they have room for.
+        "labels" | "bitmap" if !saved.entries().iter().any(|entry| entry == setting) => true,
+        "labels" => {
+            let [sent, saved] = [sent, saved].map(|header| header.reader().bytes(&["labels"]));
+            labels::read(&sent) == labels::read(&saved)
+        }
         _ => false,
     }
 }

@@ -5,6 +5,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use crate::labels::LabelLanguage;
 use crate::model_list::LabelMatch;
 use crate::module_type::ModuleType;
 use crate::names::{Source, SourceKind, SourceNames};
@@ -183,6 +184,7 @@ impl RadioSettings {
                 only_one: is_on("labelSingleSelect"),
                 any: is_on("labelMultiMode"),
                 favorites_optional: is_on("favMultiMode"),
+                language: LabelLanguage::of(&text("uiLanguage").unwrap_or_default()),
             },
             channel_order: text("templateSetup").and_then(|order| order.parse().ok()),
             names: SourceNames::new(

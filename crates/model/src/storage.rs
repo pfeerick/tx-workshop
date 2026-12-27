@@ -21,17 +21,20 @@ pub(crate) fn read_settled(path: &Path) -> Result<Vec<u8>, Error> {
 }
 
 fn read_settled_within(path: &Path, quiet: Duration, timeout: Duration) -> Result<Vec<u8>, Error> {
-    let mut files = read_all_settled_within(&[path.to_owned()], quiet, timeout)?;
+    let mut files = read_all_settled_within(&[path.to_owned()], false, quiet, timeout)?;
     Ok(files.pop().unwrap_or_default())
 }
 
-/// [`read_settled`] for several files, in about the time that one takes.
+/// [`read_settled`] for several files, in about the time that one takes. One that
+/// stays empty doesn't hold up the others: a radio can leave such a file behind
+/// if it loses power.
 pub(crate) fn read_all_settled(paths: &[PathBuf]) -> Result<Vec<Vec<u8>>, Error> {
-    read_all_settled_within(paths, QUIET, TIMEOUT)
+    read_all_settled_within(paths, true, QUIET, TIMEOUT)
 }
 
 fn read_all_settled_within(
     paths: &[PathBuf],
+    can_be_empty: bool,
     quiet: Duration,
     timeout: Duration,
 ) -> Result<Vec<Vec<u8>>, Error> {
@@ -46,7 +49,9 @@ fn read_all_settled_within(
         sleep(quiet);
         let now = read()?;
         let mut files = now.iter().zip(&last);
-        let Some(changing) = files.position(|(now, last)| now != last || now.is_empty()) else {
+        let is_changing =
+            |(now, last): (&Vec<u8>, &Vec<u8>)| now != last || (now.is_empty() && !can_be_empty);
+        let Some(changing) = files.position(is_changing) else {
             return Ok(now);
         };
         if start.elapsed() >= timeout {

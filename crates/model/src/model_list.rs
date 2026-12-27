@@ -15,7 +15,7 @@ use std::path::Path;
 use crate::card::{Card, INDEX, ModelEntry};
 use crate::codes::codes;
 use crate::error::Error;
-use crate::labels::{FAVORITES, Label, UNLABELED};
+use crate::labels::{CANT_KEEP, IS_UNLABELED, Label, LabelLanguage};
 use crate::model::{Model, Overwrite, SaveOutcome};
 use crate::radio::RadioSettings;
 use crate::setup::SetupEdit;
@@ -43,7 +43,9 @@ pub struct ModelList {
     /// In the order of their files.
     pub models: Vec<ModelEntry>,
     /// In the order of the radio, with those that no model has. The radio shows
-    /// [`UNLABELED`] after them if there are models without a label.
+    /// [`LabelLanguage::unlabeled`] after them if there are models without one.
+    /// The radio can cut a letter at the end of a label. What is left of it shows
+    /// here as, for example, `\xC3`.
     pub labels: Vec<String>,
     pub order: ModelOrder,
 }
@@ -56,7 +58,7 @@ impl ModelList {
     }
 
     /// The models as the radio's page shows them while the labels `chosen` are
-    /// ticked there, which can be none or only [`UNLABELED`].
+    /// ticked there, which can be none or only [`LabelLanguage::unlabeled`].
     pub fn shown(
         &self,
         chosen: &[String],
@@ -89,15 +91,17 @@ pub struct LabelMatch {
     pub only_one: bool,
     /// Whether a model needs only one of the labels, not all of them.
     pub any: bool,
-    /// Whether [`FAVORITES`] counts like any other label. Otherwise, a model
-    /// needs it as well as one of the others. Makes no difference without `any`.
+    /// Whether [`LabelLanguage::favorites`] counts like any other label.
+    /// Otherwise, a model needs it as well as one of the others. Makes no
+    /// difference without `any`.
     pub favorites_optional: bool,
+    pub language: LabelLanguage,
 }
 
 impl LabelMatch {
     /// Whether to show a model with these labels.
     pub fn accepts(&self, labels: &[String], chosen: &[String]) -> bool {
-        if chosen.iter().any(|label| label == UNLABELED) {
+        if chosen.iter().any(|label| label == self.language.unlabeled) {
             return labels.is_empty();
         }
         let has = |label: &&String| labels.contains(label);
@@ -106,21 +110,21 @@ impl LabelMatch {
         }
         let (needed, others): (Vec<_>, Vec<_>) = chosen
             .iter()
-            .partition(|label| !self.favorites_optional && *label == FAVORITES);
+            .partition(|label| !self.favorites_optional && *label == self.language.favorites);
         needed.iter().all(has) && (others.is_empty() || others.iter().any(has))
     }
 
-    /// The ticks after someone clicks a label. [`UNLABELED`] never has a tick
-    /// together with others.
+    /// The ticks after someone clicks a label. [`LabelLanguage::unlabeled`] never
+    /// has a tick together with others.
     pub fn after_click(&self, chosen: &[String], label: &str) -> Vec<String> {
         let mut chosen = chosen.to_vec();
         let had_it = chosen.iter().any(|other| other == label);
         chosen.retain(|other| other != label);
         if !had_it {
-            if self.only_one || label == UNLABELED {
+            if self.only_one || label == self.language.unlabeled {
                 chosen.clear();
             }
-            chosen.retain(|other| other != UNLABELED);
+            chosen.retain(|other| other != self.language.unlabeled);
             chosen.push(label.to_owned());
         }
         chosen
@@ -135,7 +139,8 @@ impl Card {
     pub fn model_list(&self) -> Result<ModelList, Error> {
         let models = self.models()?;
         let index = Index::open(&self.models_folder())?;
-        let mut labels = index.labels();
+        let labels = index.labels(&self.label_language());
+        let mut labels: Vec<_> = labels.iter().map(Label::name).collect();
         for label in models.iter().flat_map(|model| &model.labels) {
             if !labels.contains(label) {
                 labels.push(label.clone());
@@ -151,6 +156,9 @@ impl Card {
     /// Gives a model a label or takes it away, and saves the model.
     pub fn label_model(&self, file: &str, label: &str, on: bool) -> Result<(), Error> {
         let settings = self.settings_with_labels()?;
+        if on && label == settings.label_match().language.unlabeled {
+            return Err(Error::BadValue(IS_UNLABELED));
+        }
         let mut model = Model::open(self.model_path(file)?)?;
         model.edit_setup(
             SetupEdit::Label(label.to_owned(), on),
@@ -166,12 +174,11 @@ impl Card {
 
     /// Adds a label that no model has yet, after the others.
     pub fn add_label(&self, name: &str) -> Result<(), Error> {
-        let new = Label::new(name)?;
-        self.change_labels(|labels, _| {
-            if labels.iter().any(|label| label.is(name)) {
+        self.change_labels(|card, _, language| {
+            if card.labels.iter().any(|label| label.is(name)) {
                 return Err(Error::BadValue("the card already has this label"));
             }
-            labels.push(new);
+            card.labels.push(Label::new(name, language)?);
             Ok(())
         })
     }
@@ -196,7 +203,8 @@ impl Card {
 
     /// Moves a label to a place in [`ModelList::labels`], counted from 0.
     pub fn move_label(&self, label: &str, place: usize) -> Result<(), Error> {
-        self.change_labels(|labels, _| {
+        self.change_labels(|card, _, _| {
+            let labels = &mut card.labels;
             let from = labels.iter().position(|other| other.is(label));
             let moved = labels.remove(from.ok_or(NO_LABEL)?);
             labels.insert(place.min(labels.len()), moved);
@@ -206,22 +214,39 @@ impl Card {
 
     /// Changes how the radio sorts its models.
     pub fn set_model_order(&self, order: ModelOrder) -> Result<(), Error> {
-        self.change_index(|index, _| {
+        self.change_index(|index, _, _| {
             index.set_order(order);
             Ok(())
         })
     }
 
     fn replace_label(&self, label: &str, new: Option<&str>) -> Result<(), Error> {
-        self.change_labels(|labels, models| {
-            let on_card = |name| labels.iter().find(|other| other.is(name)).cloned();
-            let new = new.map(|name| on_card(name).map_or_else(|| Label::new(name), Ok));
-            let new = new.transpose()?;
-            replace_in(labels, label, new.as_ref())?;
+        self.change_labels(|card, models, language| {
+            let old = Label::known(label);
+            let place = card.labels.iter().position(|other| *other == old);
+            let place = place.ok_or(NO_LABEL)?;
+            let new = match new {
+                Some(name) => {
+                    let known = Label::known(name);
+                    let there = card.labels.iter().position(|other| *other == known);
+                    // The radio doesn't have the place of this one yet. Models can
+                    // have it from the same change if that was interrupted.
+                    if there.is_some_and(|there| there >= card.listed) && place < card.listed {
+                        card.labels.retain(|other| *other != known);
+                    }
+                    Some(match there {
+                        Some(_) if known.is_kept() => known,
+                        Some(_) => return Err(Error::BadValue(CANT_KEEP)),
+                        None => Label::new(name, language)?,
+                    })
+                }
+                None => None,
+            };
+            replace_in(&mut card.labels, &old, new.as_ref());
             for model in models {
                 let mut labels = model.label_list();
-                if labels.iter().any(|other| other.is(label)) {
-                    replace_in(&mut labels, label, new.as_ref())?;
+                if labels.contains(&old) {
+                    replace_in(&mut labels, &old, new.as_ref());
                     model
                         .set_label_list(&labels)
                         .map_err(|e| in_model(model, e))?;
@@ -234,21 +259,19 @@ impl Card {
     /// Changes the list of all labels, and any models.
     fn change_labels(
         &self,
-        change: impl FnOnce(&mut Vec<Label>, &mut [Model]) -> Result<(), Error>,
+        change: impl FnOnce(&mut CardLabels, &mut [Model], &LabelLanguage) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        self.change_index(|index, models| {
-            let mut labels: Vec<_> = index
-                .labels()
-                .iter()
-                .map(|name| Label::known(name))
-                .collect();
+        self.change_index(|index, models, language| {
+            let labels = index.labels(language);
+            let listed = labels.len();
+            let mut card = CardLabels { labels, listed };
             for label in models.iter().flat_map(Model::label_list) {
-                if !labels.iter().any(|other| other.is(&label.name())) {
-                    labels.push(label);
+                if !label.is(language.unlabeled) && !card.labels.contains(&label) {
+                    card.labels.push(label);
                 }
             }
-            change(&mut labels, models)?;
-            index.set_labels(&labels);
+            change(&mut card, models, language)?;
+            index.set_labels(&card.labels, language);
             Ok(())
         })
     }
@@ -257,9 +280,9 @@ impl Card {
     /// label that is renamed or deleted is still there to do it again.
     fn change_index(
         &self,
-        change: impl FnOnce(&mut Index, &mut [Model]) -> Result<(), Error>,
+        change: impl FnOnce(&mut Index, &mut [Model], &LabelLanguage) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        self.settings_with_labels()?;
+        let language = self.settings_with_labels()?.label_match().language;
         let files = self.model_files()?;
         let mut paths = files
             .iter()
@@ -278,7 +301,7 @@ impl Card {
             .zip(contents.clone())
             .map(|(path, bytes)| Model::from_bytes(path, bytes))
             .collect();
-        change(&mut index, &mut models)?;
+        change(&mut index, &mut models, &language)?;
         let changed = models
             .iter()
             .zip(contents)
@@ -291,7 +314,8 @@ impl Card {
             })
             .collect();
         let bytes = index.to_bytes();
-        if old_index.as_ref() != Some(&bytes) {
+        // Without a file, nothing to write means that it stays that way.
+        if old_index.as_deref().unwrap_or_default() != bytes {
             files.push(Replacement {
                 path: index_path,
                 bytes,
@@ -317,18 +341,24 @@ impl Card {
 
 const NO_LABEL: Error = Error::BadValue("the card no longer has this label");
 
+/// The labels of a card, of which the first `listed` ones are in its index.
+struct CardLabels {
+    labels: Vec<Label>,
+    listed: usize,
+}
+
 /// Renames or removes a label in a list. One that is there already stays where
 /// it is.
-fn replace_in(labels: &mut Vec<Label>, old: &str, new: Option<&Label>) -> Result<(), Error> {
-    let place = labels.iter().position(|label| label.is(old));
-    let place = place.ok_or(NO_LABEL)?;
+fn replace_in(labels: &mut Vec<Label>, old: &Label, new: Option<&Label>) {
+    let Some(place) = labels.iter().position(|label| label == old) else {
+        return;
+    };
     match new {
         Some(new) if !labels.contains(new) => labels[place] = new.clone(),
         _ => {
             labels.remove(place);
         }
     }
-    Ok(())
 }
 
 fn in_model(model: &Model, source: Error) -> Error {
@@ -377,23 +407,26 @@ impl Index {
         first.filter(|ending| !ending.is_empty()).unwrap_or("\r\n")
     }
 
-    /// The names of all labels, in the order of the radio.
-    fn labels(&self) -> Vec<String> {
+    /// All labels, in the order of the radio.
+    fn labels(&self, language: &LabelLanguage) -> Vec<Label> {
         let nodes = parse(&self.lines);
         let entries = find(&nodes, LABELS).map_or(&[][..], |labels| &labels.children);
-        let mut names = Vec::new();
-        for name in entries.iter().filter_map(|entry| entry.key.as_ref()) {
-            if !name.is_empty() && name != UNLABELED && !names.contains(name) {
-                names.push(name.clone());
+        let mut labels = Vec::new();
+        for label in entries.iter().map(|entry| self.label(entry)) {
+            let is_label = !label.bytes().is_empty() && !label.is(language.unlabeled);
+            if is_label && !labels.contains(&label) {
+                labels.push(label);
             }
         }
-        names
+        labels
     }
 
-    fn set_labels(&mut self, labels: &[Label]) {
-        let is_same = |(name, label): (&String, &Label)| label.is(name);
-        let now = self.labels();
-        if now.len() == labels.len() && now.iter().zip(labels).all(is_same) {
+    fn label(&self, entry: &Node) -> Label {
+        Label::from_bytes(entry.key_bytes(&self.lines))
+    }
+
+    fn set_labels(&mut self, labels: &[Label], language: &LabelLanguage) {
+        if self.labels(language) == labels {
             return;
         }
         let nodes = parse(&self.lines);
@@ -406,17 +439,28 @@ impl Index {
                 parse(&self.lines).swap_remove(0)
             }
         };
-        let entries: &[Node] = &heading.children;
-        let end = heading.last_line() + 1;
-        let place = |index: usize| entries.get(index).map_or(end, |entry| entry.line);
-        let column = entries.first().map_or(2, |entry| entry.col);
-        let mut lines = self.lines[heading.line + 1..place(0)].to_vec();
+        let mut lines = Vec::new();
+        // What is above an entry, such as a comment, moves with it. If the entry
+        // goes away, it is for the next one.
+        let mut above = Vec::new();
+        let mut entries: Vec<(Label, Vec<Line>)> = Vec::new();
+        let mut from = heading.line + 1;
+        for entry in &heading.children {
+            above.extend_from_slice(&self.lines[from..entry.line]);
+            if from == heading.line + 1 {
+                lines.append(&mut above);
+            }
+            from = entry.last_line() + 1;
+            let label = self.label(entry);
+            if labels.contains(&label) && !entries.iter().any(|(other, _)| *other == label) {
+                above.extend_from_slice(&self.lines[entry.line..from]);
+                entries.push((label, std::mem::take(&mut above)));
+            }
+        }
+        let column = heading.children.first().map_or(2, |entry| entry.col);
         for label in labels {
-            let old = entries
-                .iter()
-                .position(|entry| entry.key.as_deref().is_some_and(|name| label.is(name)));
-            match old {
-                Some(index) => lines.extend_from_slice(&self.lines[place(index)..place(index + 1)]),
+            match entries.iter().find(|(other, _)| other == label) {
+                Some((_, entry)) => lines.extend_from_slice(entry),
                 // It would break the file. The model still has it.
                 None if label.name().contains(char::is_control) => {}
                 None => lines.push(Line {
@@ -426,7 +470,8 @@ impl Index {
                 }),
             }
         }
-        self.lines.splice(heading.line + 1..end, lines);
+        lines.append(&mut above);
+        self.lines.splice(heading.line + 1..from, lines);
     }
 
     fn order(&self) -> ModelOrder {
