@@ -22,7 +22,7 @@ use gpui_component::{
 };
 use tx_workshop_model::{
     Amount, CHANNELS, Error, MAX_NAME_BYTES, MAX_PERCENT, Mix, MixEdit, MixId, Model, Multiplex,
-    Source, SourceKind, Switch, SwitchKind,
+    Source, SourceKind, SourceNames, Switch, SwitchKind,
 };
 
 use crate::document::{Document, Field};
@@ -92,7 +92,8 @@ impl MixEditor {
         cx: &mut Context<Self>,
     ) -> MixEditor {
         let model = document.read(cx).model().clone();
-        let sources = source_choices(&model);
+        let names = document.read(cx).source_names();
+        let sources = source_choices(&model, &names);
         let mut subscriptions = vec![cx.observe(&document, |_, _, cx| cx.notify())];
 
         let channels = (0..CHANNELS).map(|channel| Choice {
@@ -111,7 +112,7 @@ impl MixEditor {
 
         let current = mix.source.kind.clone();
         let choices = with_current(sources.clone(), current.clone(), || {
-            model.source_label(&current.clone().into())
+            names.label(&current.clone().into())
         });
         let source = select(choices, Some(current), true, window, cx);
         subscriptions.push(cx.subscribe(&source, |this, _, event, cx| {
@@ -124,8 +125,8 @@ impl MixEditor {
             }
         }));
 
-        let weight = amount_select(&model, &sources, &mix.weight, window, cx);
-        let offset = amount_select(&model, &sources, &mix.offset, window, cx);
+        let weight = amount_select(&names, &sources, &mix.weight, window, cx);
+        let offset = amount_select(&names, &sources, &mix.offset, window, cx);
         for (state, field) in [(&weight, Field::Weight), (&offset, Field::Offset)] {
             subscriptions.push(cx.subscribe(state, move |this, _, event, cx| {
                 if let SelectEvent::Confirm(Some(kind)) = event {
@@ -137,13 +138,13 @@ impl MixEditor {
         let switches = Switch::choices().into_iter().map(|switch| Choice {
             label: match switch.is_none() {
                 true => "Always on".into(),
-                false => switch.label().into(),
+                false => names.switch_label(&switch).into(),
             },
             value: switch.kind,
         });
         let current = mix.switch.kind.clone();
         let choices = with_current(switches.collect(), current.clone(), || {
-            Switch::from(current.clone()).label()
+            names.switch_label(&current.clone().into())
         });
         let switch = select(choices, Some(current), true, window, cx);
         subscriptions.push(cx.subscribe(&switch, |this, _, event, cx| {
@@ -706,19 +707,19 @@ fn with_current<T: PartialEq>(
     choices
 }
 
-fn source_choices(model: &Model) -> Vec<Choice<SourceKind>> {
+fn source_choices(model: &Model, names: &SourceNames) -> Vec<Choice<SourceKind>> {
     model
         .source_choices()
         .into_iter()
         .map(|source| Choice {
-            label: model.source_label(&source).into(),
+            label: names.label(&source).into(),
             value: source.kind,
         })
         .collect()
 }
 
 fn amount_select(
-    model: &Model,
+    names: &SourceNames,
     sources: &[Choice<SourceKind>],
     amount: &Amount,
     window: &mut Window,
@@ -737,7 +738,7 @@ fn amount_select(
         Amount::Percent(_) => (AmountKind::Percent, String::new()),
         Amount::Source(source) => {
             let plain = Source::from(source.kind.clone());
-            let label = model.source_label(&plain);
+            let label = names.label(&plain);
             (AmountKind::Source(plain.kind), label)
         }
     };

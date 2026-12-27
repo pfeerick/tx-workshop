@@ -127,6 +127,9 @@ fn edited_mixes_arrive_after_a_stop_and_a_start() {
     wait_until("the switch", || radio.channels()[7] == -1024);
     radio.set_button(1, true).unwrap();
     wait_until("the button", || radio.channels()[8] == 1024);
+    wait_until("the button's light", || {
+        radio.buttons() == [false, true, false, false, false, false]
+    });
     radio.set_button(1, false).unwrap();
     radio.stop().unwrap();
 }

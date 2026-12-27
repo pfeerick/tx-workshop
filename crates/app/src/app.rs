@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::{Root, Theme, ThemeRegistry};
 
+use crate::session::Places;
 use crate::workspace::{Command, MainWindow};
 
 pub const APP_NAME: &str = "TX Workshop";
@@ -66,6 +67,9 @@ fn exit_without_window(reason: &str) -> ! {
 
 pub fn set_up(cx: &mut App) {
     gpui_component::init(cx);
+    if !cx.has_global::<Places>() {
+        cx.set_global(Places::of_this_computer());
+    }
     set_up_theme(cx);
     // These are for the whole app, so that they work wherever the focus is.
     cx.on_action(|_: &OpenCard, cx| command(Command::OpenCard, cx));

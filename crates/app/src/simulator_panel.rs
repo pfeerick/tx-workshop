@@ -1,0 +1,1265 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The simulated radio next to the table: getting a module, switching the radio
+//! on and off, and comparing its mixes with the table's. `simulator_view` draws
+//! it, and the main window does what changes the table.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, PathPromptOptions, RenderImage,
+    SharedString, Subscription, Task, WeakEntity, Window, prelude::*,
+};
+use tx_workshop_model::{Model, RadioSettings, SwitchLetter};
+use tx_workshop_simulator::{
+    Analog, Controls, DOWNLOAD_ADDRESS, Event, Firmware, Key, ModuleStore, Position, Screen, Switch,
+};
+
+use crate::describe;
+use crate::document::Document;
+use crate::session::{Places, Radio, Readback, Result, SHORTEST_PRESS, Sent, Session, Snapshot};
+
+const REFRESH: Duration = Duration::from_millis(33);
+/// The radio saves about a second after the last change.
+const LOOK_FOR_CHANGES: Duration = Duration::from_secs(1);
+
+/// What the main window has to do, because it involves the table.
+#[derive(Clone, Debug)]
+pub enum PanelEvent {
+    /// Send the table's mixes to the radio.
+    Send,
+    /// Put the radio's mixes in the table.
+    Use(Box<Model>),
+    /// Ask which mixes to keep: the table's, or these from the radio.
+    Compare(Box<Model>),
+}
+
+/// How the table's mixes compare with the radio's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sync {
+    #[default]
+    Same,
+    TableChanged,
+    RadioChanged,
+    BothChanged,
+    /// The app can't edit this model's mixes, so it leaves them alone.
+    NotEditable,
+}
+
+/// A control that the mouse is moving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drag {
+    Screen,
+    LeftStick,
+    RightStick,
+    S1,
+    S2,
+}
+
+/// Something that is held down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Press {
+    Key(Key),
+    /// SW1 to SW6, counted from 0.
+    Button(u8),
+}
+
+struct OpenModel {
+    /// The card's folder.
+    folder: PathBuf,
+    document: Entity<Document>,
+    _observer: Subscription,
+}
+
+pub struct SimulatorPanel {
+    places: Places,
+    model: Option<OpenModel>,
+    /// 0 for mode 1 to 3 for mode 4.
+    pub(crate) stick_mode: u8,
+    pub(crate) has_module: bool,
+    firmware: Option<Firmware>,
+    session: Option<Session>,
+    radio: Option<Radio>,
+    /// What is being done in the background, in words.
+    pub(crate) busy: Option<SharedString>,
+    pub(crate) error: Option<SharedString>,
+    /// The mixes on the radio, if someone changed them there.
+    radio_mixes: Option<Box<Model>>,
+    pub(crate) other_model: Option<String>,
+    pub(crate) sync: Sync,
+    /// The channels that were changed on the radio, in words.
+    pub(crate) changed_channels: String,
+    /// Counts what makes work in the background out of date.
+    generation: u64,
+    pub(crate) controls: Controls,
+    pub(crate) hold_sticks: bool,
+    /// Which switches go back up when they are let go.
+    springs_back: [bool; 6],
+    /// Which of those stay where they are put.
+    held: [bool; 6],
+    /// The switches that are held down, and since when.
+    held_down: HashMap<Switch, Instant>,
+    drag: Option<Drag>,
+    /// When the finger went down on the radio's screen.
+    touched: Option<Instant>,
+    pressed: HashMap<Press, Instant>,
+    /// Scrolling that doesn't add up to a step of the wheel yet, in pixels.
+    pub(crate) scrolled: f32,
+    screen: Option<Arc<Screen>>,
+    pub(crate) picture: Option<Arc<RenderImage>>,
+    pub(crate) channels: Vec<i16>,
+    pub(crate) buttons: Vec<bool>,
+    pub(crate) focus: FocusHandle,
+    _refresh: Option<Task<()>>,
+    _watch: Option<Task<()>>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl EventEmitter<PanelEvent> for SimulatorPanel {}
+
+impl SimulatorPanel {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> SimulatorPanel {
+        let places = cx.global::<Places>().clone();
+        // The copy of the card has a person's files, so don't leave it behind.
+        let quit = cx.on_app_quit(|this, _| {
+            this.radio = None;
+            this.session = None;
+            async {}
+        });
+        let focus = cx.focus_handle();
+        // The release of a key goes elsewhere once the focus has moved.
+        let blur = cx.on_blur(&focus, window, |this, _, cx| this.release_all(cx));
+        SimulatorPanel {
+            has_module: places.store().current().is_some(),
+            places,
+            model: None,
+            stick_mode: 1,
+            firmware: None,
+            session: None,
+            radio: None,
+            busy: None,
+            error: None,
+            radio_mixes: None,
+            other_model: None,
+            sync: Sync::Same,
+            changed_channels: String::new(),
+            generation: 0,
+            controls: Controls::default(),
+            hold_sticks: false,
+            springs_back: [false; 6],
+            held: [false; 6],
+            held_down: HashMap::new(),
+            drag: None,
+            touched: None,
+            pressed: HashMap::new(),
+            scrolled: 0.,
+            screen: None,
+            picture: None,
+            channels: Vec::new(),
+            buttons: Vec::new(),
+            focus,
+            _refresh: None,
+            _watch: None,
+            _subscriptions: [quit, blur],
+        }
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.radio.is_some()
+    }
+
+    pub fn has_model(&self) -> bool {
+        self.model.is_some()
+    }
+
+    /// Whether switching the radio off for good would lose someone's changes.
+    pub fn has_radio_changes(&self) -> bool {
+        self.radio_mixes.is_some() && matches!(self.sync, Sync::RadioChanged | Sync::BothChanged)
+    }
+
+    fn table<'a>(&self, cx: &'a App) -> Option<&'a Model> {
+        Some(self.model.as_ref()?.document.read(cx).model())
+    }
+
+    /// The channels that have mixes in the table, counted from 0.
+    pub fn used_channels(&self, cx: &App) -> Vec<usize> {
+        let mixes = self.table(cx).map(Model::mixes).unwrap_or_default();
+        let mut used: Vec<_> = (mixes.iter())
+            .filter_map(|mix| usize::try_from(mix.channel?).ok())
+            .collect();
+        // Another model, or a change on the radio, can move others.
+        used.extend((0..self.channels.len()).filter(|channel| self.channels[*channel] != 0));
+        used.sort_unstable();
+        used.dedup();
+        used
+    }
+
+    /// Follows the main window to another card or model. A radio that runs the
+    /// same model keeps running.
+    pub fn show_model(
+        &mut self,
+        opened: Option<(PathBuf, Entity<Document>)>,
+        settings: &RadioSettings,
+        cx: &mut Context<Self>,
+    ) {
+        let path = opened
+            .as_ref()
+            .map(|(_, document)| document.read(cx).model().path().to_owned());
+        let same = path.is_some() && path.as_deref() == self.table(cx).map(Model::path);
+        if !same {
+            self.reset(cx);
+            self.error = None;
+            self.stick_mode = settings.stick_mode().unwrap_or(1);
+            self.held = [false; 6];
+            self.controls = Controls::default();
+            self.controls.set_analog(self.throttle(), -1024);
+        }
+        self.model = opened.map(|(folder, document)| OpenModel {
+            _observer: cx.observe(&document, |this, _, cx| this.compare(cx)),
+            folder,
+            document,
+        });
+        self.show_settings(settings, cx);
+        self.compare(cx);
+    }
+
+    /// Follows the settings that decide how the switches work.
+    pub fn show_settings(&mut self, settings: &RadioSettings, cx: &mut Context<Self>) {
+        for (switch, letter) in SWITCHES.into_iter().zip(SwitchLetter::ALL) {
+            self.springs_back[switch as usize] = settings.springs_back(letter);
+            self.spring_back(switch, cx);
+        }
+        cx.notify();
+    }
+
+    /// The stick direction that stays where it is put, as on a real radio.
+    fn throttle(&self) -> Analog {
+        match self.stick_mode {
+            1 | 3 => Analog::LeftStickUp,
+            _ => Analog::RightStickUp,
+        }
+    }
+
+    /// Switches off without saving, and forgets the radio's copy of the card.
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        self.radio_gone(cx);
+        self.generation += 1;
+        self.busy = None;
+        self.radio_mixes = None;
+        self.other_model = None;
+        drop_later(self.session.take(), cx);
+    }
+
+    /// Clears what only a running radio has.
+    fn radio_gone(&mut self, cx: &mut Context<Self>) {
+        drop_later(self.radio.take(), cx);
+        self._refresh = None;
+        self._watch = None;
+        self.pressed.clear();
+        self.drag = None;
+        self.touched = None;
+        self.screen = None;
+        self.channels.clear();
+        self.buttons.clear();
+        if let Some(picture) = self.picture.take() {
+            cx.drop_image(picture, None);
+        }
+        cx.notify();
+    }
+
+    /// Runs `work` in the background, then `done` unless something made it out
+    /// of date.
+    fn run<T: Send + 'static>(
+        &mut self,
+        what: &'static str,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = Some(what.into());
+        self.error = None;
+        self.generation += 1;
+        let generation = self.generation;
+        cx.notify();
+        let work = cx.background_spawn(async move { work() });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation == generation {
+                    this.busy = None;
+                    done(this, result, cx);
+                    this.compare(cx);
+                } else {
+                    drop_later(result, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn fail(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.error = Some(error.into());
+        cx.notify();
+    }
+
+    // Getting a module
+
+    pub fn download(&mut self, cx: &mut Context<Self>) {
+        self.install(
+            "Downloading the module and trying it",
+            |store| store.download(DOWNLOAD_ADDRESS),
+            cx,
+        );
+    }
+
+    pub fn choose_module(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = chosen.await;
+            let _ = this.update(cx, |this, cx| match chosen {
+                Ok(Ok(Some(files))) => {
+                    if let Some(file) = files.into_iter().next() {
+                        this.import(file, cx);
+                    }
+                }
+                Ok(Err(error)) => {
+                    this.fail(format!("Couldn't show the file picker: {error}"), cx);
+                }
+                Ok(Ok(None)) | Err(_) => {}
+            });
+        })
+        .detach();
+    }
+
+    pub fn import(&mut self, file: PathBuf, cx: &mut Context<Self>) {
+        self.install("Trying the module", move |store| store.import(&file), cx);
+    }
+
+    fn install(
+        &mut self,
+        what: &'static str,
+        fetch: impl FnOnce(&ModuleStore) -> tx_workshop_simulator::Result<PathBuf> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy.is_some() || self.is_on() {
+            return;
+        }
+        let places = self.places.clone();
+        self.run(
+            what,
+            move || places.install(fetch),
+            |this, result, cx| match result {
+                Ok(firmware) => {
+                    this.firmware = Some(firmware);
+                    this.has_module = true;
+                }
+                Err(error) => this.fail(error, cx),
+            },
+            cx,
+        );
+    }
+
+    // Switching on and off
+
+    /// Switches the radio on, with a fresh copy of the card and the table's
+    /// mixes.
+    pub fn start(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() || self.is_on() || self.has_radio_changes() {
+            return;
+        }
+        let Some(model) = &self.model else { return };
+        let folder = model.folder.clone();
+        let table = model.document.read(cx).model().clone();
+        let firmware = self.firmware.clone();
+        let places = self.places.clone();
+        let controls = self.controls.clone();
+        self.radio_mixes = None;
+        self.other_model = None;
+        drop_later(self.session.take(), cx);
+        self.run(
+            "Switching on",
+            move || -> Result<_> {
+                let firmware = firmware.map_or_else(|| places.load(), Ok)?;
+                let session = Session::prepare(&folder, &table)?;
+                let radio = session.switch_on(&firmware, &controls, &[])?;
+                Ok((firmware, session, radio))
+            },
+            |this, result, cx| match result {
+                Ok((firmware, session, radio)) => {
+                    this.firmware = Some(firmware);
+                    this.session = Some(session);
+                    this.switched_on(radio, cx);
+                }
+                Err(error) => this.fail(error, cx),
+            },
+            cx,
+        );
+    }
+
+    fn switched_on(&mut self, radio: Radio, cx: &mut Context<Self>) {
+        // They may have been moved while it was starting.
+        for input in [
+            Analog::LeftStickAcross,
+            Analog::LeftStickUp,
+            Analog::RightStickUp,
+            Analog::RightStickAcross,
+            Analog::S1,
+            Analog::S2,
+        ] {
+            radio
+                .simulator
+                .set_analog(input, self.controls.analog(input));
+        }
+        for switch in SWITCHES {
+            let position = self.controls.switch(switch);
+            if radio.simulator.controls().switch(switch) != position {
+                let _ = radio.simulator.set_switch(switch, position);
+            }
+        }
+        self.radio = Some(radio);
+        self.refresh(cx);
+        self._refresh = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(REFRESH).await;
+                if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+        self._watch = Some(cx.spawn(async move |this, cx| watch(this, cx).await));
+    }
+
+    /// Lets the radio save, switches it off, and looks for changes once more.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let Some(radio) = self.radio.take() else {
+            return;
+        };
+        self.radio_gone(cx);
+        let session = self.session.clone();
+        self.run(
+            "Switching off",
+            move || {
+                let stopped = radio.simulator.stop().map_err(|error| error.to_string());
+                (stopped, session.map(|session| session.read_back()))
+            },
+            |this, (stopped, read), cx| {
+                if let Some(Ok(read)) = read {
+                    this.take_readback(read);
+                }
+                if let Err(error) = stopped {
+                    this.fail(
+                        format!("The simulated radio didn't switch off properly. {error}"),
+                        cx,
+                    );
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Restarts the radio with the table's mixes. `approved` are mixes from the
+    /// radio that the person agreed to lose. When the radio is off, there is
+    /// nothing to send them to, so this only drops the radio's changes.
+    pub fn send(&mut self, approved: Option<Box<Model>>, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let Some(radio) = self.radio.take() else {
+            self.radio_mixes = None;
+            self.compare(cx);
+            return;
+        };
+        let (Some(mut session), Some(firmware), Some(table)) = (
+            self.session.clone(),
+            self.firmware.clone(),
+            self.table(cx).cloned(),
+        ) else {
+            self.radio = Some(radio);
+            return;
+        };
+        let picture = self.picture.take();
+        self.radio_gone(cx);
+        // Shown until the radio is back.
+        self.picture = picture;
+        self.run(
+            "Restarting the radio with your mixes",
+            move || {
+                let result = session.send(radio, &firmware, &table, approved.as_deref());
+                (session, result)
+            },
+            |this, (session, result), cx| {
+                this.session = Some(session);
+                this.radio_mixes = None;
+                match result {
+                    Ok((radio, sent)) => {
+                        this.switched_on(radio, cx);
+                        match sent {
+                            Sent::Done => {}
+                            Sent::Conflict(model) => {
+                                this.radio_mixes = Some(model.clone());
+                                cx.emit(PanelEvent::Compare(model));
+                            }
+                            Sent::OtherModel(name) => this.other_model = Some(name),
+                        }
+                    }
+                    Err(error) => {
+                        this.radio_gone(cx);
+                        this.fail(error, cx);
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
+    /// The table has taken over these mixes from the radio.
+    pub fn mixes_used(&mut self, model: Box<Model>, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.session {
+            session.sent = Some(*model);
+        }
+        // A look at the radio's files that has started compares with the old
+        // mixes.
+        self.generation += 1;
+        self.radio_mixes = None;
+        self.compare(cx);
+    }
+
+    // Following the radio
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(radio) = &self.radio else { return };
+        let crash = radio.events.try_iter().find_map(|event| match event {
+            Event::Crashed(reason) => Some(reason),
+            _ => None,
+        });
+        if let Some(reason) = crash {
+            self.crashed(reason, cx);
+            return;
+        }
+        let simulator = &radio.simulator;
+        let (channels, buttons, screen) = (
+            simulator.channels(),
+            simulator.buttons(),
+            simulator.screen(),
+        );
+        if (&channels, &buttons) != (&self.channels, &self.buttons) {
+            self.channels = channels;
+            self.buttons = buttons;
+            cx.notify();
+        }
+        let is_new = match (&screen, &self.screen) {
+            (Some(new), Some(old)) => !Arc::ptr_eq(new, old),
+            (new, _) => new.is_some(),
+        };
+        if is_new {
+            let picture = screen.as_deref().and_then(picture);
+            self.screen = screen;
+            if let Some(old) = std::mem::replace(&mut self.picture, picture) {
+                cx.drop_image(old, None);
+            }
+            cx.notify();
+        }
+    }
+
+    fn crashed(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.radio_gone(cx);
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        // What it had saved before may still hold changes.
+        self.run(
+            "Reading the radio's mixes",
+            move || session.read_back(),
+            move |this, read, cx| {
+                if let Ok(read) = read {
+                    this.take_readback(read);
+                }
+                this.fail(format!("The simulated radio stopped working. {reason}"), cx);
+            },
+            cx,
+        );
+    }
+
+    fn take_readback(&mut self, read: Readback) {
+        self.other_model = None;
+        self.radio_mixes = None;
+        match read {
+            Readback::Same => {}
+            Readback::Changed(model) => self.radio_mixes = Some(model),
+            Readback::OtherModel(name) => self.other_model = Some(name),
+        }
+    }
+
+    /// Works out how the table's mixes and the radio's compare.
+    fn compare(&mut self, cx: &mut Context<Self>) {
+        // The same change made on both sides leaves nothing to decide.
+        if let (Some(radio), Some(table)) = (&self.radio_mixes, self.table(cx))
+            && table.has_same_mixes(radio)
+        {
+            let model = self.radio_mixes.take();
+            if let Some(session) = &mut self.session {
+                session.sent = model.map(|model| *model);
+            }
+        }
+        let table = self.table(cx);
+        let sent = self.session.as_ref().map(|session| &session.sent);
+        self.sync = match (table, sent) {
+            (Some(table), Some(Some(sent))) => {
+                match (table.has_same_mixes(sent), self.radio_mixes.is_some()) {
+                    (true, false) => Sync::Same,
+                    (false, false) => Sync::TableChanged,
+                    (true, true) => Sync::RadioChanged,
+                    (false, true) => Sync::BothChanged,
+                }
+            }
+            (Some(_), Some(None)) => Sync::NotEditable,
+            _ => Sync::Same,
+        };
+        self.changed_channels = match (sent, &self.radio_mixes) {
+            (Some(Some(sent)), Some(radio)) => {
+                let in_words = |model| match &self.model {
+                    Some(open) => open.document.read(cx).lines_of(model),
+                    None => Vec::new(),
+                };
+                let channels: Vec<_> = describe::differences(&in_words(sent), &in_words(radio))
+                    .into_iter()
+                    .map(|difference| difference.channel)
+                    .collect();
+                channels.join(", ")
+            }
+            _ => String::new(),
+        };
+        cx.notify();
+    }
+
+    /// Asks for the radio's mixes to be put in the table.
+    pub(crate) fn ask_to_use(&mut self, cx: &mut Context<Self>) {
+        if let Some(model) = self.radio_mixes.clone() {
+            cx.emit(PanelEvent::Use(model));
+        }
+    }
+
+    pub(crate) fn ask_to_compare(&mut self, cx: &mut Context<Self>) {
+        if let Some(model) = self.radio_mixes.clone() {
+            cx.emit(PanelEvent::Compare(model));
+        }
+    }
+
+    /// Drops the changes made on the radio, which the person has seen named.
+    pub(crate) fn discard_radio_changes(&mut self, cx: &mut Context<Self>) {
+        let approved = self.radio_mixes.clone();
+        self.send(approved, cx);
+    }
+
+    // The controls
+
+    pub(crate) fn set_switch(
+        &mut self,
+        switch: Switch,
+        position: Position,
+        cx: &mut Context<Self>,
+    ) {
+        self.controls.set_switch(switch, position);
+        if let Some(radio) = &self.radio {
+            let _ = radio.simulator.set_switch(switch, position);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn springs_back(&self, switch: Switch) -> bool {
+        self.springs_back[switch as usize]
+    }
+
+    pub(crate) fn is_held(&self, switch: Switch) -> bool {
+        self.held[switch as usize]
+    }
+
+    /// Makes a switch that springs back stay where it is put, or lets it go.
+    pub(crate) fn set_held(&mut self, switch: Switch, held: bool, cx: &mut Context<Self>) {
+        self.held[switch as usize] = held;
+        self.spring_back(switch, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn press_switch(
+        &mut self,
+        switch: Switch,
+        position: Position,
+        cx: &mut Context<Self>,
+    ) {
+        // A key that is held down repeats.
+        self.held_down.entry(switch).or_insert_with(Instant::now);
+        if self.controls.switch(switch) != position {
+            self.set_switch(switch, position, cx);
+        }
+    }
+
+    /// Lets go, but not so soon that the radio misses the press.
+    pub(crate) fn release_switch(&mut self, switch: Switch, cx: &mut Context<Self>) {
+        let Some(since) = self.held_down.remove(&switch) else {
+            return;
+        };
+        let rest = SHORTEST_PRESS.saturating_sub(since.elapsed());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(rest).await;
+            let _ = this.update(cx, |this, cx| this.spring_back(switch, cx));
+        })
+        .detach();
+    }
+
+    /// Puts a switch up if nothing keeps it from springing back.
+    fn spring_back(&mut self, switch: Switch, cx: &mut Context<Self>) {
+        if self.springs_back(switch)
+            && !self.is_held(switch)
+            && !self.held_down.contains_key(&switch)
+            && self.controls.switch(switch) != Position::Up
+        {
+            self.set_switch(switch, Position::Up, cx);
+        }
+    }
+
+    pub(crate) fn scroll(&mut self, steps: i32) {
+        if let Some(radio) = &self.radio
+            && steps != 0
+        {
+            let _ = radio.simulator.scroll(steps);
+        }
+    }
+
+    pub(crate) fn press(&mut self, press: Press, cx: &mut Context<Self>) {
+        let Some(radio) = &self.radio else { return };
+        if self.pressed.insert(press, Instant::now()).is_none() {
+            set_pressed(radio, press, true);
+            cx.notify();
+        }
+    }
+
+    /// Lets go, but not so soon that the radio misses the press.
+    pub(crate) fn release(&mut self, press: Press, cx: &mut Context<Self>) {
+        let Some(since) = self.pressed.remove(&press) else {
+            return;
+        };
+        cx.notify();
+        let rest = SHORTEST_PRESS.saturating_sub(since.elapsed());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(rest).await;
+            let _ = this.update(cx, |this, _| {
+                if !this.pressed.contains_key(&press)
+                    && let Some(radio) = &this.radio
+                {
+                    set_pressed(radio, press, false);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn release_all(&mut self, cx: &mut Context<Self>) {
+        for press in self.pressed.keys().copied().collect::<Vec<_>>() {
+            self.release(press, cx);
+        }
+    }
+
+    pub(crate) fn is_pressed(&self, press: Press) -> bool {
+        self.pressed.contains_key(&press)
+    }
+
+    pub(crate) fn is_dragging(&self, what: Drag) -> bool {
+        self.drag == Some(what)
+    }
+
+    /// Moves a control to a place in its area. `x` goes from 0 on the left to 1
+    /// on the right, and `y` from 0 at the top to 1 at the bottom.
+    pub(crate) fn drag_to(&mut self, what: Drag, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.drag = Some(what);
+        let (x, y) = (x.clamp(0., 1.), y.clamp(0., 1.));
+        let across = (x * 2048.).round() as i16 - 1024;
+        let up = 1024 - (y * 2048.).round() as i16;
+        match what {
+            Drag::Screen => {
+                self.touched.get_or_insert_with(Instant::now);
+                if let (Some(radio), Some(screen)) = (&self.radio, &self.screen) {
+                    let place = |part: f32, size: u32| (part * (size - 1) as f32).round() as u16;
+                    let _ = radio
+                        .simulator
+                        .touch(place(x, screen.width), place(y, screen.height));
+                }
+            }
+            Drag::LeftStick => {
+                self.set_analog(Analog::LeftStickAcross, across);
+                self.set_analog(Analog::LeftStickUp, up);
+            }
+            Drag::RightStick => {
+                self.set_analog(Analog::RightStickAcross, across);
+                self.set_analog(Analog::RightStickUp, up);
+            }
+            Drag::S1 => self.set_analog(Analog::S1, across),
+            Drag::S2 => self.set_analog(Analog::S2, across),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        let sticks = match self.drag.take() {
+            Some(Drag::Screen) => {
+                // Like a key, not so soon that the radio misses it.
+                let since = self.touched.take().unwrap_or_else(Instant::now);
+                let rest = SHORTEST_PRESS.saturating_sub(since.elapsed());
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(rest).await;
+                    let _ = this.update(cx, |this, _| {
+                        if !this.is_dragging(Drag::Screen)
+                            && let Some(radio) = &this.radio
+                        {
+                            let _ = radio.simulator.release_touch();
+                        }
+                    });
+                })
+                .detach();
+                return;
+            }
+            Some(Drag::LeftStick) => [Analog::LeftStickAcross, Analog::LeftStickUp],
+            Some(Drag::RightStick) => [Analog::RightStickAcross, Analog::RightStickUp],
+            _ => return,
+        };
+        if !self.hold_sticks {
+            for stick in sticks {
+                if stick != self.throttle() {
+                    self.set_analog(stick, 0);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_hold_sticks(&mut self, hold: bool, cx: &mut Context<Self>) {
+        self.hold_sticks = hold;
+        if !hold {
+            for stick in [Drag::LeftStick, Drag::RightStick] {
+                self.drag = Some(stick);
+                self.end_drag(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn set_analog(&mut self, input: Analog, position: i16) {
+        self.controls.set_analog(input, position);
+        if let Some(radio) = &self.radio {
+            radio.simulator.set_analog(input, position);
+        }
+    }
+}
+
+pub const SWITCHES: [Switch; 6] = [
+    Switch::SA,
+    Switch::SB,
+    Switch::SC,
+    Switch::SD,
+    Switch::SE,
+    Switch::SF,
+];
+
+fn set_pressed(radio: &Radio, press: Press, down: bool) {
+    // This only fails if the radio has just stopped, which `refresh` reports.
+    let _ = match press {
+        Press::Key(key) => radio.simulator.set_key(key, down),
+        Press::Button(button) => radio.simulator.set_button(button, down),
+    };
+}
+
+/// Drops something on a background thread. Ending a radio can take seconds.
+fn drop_later<T: Send + 'static>(value: T, cx: &App) {
+    cx.background_executor()
+        .spawn(async move { drop(value) })
+        .detach();
+}
+
+fn picture(screen: &Screen) -> Option<Arc<RenderImage>> {
+    let mut pixels = screen.to_rgba()?;
+    // GPUI wants blue first.
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let buffer = image::RgbaImage::from_raw(screen.width, screen.height, pixels)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+}
+
+/// Looks every second whether the radio saved something, and reads it if so.
+async fn watch(this: WeakEntity<SimulatorPanel>, cx: &mut AsyncApp) {
+    let mut seen = Snapshot::default();
+    loop {
+        cx.background_executor().timer(LOOK_FOR_CHANGES).await;
+        let Ok((session, generation)) =
+            this.update(cx, |this, _| (this.session.clone(), this.generation))
+        else {
+            break;
+        };
+        let Some(session) = session else { continue };
+        let before = seen.clone();
+        let look = cx.background_spawn(async move {
+            let now = session.snapshot();
+            let read = (now != before).then(|| session.read_back());
+            (now, read)
+        });
+        let (now, read) = look.await;
+        match read {
+            None => {}
+            // Probably still being written, so look again next time.
+            Some(Err(_)) => {}
+            Some(Ok(read)) => {
+                let updated = this.update(cx, |this, cx| {
+                    if this.generation == generation {
+                        seen = now;
+                        this.take_readback(read);
+                        this.compare(cx);
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use gpui::{
+        Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point,
+        px,
+    };
+
+    use super::*;
+    use crate::session::tests::{STAND_IN, own_folder};
+    use crate::test_card::TestCard;
+    use crate::workspace::{MainWindow, tests as main_window};
+
+    /// Opens a card in a window with the panel, for the stand-in module.
+    fn open<'a>(
+        card: &TestCard,
+        has_module: bool,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<MainWindow>,
+        Entity<SimulatorPanel>,
+        &'a mut VisualTestContext,
+    ) {
+        let folder = own_folder();
+        let places = Places {
+            modules: folder.join("modules"),
+            cache: folder.join("cache"),
+        };
+        if has_module {
+            fs::create_dir_all(&places.modules).unwrap();
+            fs::write(places.modules.join("simulator.wasm"), &*STAND_IN).unwrap();
+        }
+        cx.update(|cx| cx.set_global(places));
+        let (main, cx) = main_window::open(card, cx);
+        let panel = main_window::simulator(&main, cx);
+        cx.run_until_parked();
+        (main, panel, cx)
+    }
+
+    fn switch_on(panel: &Entity<SimulatorPanel>, cx: &mut VisualTestContext) {
+        panel.update(cx, |panel, cx| panel.start(cx));
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.error, None);
+            assert!(panel.is_on());
+        });
+    }
+
+    /// The radio has a clock of its own, unlike the rest of a test.
+    fn wait_until(
+        what: &str,
+        panel: &Entity<SimulatorPanel>,
+        cx: &mut VisualTestContext,
+        check: impl Fn(&SimulatorPanel) -> bool,
+    ) {
+        let started = Instant::now();
+        while !panel.read_with(cx, |panel, _| check(panel)) {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "timed out waiting for {what}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            cx.executor().advance_clock(REFRESH);
+            cx.run_until_parked();
+        }
+    }
+
+    /// Changes the radio's copy of the model, as a person at the radio would.
+    fn change_on_radio(
+        panel: &Entity<SimulatorPanel>,
+        from: &str,
+        to: &str,
+        cx: &mut VisualTestContext,
+    ) {
+        let path = panel.read_with(cx, |panel, _| panel.session.as_ref().unwrap().model_path());
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from));
+        fs::write(&path, text.replacen(from, to, 1)).unwrap();
+    }
+
+    #[gpui::test]
+    async fn switches_spring_back_unless_held(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (main, panel, cx) = open(&card, true, cx);
+        switch_on(&panel, cx);
+        let place = |selector, cx: &mut VisualTestContext| {
+            cx.debug_bounds(selector).expect(selector).center()
+        };
+        let click = |selector, cx: &mut VisualTestContext| {
+            let place = place(selector, cx);
+            cx.simulate_click(place, Modifiers::none());
+        };
+        let position = |switch, cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(SHORTEST_PRESS);
+            cx.run_until_parked();
+            panel.read_with(cx, |panel, _| {
+                let position = panel.controls.switch(switch);
+                let radio = panel.radio.as_ref().unwrap();
+                assert_eq!(radio.simulator.controls().switch(switch), position);
+                position
+            })
+        };
+
+        // SE springs back in this card's settings, and SF doesn't.
+        let down = place("SE-Down", cx);
+        cx.simulate_mouse_down(down, MouseButton::Left, Modifiers::none());
+        assert_eq!(position(Switch::SE, cx), Position::Down);
+        let away = point(down.x + px(90.), down.y);
+        cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
+        assert_eq!(position(Switch::SE, cx), Position::Up);
+        click("SF-Down", cx);
+        assert_eq!(position(Switch::SF, cx), Position::Down);
+        assert_eq!(cx.debug_bounds("hold-SF"), None);
+
+        // Locked, it stays until it is unlocked.
+        click("hold-SE", cx);
+        click("SE-Down", cx);
+        assert_eq!(position(Switch::SE, cx), Position::Down);
+        click("hold-SE", cx);
+        assert_eq!(position(Switch::SE, cx), Position::Up);
+
+        // The settings can change while the radio is on.
+        card.change_radio("type: 2POS", "type: TOGGLE");
+        main_window::look_for_changes(&main, cx);
+        assert_eq!(position(Switch::SF, cx), Position::Up);
+        assert!(cx.debug_bounds("hold-SF").is_some());
+    }
+
+    #[gpui::test]
+    async fn the_controls_reach_the_radio(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_main, panel, cx) = open(&card, true, cx);
+        switch_on(&panel, cx);
+        wait_until("the screen", &panel, cx, |panel| panel.picture.is_some());
+
+        // Mode 2, so the left stick starts at the bottom and stays where it is
+        // put up and down, but not across.
+        wait_until("the channels", &panel, cx, |panel| {
+            panel.channels.get(..4) == Some(&[0, -1024, 0, 0])
+        });
+        let pad = cx.debug_bounds("LeftStick").expect("the stick is shown");
+        cx.simulate_mouse_down(pad.center(), MouseButton::Left, Modifiers::none());
+        let outside = point(pad.right() + px(50.), pad.top() - px(50.));
+        cx.simulate_mouse_move(outside, MouseButton::Left, Modifiers::none());
+        wait_until("the stick", &panel, cx, |panel| {
+            panel.channels.get(..2) == Some(&[1024, 1024])
+        });
+        cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
+        wait_until("the release", &panel, cx, |panel| {
+            panel.channels.get(..2) == Some(&[0, 1024])
+        });
+
+        let button = cx.debug_bounds("press-SW2").expect("the button is shown");
+        cx.simulate_click(button.center(), Modifiers::none());
+        wait_until("the button", &panel, cx, |panel| {
+            panel.buttons == [false, true]
+        });
+        // Pressing a button turns the other one off. The first click left the
+        // focus on SW2.
+        panel.update(cx, |panel, cx| {
+            panel.press(Press::Button(0), cx);
+            panel.release(Press::Button(0), cx);
+        });
+        wait_until("the other button", &panel, cx, |panel| {
+            panel.buttons == [true, false]
+        });
+        cx.executor().advance_clock(SHORTEST_PRESS);
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        wait_until("the space bar", &panel, cx, |panel| {
+            panel.buttons == [false, true]
+        });
+
+        let knob = cx.debug_bounds("S1").expect("the knob is shown");
+        let end = point(knob.right(), knob.center().y);
+        cx.simulate_mouse_down(knob.center(), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.controls.analog(Analog::S1), 1024);
+        });
+
+        let screen = cx
+            .debug_bounds("radio-screen")
+            .expect("the screen is shown");
+        cx.simulate_mouse_down(screen.center(), MouseButton::Left, Modifiers::none());
+        assert!(panel.read_with(cx, |panel, _| panel.is_dragging(Drag::Screen)));
+        cx.simulate_mouse_up(screen.center(), MouseButton::Left, Modifiers::none());
+        assert!(!panel.read_with(cx, |panel, _| panel.is_dragging(Drag::Screen)));
+
+        // Less than a step of the radio's wheel, so it is kept for later.
+        cx.simulate_event(ScrollEvent {
+            position: screen.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-10.))),
+            ..Default::default()
+        });
+        assert_eq!(panel.read_with(cx, |panel, _| panel.scrolled), 10.);
+
+        panel.update(cx, |panel, cx| panel.stop(cx));
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert!(!panel.is_on() && panel.error.is_none() && panel.picture.is_none());
+        });
+    }
+
+    #[gpui::test]
+    async fn sends_the_tables_mixes(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let original = card.read();
+        let (main, panel, cx) = open(&card, true, cx);
+        switch_on(&panel, cx);
+        assert_eq!(panel.read_with(cx, |panel, _| panel.sync), Sync::Same);
+        main_window::set_first_weight(&main, 80, cx);
+        assert_eq!(
+            panel.read_with(cx, |panel, _| panel.sync),
+            Sync::TableChanged
+        );
+        panel.update(cx, |_, cx| cx.emit(PanelEvent::Send));
+        cx.run_until_parked();
+        let path = panel.read_with(cx, |panel, _| {
+            assert!(panel.is_on());
+            assert_eq!(panel.sync, Sync::Same);
+            panel.session.as_ref().unwrap().model_path()
+        });
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            original.replacen("weight: 100", "weight: 80", 1)
+        );
+        assert_eq!(card.read(), original, "nothing is saved to the card");
+    }
+
+    #[gpui::test]
+    async fn brings_the_radios_mixes_to_the_table(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (main, panel, cx) = open(&card, true, cx);
+        switch_on(&panel, cx);
+        change_on_radio(&panel, "weight: 50", "weight: 25", cx);
+        wait_until("the change", &panel, cx, |panel| {
+            panel.sync == Sync::RadioChanged
+        });
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.changed_channels, "CH1");
+            assert!(panel.has_radio_changes());
+        });
+        assert_eq!(main_window::weights(&main, cx), ["100%", "50%", "100%"]);
+        panel.update(cx, |panel, cx| panel.ask_to_use(cx));
+        cx.run_until_parked();
+        assert_eq!(main_window::weights(&main, cx), ["100%", "25%", "100%"]);
+        cx.executor().advance_clock(LOOK_FOR_CHANGES * 2);
+        cx.run_until_parked();
+        assert_eq!(panel.read_with(cx, |panel, _| panel.sync), Sync::Same);
+    }
+
+    #[gpui::test]
+    async fn asks_before_overwriting_the_radios_mixes(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (main, panel, cx) = open(&card, true, cx);
+        switch_on(&panel, cx);
+        main_window::set_first_weight(&main, 80, cx);
+        // Sent before the panel has noticed the change on the radio.
+        change_on_radio(&panel, "weight: 50", "weight: 25", cx);
+        panel.update(cx, |_, cx| cx.emit(PanelEvent::Send));
+        cx.run_until_parked();
+        assert!(main_window::has_dialog(cx));
+        let (radio, path) = panel.read_with(cx, |panel, _| {
+            assert!(panel.is_on());
+            assert_eq!(panel.sync, Sync::BothChanged);
+            (
+                panel.radio_mixes.clone().unwrap(),
+                panel.session.as_ref().unwrap().model_path(),
+            )
+        });
+        let on_radio = fs::read_to_string(&path).unwrap();
+        assert!(on_radio.contains("weight: 100") && on_radio.contains("weight: 25"));
+
+        main_window::use_radio_mixes(&main, radio, cx);
+        assert_eq!(main_window::weights(&main, cx), ["100%", "25%", "100%"]);
+        assert_eq!(panel.read_with(cx, |panel, _| panel.sync), Sync::Same);
+    }
+
+    #[gpui::test]
+    async fn keeps_changes_that_the_radio_saved_as_it_was_switched_off(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_main, panel, cx) = open(&card, true, cx);
+        switch_on(&panel, cx);
+        change_on_radio(&panel, "weight: 50", "weight: 25", cx);
+        panel.update(cx, |panel, cx| panel.stop(cx));
+        cx.run_until_parked();
+        assert!(panel.read_with(cx, |panel, _| !panel.is_on() && panel.has_radio_changes()));
+        // Closing the window would lose them, so it asks.
+        assert!(!cx.simulate_close());
+        cx.simulate_prompt_answer("Cancel");
+        panel.update(cx, |panel, cx| panel.discard_radio_changes(cx));
+        assert!(cx.simulate_close());
+    }
+
+    #[gpui::test]
+    async fn a_failing_module_leaves_the_app_running(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_main, panel, cx) = open(&card, true, cx);
+        switch_on(&panel, cx);
+        // The stand-in fails on purpose when this key is pressed.
+        panel.update(cx, |panel, cx| panel.press(Press::Key(Key::Exit), cx));
+        wait_until("the failure", &panel, cx, |panel| panel.error.is_some());
+        assert!(!panel.read_with(cx, |panel, _| panel.is_on()));
+        switch_on(&panel, cx);
+    }
+
+    #[gpui::test]
+    async fn takes_a_chosen_module_once_it_has_started(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_main, panel, cx) = open(&card, false, cx);
+        assert!(!panel.read_with(cx, |panel, _| panel.has_module));
+        let file = own_folder().join("chosen.wasm");
+        fs::write(&file, b"not a module").unwrap();
+        panel.update(cx, |panel, cx| panel.import(file.clone(), cx));
+        cx.run_until_parked();
+        assert!(panel.read_with(cx, |panel, _| !panel.has_module && panel.error.is_some()));
+
+        fs::write(&file, &*STAND_IN).unwrap();
+        panel.update(cx, |panel, cx| panel.import(file, cx));
+        cx.run_until_parked();
+        assert!(panel.read_with(cx, |panel, _| panel.has_module));
+        switch_on(&panel, cx);
+    }
+}

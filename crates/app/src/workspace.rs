@@ -24,6 +24,7 @@ use crate::describe;
 use crate::document::Document;
 use crate::mix_table::MixTable;
 use crate::settings_view::SettingsView;
+use crate::simulator_panel::{PanelEvent, SimulatorPanel};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -62,6 +63,17 @@ struct Open {
     model: Result<OpenModel, SharedString>,
 }
 
+/// The words of a question about which mixes to keep.
+#[derive(Clone, Copy)]
+struct Question {
+    title: &'static str,
+    text: &'static str,
+    /// Above the other version.
+    theirs: &'static str,
+    keep_theirs: &'static str,
+    keep_mine: &'static str,
+}
+
 /// Everything read from a card.
 struct Contents {
     card: Card,
@@ -87,6 +99,8 @@ impl Contents {
 pub struct MainWindow {
     open: Option<Open>,
     screen: Screen,
+    simulator: Entity<SimulatorPanel>,
+    simulator_shown: bool,
     loading: bool,
     saving: bool,
     /// Counts opened cards and saves, so that a slower read from before one of
@@ -100,7 +114,11 @@ pub struct MainWindow {
 
 impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> MainWindow {
+        let simulator = cx.new(|cx| SimulatorPanel::new(window, cx));
         let subscriptions = vec![
+            cx.subscribe_in(&simulator, window, |this, _, event, window, cx| {
+                this.simulator_event(event.clone(), window, cx);
+            }),
             cx.observe_window_appearance(window, |_, window, cx| {
                 Theme::sync_system_appearance(Some(window), cx);
             }),
@@ -120,6 +138,8 @@ impl MainWindow {
         MainWindow {
             open: None,
             screen: Screen::Mixes,
+            simulator,
+            simulator_shown: false,
             loading: false,
             saving: false,
             changes: 0,
@@ -150,7 +170,7 @@ impl MainWindow {
             return false;
         }
         if !self.has_changes(cx) {
-            return true;
+            return self.may_leave_radio(next, window, cx);
         }
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -167,8 +187,38 @@ impl MainWindow {
             let answer = answer.await;
             this.update_in(cx, |this, window, cx| match answer {
                 Ok(0) => this.save(next, window, cx),
-                Ok(1) => this.go(next, window, cx),
+                Ok(1) if this.may_leave_radio(next.clone(), window, cx) => {
+                    this.go(next, window, cx);
+                }
                 _ => {}
+            })
+        })
+        .detach_and_log_err(cx);
+        false
+    }
+
+    /// Like [`may_leave`](Self::may_leave), for mixes that were changed on the
+    /// simulated radio and are nowhere else.
+    fn may_leave_radio(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.simulator.read(cx).has_radio_changes() {
+            return true;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Lose the mixes changed on the simulated radio?",
+            Some("They aren't in the table. To keep them, cancel and choose Use in table."),
+            &[
+                PromptButton::new("Lose them"),
+                PromptButton::cancel("Cancel"),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            this.update_in(cx, |this, window, cx| {
+                if answer == Ok(0) {
+                    this.go(next, window, cx);
+                }
             })
         })
         .detach_and_log_err(cx);
@@ -258,13 +308,14 @@ impl MainWindow {
 
     fn show(&mut self, contents: Contents, window: &mut Window, cx: &mut Context<Self>) {
         self.notice = None;
+        let settings = contents.settings.clone();
         let model = contents.model.map_err(|error| sentence(&error));
         self.open = Some(Open {
             card: contents.card,
             board: contents.settings.board().map(str::to_owned),
             settings: cx.new(|_| SettingsView::new(contents.settings)),
             model: model.map(|model| {
-                let document = cx.new(|_| Document::new(model));
+                let document = cx.new(|_| Document::new(model, settings.names().clone()));
                 OpenModel {
                     table: cx.new(|cx| MixTable::new(document.clone(), cx)),
                     _observer: cx.observe_in(&document, window, |this, _, window, cx| {
@@ -274,6 +325,13 @@ impl MainWindow {
                     document,
                 }
             }),
+        });
+        let opened = self.open.as_ref().and_then(|open| {
+            let model = open.model.as_ref().ok()?;
+            Some((open.card.folder().to_owned(), model.document.clone()))
+        });
+        self.simulator.update(cx, |simulator, cx| {
+            simulator.show_model(opened, &settings, cx);
         });
         window.set_window_edited(false);
     }
@@ -326,7 +384,7 @@ impl MainWindow {
             }
         };
         let has_changes = self.has_changes(cx);
-        let Some(open) = &mut self.open else { return };
+        let Some(open) = &self.open else { return };
         let same_model = match (&open.model, &contents.model) {
             (Ok(open), Ok(new)) => open.document.read(cx).model().path() == new.path(),
             _ => false,
@@ -347,14 +405,26 @@ impl MainWindow {
             } else {
                 None
             };
-            open.settings
-                .update(cx, |view, cx| view.show(contents.settings, cx));
+            self.show_settings(contents.settings, cx);
         } else if same_model && matches!(on_disk, Some(Ok(DiskState::Same))) {
-            open.settings
-                .update(cx, |view, cx| view.show(contents.settings, cx));
+            self.show_settings(contents.settings, cx);
         } else {
             self.show(contents, window, cx);
         }
+    }
+
+    /// Shows the radio's settings again after they changed on the card.
+    fn show_settings(&mut self, settings: RadioSettings, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        if let Ok(model) = &open.model {
+            model.document.update(cx, |document, cx| {
+                document.set_radio_names(settings.names());
+                cx.notify();
+            });
+        }
+        self.simulator
+            .update(cx, |simulator, cx| simulator.show_settings(&settings, cx));
+        open.settings.update(cx, |view, cx| view.show(settings, cx));
     }
 
     fn save(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
@@ -418,6 +488,7 @@ impl MainWindow {
         .detach_and_log_err(cx);
     }
 
+    /// Asks about mixes that differ between the table and the card.
     fn ask_which_to_keep(
         &mut self,
         on_disk: Model,
@@ -425,9 +496,62 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (their_disk, their_next) = (on_disk.clone(), next.clone());
+        let question = Question {
+            title: "The mixes on the card changed too",
+            text: "Something else, probably the radio, changed this model's mixes after you \
+                   opened it. Nothing has been saved yet. Which mixes do you want to keep?",
+            theirs: "On the card",
+            keep_theirs: "Use the card's mixes",
+            keep_mine: "Save my mixes",
+        };
+        self.compare_mixes(
+            question,
+            &on_disk.clone(),
+            move |this, window, cx| {
+                this.keep_theirs(their_disk.clone(), their_next.clone(), window, cx);
+            },
+            move |this, window, cx| this.keep_mine(on_disk.clone(), next.clone(), window, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// Asks about mixes that differ between the table and the simulated radio.
+    fn ask_about_radio(&mut self, radio: Box<Model>, window: &mut Window, cx: &mut Context<Self>) {
+        let question = Question {
+            title: "The mixes on the radio changed too",
+            text: "This model's mixes were changed on the simulated radio and in the table. \
+                   Which ones do you want to keep? Undo brings back what the table had.",
+            theirs: "On the radio",
+            keep_theirs: "Use the radio's mixes",
+            keep_mine: "Send my mixes",
+        };
+        let theirs = radio.clone();
+        self.compare_mixes(
+            question,
+            &radio.clone(),
+            move |this, window, cx| this.use_radio_mixes(theirs.clone(), window, cx),
+            move |this, window, cx| this.send_to_radio(Some(radio.clone()), window, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// Shows the mixes that differ in both versions, and does what the person
+    /// chooses.
+    fn compare_mixes(
+        &mut self,
+        question: Question,
+        other: &Model,
+        keep_theirs: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
+        keep_mine: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = self.model() else { return };
-        let differences =
-            describe::differences(open.document.read(cx).lines(), &describe::lines(&on_disk));
+        let document = open.document.read(cx);
+        let differences = describe::differences(document.lines(), &document.lines_of(other));
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
@@ -457,26 +581,21 @@ impl MainWindow {
                             .child(difference.channel.clone()),
                     )
                     .child(column("Yours", &difference.mine))
-                    .child(column("On the card", &difference.theirs))
+                    .child(column(question.theirs, &difference.theirs))
             });
             let rows: Vec<_> = rows.collect();
             let hidden = rows.is_empty();
             let (mine, theirs) = (this.clone(), this.clone());
-            let (my_disk, their_disk) = (on_disk.clone(), on_disk.clone());
-            let (my_next, their_next) = (next.clone(), next.clone());
+            let (keep_mine, keep_theirs) = (keep_mine.clone(), keep_theirs.clone());
             dialog
-                .title("The mixes on the card changed too")
+                .title(question.title)
                 .w(px(720.))
                 .overlay_closable(false)
                 .child(
                     v_flex()
                         .gap_3()
                         .text_sm()
-                        .child(
-                            "Something else, probably the radio, changed this model's mixes after \
-                             you opened it. Nothing has been saved yet. Which mixes do you want to \
-                             keep?",
-                        )
+                        .child(question.text)
                         .when(hidden, |body| {
                             body.child(
                                 "The difference is in something the app doesn't show, such as a \
@@ -500,37 +619,68 @@ impl MainWindow {
                         .child(
                             Button::new("keep-theirs")
                                 .outline()
-                                .label("Use the card's mixes")
+                                .label(question.keep_theirs)
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     let _ = theirs.update(cx, |this, cx| {
-                                        this.keep_theirs(
-                                            their_disk.clone(),
-                                            their_next.clone(),
-                                            window,
-                                            cx,
-                                        );
+                                        keep_theirs(this, window, cx);
                                     });
                                 }),
                         )
                         .child(
                             Button::new("keep-mine")
                                 .primary()
-                                .label("Save my mixes")
+                                .label(question.keep_mine)
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     let _ = mine.update(cx, |this, cx| {
-                                        this.keep_mine(
-                                            my_disk.clone(),
-                                            my_next.clone(),
-                                            window,
-                                            cx,
-                                        );
+                                        keep_mine(this, window, cx);
                                     });
                                 }),
                         ),
                 )
         });
+    }
+
+    fn simulator_event(&mut self, event: PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            PanelEvent::Send => self.send_to_radio(None, window, cx),
+            PanelEvent::Use(model) => self.use_radio_mixes(model, window, cx),
+            PanelEvent::Compare(model) => self.ask_about_radio(model, window, cx),
+        }
+    }
+
+    fn send_to_radio(
+        &mut self,
+        approved: Option<Box<Model>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let has_errors = (self.model()).is_some_and(|open| open.table.read(cx).has_errors(cx));
+        if has_errors {
+            window.push_notification(
+                Notification::error("Correct the value marked in red first. Nothing was sent."),
+                cx,
+            );
+            return;
+        }
+        self.simulator
+            .update(cx, |simulator, cx| simulator.send(approved, cx));
+    }
+
+    /// Puts the radio's mixes in the table. They aren't saved to the card yet,
+    /// and undo takes them out again.
+    fn use_radio_mixes(&mut self, radio: Box<Model>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut result = Ok(());
+        self.change_document(window, cx, |document| {
+            result = document.edit(|model| model.replace_mixes(&radio));
+        });
+        match result {
+            Ok(()) => (self.simulator).update(cx, |simulator, cx| simulator.mixes_used(radio, cx)),
+            Err(error) => {
+                window.push_notification(Notification::error(sentence(&error)), cx);
+            }
+        }
     }
 
     fn keep_theirs(
@@ -658,6 +808,17 @@ impl MainWindow {
             .children(title)
             .child(div().flex_1())
             .child(tabs)
+            .child(
+                Button::new("simulator")
+                    .small()
+                    .outline()
+                    .label("Simulator")
+                    .selected(self.simulator_shown)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.simulator_shown = !this.simulator_shown;
+                        cx.notify();
+                    })),
+            )
             .child(
                 Button::new("undo")
                     .small()
@@ -789,12 +950,14 @@ impl Render for MainWindow {
             .when(is_open, |window| window.child(self.toolbar(cx)))
             .children(banners.into_iter().map(|text| self.banner(text, cx)))
             .child(
-                // The simulator panel goes in this row, after the content.
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(div().flex_1().min_w_0().child(content)),
+                    .child(div().flex_1().min_w_0().child(content))
+                    .when(is_open && self.simulator_shown, |row| {
+                        row.child(self.simulator.clone())
+                    }),
             )
     }
 }
@@ -811,16 +974,26 @@ fn sentence(error: &Error) -> SharedString {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use gpui_component::Root;
     use tx_workshop_model::{Amount, MixEdit};
 
     use super::*;
+    use crate::session::Places;
     use crate::test_card::TestCard;
 
     fn start(cx: &mut TestAppContext) -> (Entity<MainWindow>, &mut VisualTestContext) {
-        cx.update(crate::app::set_up);
+        cx.update(|cx| {
+            if !cx.has_global::<Places>() {
+                // Never the person's own module.
+                cx.set_global(Places {
+                    modules: "/no/such/folder".into(),
+                    cache: "/no/such/folder".into(),
+                });
+            }
+            crate::app::set_up(cx);
+        });
         let (root, cx) = cx.add_window_view(|window, cx| {
             let main = cx.new(|cx| MainWindow::new(window, cx));
             Root::new(main, window, cx)
@@ -829,7 +1002,7 @@ mod tests {
         (main, cx)
     }
 
-    fn open<'a>(
+    pub fn open<'a>(
         card: &TestCard,
         cx: &'a mut TestAppContext,
     ) -> (Entity<MainWindow>, &'a mut VisualTestContext) {
@@ -840,11 +1013,11 @@ mod tests {
         (main, cx)
     }
 
-    fn document(main: &Entity<MainWindow>, cx: &mut VisualTestContext) -> Entity<Document> {
+    pub fn document(main: &Entity<MainWindow>, cx: &mut VisualTestContext) -> Entity<Document> {
         main.read_with(cx, |main, _| main.model().unwrap().document.clone())
     }
 
-    fn set_first_weight(main: &Entity<MainWindow>, percent: i32, cx: &mut VisualTestContext) {
+    pub fn set_first_weight(main: &Entity<MainWindow>, percent: i32, cx: &mut VisualTestContext) {
         document(main, cx).update(cx, |document, cx| {
             let id = document.lines()[0].mix.id;
             let edit = MixEdit::Weight(Amount::Percent(percent));
@@ -854,14 +1027,61 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn weights(main: &Entity<MainWindow>, cx: &mut VisualTestContext) -> Vec<String> {
+    pub fn weights(main: &Entity<MainWindow>, cx: &mut VisualTestContext) -> Vec<String> {
         document(main, cx).read_with(cx, |document, _| {
             document.lines().iter().map(|l| l.weight.clone()).collect()
         })
     }
 
-    fn has_dialog(cx: &mut VisualTestContext) -> bool {
+    pub fn look_for_changes(main: &Entity<MainWindow>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| main.update(cx, |main, cx| main.look_for_changes(window, cx)));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn new_names_on_the_card_show_in_the_table(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (main, cx) = open(&card, cx);
+        let names = |cx: &mut VisualTestContext| {
+            document(&main, cx).read_with(cx, |document, _| {
+                let names = document.lines().iter().map(|l| l.source_name.clone());
+                names.collect::<Vec<_>>()
+            })
+        };
+        let named = |name: &str| Some(name.to_owned());
+        assert_eq!(names(cx), [named("Roll"), named("Flaps"), None]);
+        // Unsaved changes keep the mixes, but not the old names.
+        set_first_weight(&main, 60, cx);
+        card.change_radio("Flaps", "Brakes");
+        look_for_changes(&main, cx);
+        assert_eq!(names(cx), [named("Roll"), named("Brakes"), None]);
+        assert_eq!(weights(&main, cx)[0], "60%");
+    }
+
+    pub fn has_dialog(cx: &mut VisualTestContext) -> bool {
         cx.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    pub fn simulator(
+        main: &Entity<MainWindow>,
+        cx: &mut VisualTestContext,
+    ) -> Entity<SimulatorPanel> {
+        main.update(cx, |main, cx| {
+            main.simulator_shown = true;
+            cx.notify();
+            main.simulator.clone()
+        })
+    }
+
+    pub fn use_radio_mixes(
+        main: &Entity<MainWindow>,
+        radio: Box<Model>,
+        cx: &mut VisualTestContext,
+    ) {
+        cx.update(|window, cx| {
+            main.update(cx, |main, cx| main.use_radio_mixes(radio, window, cx));
+        });
+        cx.run_until_parked();
     }
 
     #[gpui::test]

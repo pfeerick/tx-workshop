@@ -15,6 +15,11 @@ gpui = { version = "0.3.0", default-features = false }
 gpui_platform = "0.3.0"
 gpui-component = "1.1.0"
 gpui-kit-assets = "1.1.0"
+# The version that GPUI uses, to hand it pictures.
+image = { version = "0.25", default-features = false }
+dirs = "6"
+jiff = "1"
+tx-workshop-simulator = { version = "0.1.0", path = "crates/simulator" }
 tx-workshop-model = { version = "0.1.0", path = "crates/model" }
 
 [profile.dev]

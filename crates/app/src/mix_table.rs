@@ -24,7 +24,7 @@ use crate::mix_editor::{Closed, MixEditor};
 
 const CHANNEL_WIDTH: Pixels = px(72.);
 const COMBINE_WIDTH: Pixels = px(84.);
-const SOURCE_WIDTH: Pixels = px(124.);
+const SOURCE_WIDTH: Pixels = px(156.);
 const WEIGHT_WIDTH: Pixels = px(116.);
 const OFFSET_WIDTH: Pixels = px(68.);
 const SWITCH_WIDTH: Pixels = px(116.);
@@ -174,17 +174,26 @@ impl MixTable {
                     .pr_2()
                     .child(
                         div()
+                            .when(line.source_name.is_some(), |cell| cell.flex_none())
                             .truncate()
                             .when(mix.source.is_none(), |cell| cell.text_color(muted))
                             .when(!mix.source.is_none(), |cell| {
                                 cell.font_weight(gpui::FontWeight::MEDIUM)
                             })
                             .child(if mix.source.is_none() {
-                                "No source".to_owned()
+                                "---".to_owned()
                             } else {
                                 line.source.clone()
                             }),
                     )
+                    .children(line.source_name.clone().map(|name| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(muted)
+                            .child(name)
+                    }))
                     .children(warning(index, line, cx)),
             )
             .child(
@@ -204,7 +213,7 @@ impl MixTable {
                     .when(mix.switch.is_none(), |cell| cell.text_color(muted))
                     .child(match mix.switch.is_none() {
                         true => "Always".to_owned(),
-                        false => mix.switch.label(),
+                        false => line.switch.clone().unwrap_or_default(),
                     }),
             )
             .child(

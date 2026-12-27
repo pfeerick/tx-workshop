@@ -3,7 +3,7 @@
 //! The file in this test was written by hand from the specification. It doesn't
 //! come from a radio or a simulator.
 
-use tx_workshop_model::{RadioSettings, Setting};
+use tx_workshop_model::{RadioSettings, Setting, Source, SwitchLetter};
 
 const RADIO: &str = r#"checksum: 12345
 semver: 3.1.0
@@ -57,6 +57,7 @@ fn shows_readable_values() {
     let settings = read(RADIO);
     assert_eq!(settings.selected_model(), Some("model1.yml"));
     assert_eq!(settings.board(), Some("t15"));
+    assert_eq!(settings.stick_mode(), Some(1));
     for (key, label, value) in [
         (
             "stickMode",
@@ -136,4 +137,29 @@ fn stepped_values() {
         let settings = read(&format!("{key}: {number}\n"));
         assert_eq!(get(&settings, key).value, value);
     }
+}
+
+#[test]
+fn names_switches_and_knobs() {
+    let text = "switchConfig:\n  SA:\n    type: 3POS\n    name: Flaps\n  SB:\n    name: \"\"\n  \
+                SW2:\n    name: Lights\npotsConfig:\n  P1:\n    name: Volume\n";
+    let settings = read(text);
+    let label = |source| settings.names().label(&Source::parse(source));
+    assert_eq!(label("SA"), "SA Flaps");
+    assert_eq!(label("!SA"), "-SA Flaps");
+    assert_eq!(label("SB"), "SB");
+    assert_eq!(label("SW2"), "SW2 Lights");
+    assert_eq!(label("P1"), "S1 Volume");
+    assert_eq!(label("P2"), "S2");
+}
+
+#[test]
+fn knows_which_switches_spring_back() {
+    let settings = read("switchConfig:\n  SE:\n    type: TOGGLE\n  SF:\n    type: 2POS\n");
+    assert!(settings.springs_back(SwitchLetter::E));
+    assert!(!settings.springs_back(SwitchLetter::F));
+    assert!(!settings.springs_back(SwitchLetter::A));
+    // Without the setting, the way the radio is built decides.
+    assert!(read("board: t15\n").springs_back(SwitchLetter::F));
+    assert!(!read("board: t15\n").springs_back(SwitchLetter::E));
 }

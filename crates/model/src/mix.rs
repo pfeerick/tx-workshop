@@ -292,6 +292,44 @@ impl Item {
         }
     }
 
+    /// Whether `saved` is what the radio makes of this mix when it saves it
+    /// without anyone having changed it.
+    pub fn is_after_saving(&self, saved: &Item) -> bool {
+        let source = |given: &Source, saved: &Source| {
+            given == saved || (saved.is_none() && given.support() != Support::Available)
+        };
+        let amount = |given: &Amount, saved: &Amount| match (given, saved) {
+            (Amount::Source(given), Amount::Source(saved)) => source(given, saved),
+            _ => given == saved,
+        };
+        let curve = |item: &Item| -> Vec<_> {
+            (item.meaning().into_iter())
+                .filter(|(key, _)| key == "curve" || key.starts_with("curve."))
+                .collect()
+        };
+        let (mut given, view) = (self.view(), saved.view());
+        if !source(&given.source, &view.source)
+            || !amount(&given.weight, &view.weight)
+            || !amount(&given.offset, &view.offset)
+            || !(given.switch == view.switch
+                || (view.switch.is_none() && given.switch.support() != Support::Available))
+        {
+            return false;
+        }
+        if matches!(given.multiplex, Multiplex::Unknown(_)) {
+            given.multiplex = Multiplex::Add;
+        }
+        let end = given.name.floor_char_boundary(MAX_NAME_BYTES);
+        given.name.truncate(end);
+        // Compared above.
+        given.id = view.id;
+        given.source = view.source.clone();
+        given.weight = view.weight.clone();
+        given.offset = view.offset.clone();
+        given.switch = view.switch.clone();
+        given == view && curve(self) == curve(saved)
+    }
+
     /// Changes one setting. A value that already means the same is left as it
     /// is written.
     pub fn edit(&mut self, edit: &MixEdit, style: &Style) -> Result<(), Error> {

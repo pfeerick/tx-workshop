@@ -29,7 +29,7 @@ Install [Visual Studio](https://visualstudio.microsoft.com/downloads/) or its Bu
 
 ### macOS
 
-Install Xcode from the App Store. The Command Line Tools alone aren't enough, because GPUI compiles its graphics code with Xcode's Metal compiler. Then run:
+Install Xcode from the App Store. The Command Line Tools alone aren't enough for a normal build, because GPUI compiles its graphics code with Xcode's Metal compiler. Then run:
 
 ```sh
 sudo xcode-select --switch /Applications/Xcode.app
@@ -38,6 +38,8 @@ xcrun --sdk macosx metal --version
 ```
 
 If the last command says that the Metal toolchain is missing, run `xcodebuild -downloadComponent MetalToolchain`.
+
+To work on the app without Xcode, install only the Command Line Tools with `xcode-select --install`, and add `--features gpui_platform/runtime_shaders` to `cargo build`, `cargo run` and `cargo test`. The app then compiles its graphics code each time it starts. `scripts/package.sh` still needs Xcode.
 
 ### Linux
 
@@ -69,6 +71,8 @@ cargo test --workspace     # run all tests
 ```
 
 To open a card straight away, name its folder: `cargo run -- path/to/card`. It needs a `RADIO` folder with `radio.yml`, and a `MODELS` folder with the model that `currModelFilename` names. Work on a copy of a card, not the card itself.
+
+Press **Simulator** in the app to try the simulated radio. The app keeps the module that it downloads in a `tx-workshop/simulator` folder, outside this repository: in `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows and `~/.local/share` on Linux. In a debug build, the first start after a new module takes much longer than in a release build.
 
 The first build takes a few minutes, because it compiles GPUI. Later ones are much faster.
 

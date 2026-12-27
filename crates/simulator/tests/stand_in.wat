@@ -7,6 +7,7 @@
 ;; channels every few milliseconds and draws one screen. Channel 5 follows
 ;; switch SA, and channel 6 counts exceptions that were caught. simuStop writes
 ;; MODELS/saved.txt from that thread, through a file that simuStart opened.
+;; Pressing one of its two buttons turns it on and the other off.
 ;;
 ;; Key 1 fails on purpose, and key 2 makes the thread wait for ever.
 (module
@@ -26,7 +27,8 @@
     (func $dir_name (param i32 i32 i32) (result i32)))
 
   ;; 0 stop request, 4 thread ended, 8 switch SA, 12 screen copied, 16 file,
-  ;; 20 wait for ever, 24 never changes, 32 write list, 40 bytes written
+  ;; 20 wait for ever, 24 never changes, 32 write list, 40 bytes written,
+  ;; 44 the button that is on
   (data (i32.const 64) "MODELS/saved.txt")
   (data (i32.const 96) "saved by the stand-in")
   (data (i32.const 128) "started\00")
@@ -112,7 +114,13 @@
     (if (i32.eq (local.get 0) (i32.const 4)) (then (call $future (i32.const 0)))))
   (func (export "simuSetSwitch") (param i32 i32)
     (if (i32.eqz (local.get 0))
-      (then (i32.atomic.store (i32.const 8) (local.get 1)))))
+      (then (i32.atomic.store (i32.const 8) (local.get 1))))
+    ;; Buttons are the switches from 6.
+    (if (i32.and (i32.ge_s (local.get 0) (i32.const 6)) (i32.eq (local.get 1) (i32.const 1)))
+      (then (i32.store (i32.const 44) (i32.sub (local.get 0) (i32.const 6))))))
+  (func (export "simuGetNumCustomSwitches") (result i32) (i32.const 2))
+  (func (export "simuGetCustomSwitchState") (param i32) (result i32)
+    (i32.eq (local.get 0) (i32.load (i32.const 44))))
   (func (export "simuRotaryEncoderEvent") (param i32))
   (func (export "simuTouchDown") (param i32 i32))
   (func (export "simuTouchUp"))

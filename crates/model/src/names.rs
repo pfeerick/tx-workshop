@@ -4,6 +4,7 @@
 //!
 //! A name this library doesn't know is kept exactly as it is written.
 
+use std::collections::HashMap;
 use std::fmt;
 
 /// What is known about a name on the Jumper T15.
@@ -42,6 +43,7 @@ impl Stick {
         }
     }
 
+    /// The whole word. The radio writes sources with the short one.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Stick::Rudder => "Rudder",
@@ -171,22 +173,25 @@ impl Source {
         }
     }
 
-    /// A short readable name, such as `CH3` or `!GV1`.
+    /// The name that the radio shows, such as `CH3` or `-GV1`. The radio has
+    /// little pictures for inputs and trims, which are `I` and `Trim` here.
     ///
-    /// Inputs show as `I1`. Use [`Model::source_label`](crate::Model::source_label)
-    /// to show their names instead.
+    /// [`SourceNames::label`] adds the name that the person gave it.
     pub fn label(&self) -> String {
         let name = match &self.kind {
-            SourceKind::None => "None".to_owned(),
-            SourceKind::Input(n) => format!("I{}", n + 1),
-            SourceKind::Stick(stick) => stick.label().to_owned(),
+            SourceKind::None => "---".to_owned(),
+            SourceKind::Input(n) => format!("I{:02}", n + 1),
+            SourceKind::Stick(stick) => stick.code().to_owned(),
             SourceKind::Knob(n) => format!("S{n}"),
-            SourceKind::Trainer(n) => format!("Trainer {}", n + 1),
-            SourceKind::ButtonGroup => "Button group 1".to_owned(),
-            SourceKind::Trim(n) => format!("Trim {n}"),
+            SourceKind::Trainer(n) => format!("TR{}", n + 1),
+            SourceKind::ButtonGroup => "GR1".to_owned(),
+            SourceKind::Trim(n) => match trimmed_stick(*n) {
+                Some(stick) => format!("Trim {}", stick.code()),
+                None => self.kind.to_string(),
+            },
             SourceKind::Channel(n) => format!("CH{}", n + 1),
             SourceKind::GlobalVariable(n) => format!("GV{}", n + 1),
-            SourceKind::LogicalSwitch(n) => format!("L{n}"),
+            SourceKind::LogicalSwitch(n) => format!("L{n:02}"),
             SourceKind::Min
             | SourceKind::Max
             | SourceKind::Switch(_)
@@ -195,7 +200,7 @@ impl Source {
             | SourceKind::Unknown(_) => self.kind.to_string(),
         };
         if self.inverted {
-            format!("!{name}")
+            format!("-{name}")
         } else {
             name
         }
@@ -205,6 +210,69 @@ impl Source {
         let name = self.to_string();
         Source::parse(&name) == *self && is_writable_name(&name)
     }
+}
+
+/// The names that a person gave to sources, such as `Roll` for an input.
+/// The radio's settings have those of switches, knobs and sticks. A model has
+/// the others.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceNames(HashMap<SourceKind, String>);
+
+impl SourceNames {
+    pub(crate) fn new(names: impl IntoIterator<Item = (SourceKind, String)>) -> SourceNames {
+        let mut all = SourceNames::default();
+        all.extend(names);
+        all
+    }
+
+    pub(crate) fn extend(&mut self, names: impl IntoIterator<Item = (SourceKind, String)>) {
+        let named = names
+            .into_iter()
+            .filter(|(_, name)| !name.trim().is_empty());
+        self.0.extend(named);
+    }
+
+    pub(crate) fn retain(&mut self, keep: impl Fn(&SourceKind) -> bool) {
+        self.0.retain(|source, _| keep(source));
+    }
+
+    pub fn get(&self, source: &SourceKind) -> Option<&str> {
+        // A trim goes by the name of its stick, as on the radio.
+        let stick = match source {
+            SourceKind::Trim(number) => trimmed_stick(*number).map(SourceKind::Stick),
+            _ => None,
+        };
+        let source = stick.as_ref().unwrap_or(source);
+        self.0.get(source).map(String::as_str)
+    }
+
+    /// Both names, such as `-SA Flp`, or only the source's own if the person
+    /// gave it none.
+    pub fn label(&self, source: &Source) -> String {
+        match self.get(&source.kind) {
+            Some(name) => format!("{} {name}", source.label()),
+            None => source.label(),
+        }
+    }
+
+    /// The same for a condition, such as `!SA↓ Flp`.
+    pub fn switch_label(&self, switch: &Switch) -> String {
+        let source = match &switch.kind {
+            SwitchKind::Position(letter, _) => Some(SourceKind::Switch(*letter)),
+            SwitchKind::Button { number, .. } => Some(SourceKind::Button(*number)),
+            SwitchKind::Trim(trim) => Some(SourceKind::Stick(trim.stick())),
+            _ => None,
+        };
+        match source.and_then(|source| self.get(&source).map(str::to_owned)) {
+            Some(name) => format!("{} {name}", switch.label()),
+            None => switch.label(),
+        }
+    }
+}
+
+/// The stick that a trim, counted from 1, belongs to.
+fn trimmed_stick(number: u8) -> Option<Stick> {
+    Stick::ALL.get(usize::from(number).checked_sub(1)?).copied()
 }
 
 impl SourceKind {
@@ -322,17 +390,24 @@ impl TrimButton {
         }
     }
 
-    fn label(self) -> &'static str {
+    fn stick(self) -> Stick {
         match self {
-            TrimButton::RudderLeft => "Rudder trim left",
-            TrimButton::RudderRight => "Rudder trim right",
-            TrimButton::ElevatorDown => "Elevator trim down",
-            TrimButton::ElevatorUp => "Elevator trim up",
-            TrimButton::ThrottleDown => "Throttle trim down",
-            TrimButton::ThrottleUp => "Throttle trim up",
-            TrimButton::AileronLeft => "Aileron trim left",
-            TrimButton::AileronRight => "Aileron trim right",
+            TrimButton::RudderLeft | TrimButton::RudderRight => Stick::Rudder,
+            TrimButton::ElevatorDown | TrimButton::ElevatorUp => Stick::Elevator,
+            TrimButton::ThrottleDown | TrimButton::ThrottleUp => Stick::Throttle,
+            TrimButton::AileronLeft | TrimButton::AileronRight => Stick::Aileron,
         }
+    }
+
+    fn label(self) -> String {
+        let direction = match self {
+            TrimButton::RudderLeft
+            | TrimButton::ElevatorDown
+            | TrimButton::ThrottleDown
+            | TrimButton::AileronLeft => '-',
+            _ => '+',
+        };
+        format!("Trim {}{direction}", self.stick().code())
     }
 }
 
@@ -413,27 +488,28 @@ impl Switch {
         }
     }
 
-    /// A short readable name, such as `SA down` or `not L3`.
+    /// The name that the radio shows, such as `SA↓` or `!L03`.
     pub fn label(&self) -> String {
         let name = match &self.kind {
             SwitchKind::None => "None".to_owned(),
-            SwitchKind::On => "On".to_owned(),
+            SwitchKind::On => "ON".to_owned(),
             SwitchKind::Position(letter, position) => {
                 let position = match position {
-                    Position::Up => "up",
-                    Position::Middle => "middle",
-                    Position::Down => "down",
+                    Position::Up => "↑",
+                    Position::Middle => "-",
+                    Position::Down => "↓",
                 };
-                format!("S{letter:?} {position}")
+                format!("S{letter:?}{position}")
             }
             SwitchKind::Button { number, on } => {
-                format!("SW{number} {}", if *on { "on" } else { "off" })
+                format!("SW{number}{}", if *on { "↓" } else { "↑" })
             }
-            SwitchKind::Trim(trim) => trim.label().to_owned(),
+            SwitchKind::Trim(trim) => trim.label(),
+            SwitchKind::Logical(n) => format!("L{n:02}"),
             kind => kind.to_string(),
         };
         if self.inverted {
-            format!("not {name}")
+            format!("!{name}")
         } else {
             name
         }

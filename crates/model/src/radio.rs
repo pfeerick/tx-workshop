@@ -2,10 +2,11 @@
 
 //! The radio's own settings as readable text. They can't be changed.
 
+use std::collections::HashMap;
 use std::fmt;
 
-use crate::names::{Source, Stick};
-use crate::text::{Line, Node, find, parse, split_lines};
+use crate::names::{Source, SourceKind, SourceNames, Stick, SwitchLetter};
+use crate::text::{Line, Node, find, in_each, parse, split_lines};
 
 /// Settings that can identify a person.
 const PRIVATE: [&str; 2] = ["ownerRegistrationID", "bluetoothName"];
@@ -58,6 +59,10 @@ pub struct RadioSettings {
     groups: Vec<SettingGroup>,
     selected_model: Option<String>,
     board: Option<String>,
+    stick_mode: Option<u8>,
+    names: SourceNames,
+    /// The types of the switches that have one, by their names in the file.
+    switch_types: HashMap<String, String>,
 }
 
 impl RadioSettings {
@@ -120,6 +125,21 @@ impl RadioSettings {
             groups,
             selected_model: text("currModelFilename"),
             board: text("board"),
+            stick_mode: text("stickMode")
+                .and_then(|mode| mode.parse().ok())
+                .filter(|mode| *mode < 4),
+            names: SourceNames::new(
+                (in_each(&lines, &nodes, "switchConfig", "name"))
+                    .chain(in_each(&lines, &nodes, "potsConfig", "name"))
+                    .map(|(source, name)| (Source::parse(&source).kind, name))
+                    .chain(in_each(&lines, &nodes, "sticksConfig", "name").filter_map(
+                        |(number, name)| {
+                            let stick = Stick::ALL.get(number.parse::<usize>().ok()?)?;
+                            Some((SourceKind::Stick(*stick), name))
+                        },
+                    )),
+            ),
+            switch_types: in_each(&lines, &nodes, "switchConfig", "type").collect(),
         }
     }
 
@@ -136,6 +156,29 @@ impl RadioSettings {
     /// The radio that wrote the file. It is `t15` for the Jumper T15.
     pub fn board(&self) -> Option<&str> {
         self.board.as_deref()
+    }
+
+    /// What the sticks control, from 0 for mode 1 to 3 for mode 4.
+    pub fn stick_mode(&self) -> Option<u8> {
+        self.stick_mode
+    }
+
+    /// The names that the person gave the switches, buttons, knobs and sticks.
+    /// [`Model::source_names`](crate::Model::source_names) adds a model's own.
+    pub fn names(&self) -> &SourceNames {
+        &self.names
+    }
+
+    /// Whether a switch goes back up when it is let go. If the file doesn't
+    /// say, this is how the T15 is built: only SF does.
+    pub fn springs_back(&self, switch: SwitchLetter) -> bool {
+        match self
+            .switch_types
+            .get(&SourceKind::Switch(switch).to_string())
+        {
+            Some(kind) => kind == "TOGGLE",
+            None => switch == SwitchLetter::F,
+        }
     }
 }
 
@@ -187,7 +230,11 @@ fn nested_text(parent: &str, key: &str, raw: &str) -> (Option<String>, Option<St
         ("calib", "mid") => ("Middle", None),
         ("calib", "spanNeg") => ("Range below the middle", None),
         ("calib", "spanPos") => ("Range above the middle", None),
-        ("switchConfig" | "potsConfig", "name") => ("Name", None),
+        ("sticksConfig", _) if rest.is_empty() => {
+            let stick = key.parse().ok().and_then(|n: usize| Stick::ALL.get(n));
+            return (stick.map(|s| s.label().to_owned()), None);
+        }
+        ("switchConfig" | "potsConfig" | "sticksConfig", "name") => ("Name", None),
         ("switchConfig", "type") => (
             "Type",
             match raw {
