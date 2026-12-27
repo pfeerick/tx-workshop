@@ -2,7 +2,7 @@
 
 //! The radios without colour. The rest are in [`radio_list`](crate::radio_list).
 
-use crate::module_type::{Access, ModuleBay, ModuleSupport, ModuleType, SpeedOrder};
+use crate::module_type::{Access, Bluetooth, ModuleBay, ModuleSupport, ModuleType, SpeedOrder};
 use crate::names::{Knob, Stick, SwitchLetter};
 use crate::radio_list::{RADIO, centred, place, plain, simulator, six_positions, slider};
 use crate::radios::SwitchType::{
@@ -42,6 +42,7 @@ const CROSSFIRE_OR_MULTI: ModuleSupport = ModuleSupport {
     bay: ModuleBay::Standard,
     access: Access::Never,
     speeds: SpeedOrder::From400k,
+    switchable_antenna: &[],
     has_ppm_trainer_in_bay: true,
     sets_internal_power: false,
     offers_no_telemetry: false,
@@ -115,6 +116,7 @@ pub static X7_ACCESS: RadioType = RadioType {
     knobs: &[plain(Knob::P1, "S1"), centred(Knob::P2, "S2")],
     can_mute_amplifier: false,
     keys: MENU_KEY,
+    bluetooth: Bluetooth::TrainerOrTelemetry,
     modules: ModuleSupport {
         internal: &[ModuleType::IsrmPxx2],
         usual_internal: Some(ModuleType::IsrmPxx2),
@@ -141,6 +143,7 @@ pub static X9D_PLUS_2019: RadioType = RadioType {
     ],
     can_mute_amplifier: false,
     keys: MENU_KEY,
+    bluetooth: Bluetooth::TrainerOrTelemetry,
     modules: ModuleSupport {
         internal: &[ModuleType::IsrmPxx2],
         usual_internal: Some(ModuleType::IsrmPxx2),
@@ -172,6 +175,7 @@ pub static X9E: RadioType = RadioType {
     ],
     can_mute_amplifier: false,
     keys: MENU_KEY,
+    bluetooth: Bluetooth::OnlyTelemetry,
     modules: ModuleSupport {
         internal: &[ModuleType::XjtPxx1],
         usual_internal: Some(ModuleType::XjtPxx1),
