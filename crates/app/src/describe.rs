@@ -4,16 +4,16 @@
 
 use tx_workshop_model::{
     Amount, BUTTON_GROUPS, Button, Curve, CurveFunction, CustomCurve, DEFAULT_CENTER,
-    FailsafePosition, FlightMode, GlobalVariable, Hardware, InputLine, InputTrim, Limit,
-    LogicalSwitch, Mix, Model, ModelSetup, Module, ModuleSetup, Multiplex, Output, Part,
-    PreflightChecks, RadioType, Sensor, Side, Source, SourceKind, SourceNames, SpecialFunction,
-    Support, Switch, TelemetrySetup, TimeUnit, Timer, Trainer,
+    FailsafePosition, FlightMode, GlobalVariable, Hardware, Helicopter, InputLine, InputTrim,
+    Limit, LogicalSwitch, Mix, Model, ModelSetup, Module, ModuleSetup, Multiplex, Output, Page,
+    PageChoice, Part, PreflightChecks, RadioType, Sensor, Side, Source, SourceKind, SourceNames,
+    SpecialFunction, Support, Switch, TelemetrySetup, TimeUnit, Timer, Trainer, UsbSetup,
 };
 
 use crate::parts;
 use crate::percent;
 use crate::times::seconds;
-use crate::{buttons, checks, model_settings, modules, telemetry, timers};
+use crate::{buttons, checks, features, heli, model_settings, modules, telemetry, timers, usb};
 use crate::{curves, flight_modes, global_variables, logical_switches, special_functions};
 
 /// Everything that the app shows of a model.
@@ -40,6 +40,10 @@ pub struct Described {
     /// Where each channel goes when the signal is lost.
     pub failsafe_positions: Vec<FailsafePosition>,
     pub trainer: Trainer,
+    pub helicopter: Helicopter,
+    pub usb: UsbSetup,
+    /// The pages that the radio has, and whether it shows them.
+    pub pages: Vec<(Page, PageChoice)>,
     pub sensors: Vec<Sensor>,
     pub telemetry: TelemetrySetup,
     /// For each group of buttons, whether one of them always stays on.
@@ -76,6 +80,12 @@ impl Described {
             modules: [Module::Internal, Module::External].map(|place| model.module(place)),
             failsafe_positions: model.failsafe_positions(),
             trainer: model.trainer(),
+            helicopter: model.helicopter(),
+            usb: model.usb(),
+            pages: (Page::ALL.into_iter())
+                .filter(|page| page.is_on(radio))
+                .map(|page| (page, model.page(page)))
+                .collect(),
             sensors: model.sensors(),
             telemetry: model.telemetry(),
             always_on: model.always_on_groups(),
@@ -584,6 +594,9 @@ fn texts(model: &Described, part: Part) -> Vec<Text> {
         Part::Checks => settings(checks::summaries(model)),
         Part::Buttons => settings(buttons::summaries(model)),
         Part::Transmitter => settings(modules::summaries(model)),
+        Part::Helicopter => settings(heli::summaries(model)),
+        Part::Usb => settings(usb::summaries(model)),
+        Part::Pages => settings(features::summaries(model)),
         Part::Telemetry => settings(telemetry::summaries(model)),
         _ => Vec::new(),
     }

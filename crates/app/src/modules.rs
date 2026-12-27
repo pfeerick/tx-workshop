@@ -15,7 +15,7 @@ use crate::describe::{self, Described};
 use crate::document::Document;
 use crate::entry_form::{Control, Layout};
 use crate::entry_table::{Page, Row};
-use crate::form::{self, Choice};
+use crate::form::{self, Choice, whole_number};
 use crate::percent;
 
 pub static PAGE: Page = Page {
@@ -191,7 +191,7 @@ fn is_typed(setting: ModuleSetting, setup: &ModuleSetup) -> bool {
     }
 }
 
-fn channel(index: i32, model: &Described) -> String {
+pub fn channel(index: i32, model: &Described) -> String {
     let channel = u32::try_from(index).ok();
     let name = channel.and_then(|channel| {
         let kind = tx_workshop_model::SourceKind::Channel(channel.try_into().ok()?);
@@ -520,7 +520,7 @@ fn module_form(setup: &ModuleSetup, document: &Document) -> Layout {
         let set = set.clone();
         let text = setup.receiver.to_string();
         link.push(Control::text("Receiver number", text, "", move |text| {
-            Ok(set(ModuleEdit::Receiver(whole(text, &receivers)?)))
+            Ok(set(ModuleEdit::Receiver(whole_number(text, &receivers)?)))
         }));
         notes.push(
             "Give each model its own receiver number, so that a receiver only listens to its \
@@ -577,16 +577,6 @@ fn in_rows(mut controls: Vec<Control>) -> Vec<Vec<Control>> {
     rows
 }
 
-fn whole(text: &str, range: &std::ops::RangeInclusive<i32>) -> Result<i32, String> {
-    let number = text.trim().parse().ok();
-    number
-        .filter(|number| range.contains(number))
-        .ok_or_else(|| {
-            let (lowest, highest) = (range.start(), range.end());
-            format!("Type a whole number from {lowest} to {highest}")
-        })
-}
-
 fn setting_control<C>(
     setting: ModuleSetting,
     values: &SettingValues,
@@ -611,7 +601,9 @@ where
         SettingValues::Range(range) if is_typed(setting, setup) => {
             let range = range.clone();
             let text = now.map(|now| now.to_string()).unwrap_or_default();
-            return Control::text(title, text, "", move |text| Ok(pick(whole(text, &range)?)));
+            return Control::text(title, text, "", move |text| {
+                Ok(pick(whole_number(text, &range)?))
+            });
         }
         SettingValues::Range(range) => (range.clone())
             .filter(|value| {
@@ -777,6 +769,9 @@ fn trainer_form(document: &Document) -> Layout {
     ];
     if is_teacher {
         notes.push("A Trainer special function hands the sticks over to the other radio.".into());
+    }
+    if trainer.mode == Some(TrainerMode::TeacherByCrossfire) {
+        notes.push("With ExpressLRS, this needs a module with version 4.0 or later.".into());
     }
     if trainer.mode.is_some_and(TrainerMode::uses_bay) {
         notes.push("This uses the module bay, so no external module can be on.".into());
