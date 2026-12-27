@@ -99,7 +99,9 @@ impl Card {
     /// Reads the radio's settings for changing them, waiting for the file to stop
     /// changing.
     pub fn radio_file(&self) -> Result<RadioFile, Error> {
-        RadioFile::open(self.settings_path())
+        let mut file = RadioFile::open(self.settings_path())?;
+        file.script_files = ScriptFile::read_all(&self.folder);
+        Ok(file)
     }
 
     /// Gives a simulated radio these settings, saved or not. The model that this

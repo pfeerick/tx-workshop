@@ -184,6 +184,11 @@ impl EntryTable {
         }
     }
 
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.form = None;
+        cx.notify();
+    }
+
     /// Fills the open form again after the model changed outside it.
     pub fn refresh_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(number) = self.open_number(cx) else {

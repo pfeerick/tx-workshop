@@ -23,8 +23,8 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{
-    Card, DiskState, Error, Model, ModelEntry, Overwrite, Page, Part, RadioSettings, RadioType,
-    SaveOutcome, SetupEdit,
+    Card, DiskState, Error, Model, ModelEntry, Overwrite, Page, Part, RadioFile, RadioSettings,
+    RadioType, SaveOutcome, SetupEdit,
 };
 
 use crate::app::{APP_NAME, Settings, open_window};
@@ -42,6 +42,8 @@ use crate::new_transmitter::{NewEvent, NewTransmitterForm};
 use crate::output_table::OutputTable;
 use crate::parts;
 use crate::preferences;
+use crate::radio_document::RadioDocument;
+use crate::radio_group::RadioGroup;
 use crate::sections::SectionPage;
 use crate::session::{Places, RadioChanges};
 use crate::simulator_panel::{PanelEvent, SimulatorPanel};
@@ -238,8 +240,11 @@ impl OpenModel {
 
 struct Open {
     card: Card,
-    settings: RadioSettings,
+    radio: Entity<RadioDocument>,
+    _radio_observer: Subscription,
     settings_page: Entity<SectionPage>,
+    /// The settings of the radio's list of models, for the Models screen.
+    list_settings: Entity<RadioGroup>,
     board: Option<String>,
     models: CardModels,
     /// The model that is selected on the radio.
@@ -267,6 +272,7 @@ struct Contents {
     models: CardModels,
     files: CardFiles,
     chosen: Option<String>,
+    radio: RadioFile,
     settings: RadioSettings,
     model: Result<Model, Error>,
 }
@@ -276,7 +282,8 @@ impl Contents {
     /// radio. Blocks while the files settle.
     fn read(folder: PathBuf, chosen: Option<String>) -> Result<Contents, Error> {
         let card = Card::open(folder)?;
-        let settings = card.radio_settings()?;
+        let radio = card.radio_file()?;
+        let settings = radio.settings();
         let selected = settings.selected_model();
         let chosen = chosen.filter(|file| Some(file.as_str()) != selected);
         let model = (chosen.as_deref().or(selected))
@@ -288,6 +295,7 @@ impl Contents {
             files: CardFiles::read(&card, &settings),
             card,
             chosen,
+            radio,
             settings,
             model,
         })
@@ -406,9 +414,9 @@ impl MainWindow {
     }
 
     /// The transmitter that the open card belongs to, once it is in the list.
-    fn open_transmitter(&self) -> Option<&Transmitter> {
+    fn open_transmitter(&self, cx: &App) -> Option<&Transmitter> {
         let open = self.open.as_ref()?;
-        let board = transmitters::board(&open.settings);
+        let board = transmitters::board(open.radio.read(cx).settings());
         let folder = std::path::absolute(open.card.folder()).ok()?;
         let mut all = self.transmitters.iter().map(|entry| &entry.transmitter);
         all.find(|known| known.folder == folder && known.board == board)
@@ -535,7 +543,7 @@ impl MainWindow {
         let answer = window.prompt(
             PromptLevel::Warning,
             "Lose the changes made on the simulated radio?",
-            Some("They aren't in the table. To keep them, cancel and choose Use in table."),
+            Some("They are nowhere else. To keep them, cancel and use them in the app first."),
             &[
                 PromptButton::new("Lose them"),
                 PromptButton::cancel("Cancel"),
@@ -596,8 +604,8 @@ impl MainWindow {
             Action::Restore(file) => self.change_card(CardChange::Restore(file), window, cx),
             Action::ClickLabel(label) => {
                 let Some(open) = &self.open else { return };
-                self.ticked_labels =
-                    (open.models.label_match).after_click(&self.ticked_labels, &label);
+                let label_match = open.radio.read(cx).settings().label_match();
+                self.ticked_labels = label_match.after_click(&self.ticked_labels, &label);
                 cx.notify();
             }
             Action::NewLabel => self.name_label(None, window, cx),
@@ -981,13 +989,21 @@ impl MainWindow {
         if !self.open.as_ref().is_some_and(was_there) {
             self.ticked_labels.clear();
         }
+        // Changes to the radio's settings stay with another model of the card.
+        let radio = match self.open.take() {
+            Some(open) if was_there(&open) => {
+                (open.radio).update(cx, |radio, _| radio.take_from_disk(contents.radio));
+                open.radio
+            }
+            _ => cx.new(|_| RadioDocument::new(contents.radio)),
+        };
         labels::still_there(&mut self.ticked_labels, &contents.models);
         let card_labels = contents.models.list.labels.clone();
         let files = contents.files;
         if !has_screen(contents.settings.hardware().radio, self.screen) {
             self.screen = Screen::Setup;
         }
-        let settings = contents.settings.clone();
+        let settings = radio.read(cx).settings().clone();
         let model = contents.model.map_err(|error| sentence(&error));
         self.open = Some(Open {
             card: contents.card,
@@ -995,8 +1011,11 @@ impl MainWindow {
             models: contents.models,
             selected: contents.settings.selected_model().map(str::to_owned),
             chosen: contents.chosen,
-            settings_page: cx.new(|cx| SectionPage::of_radio(&contents.settings, cx)),
-            settings: contents.settings,
+            settings_page: cx.new(|cx| SectionPage::of_radio(&radio, cx)),
+            list_settings: cx
+                .new(|cx| RadioGroup::new(radio.clone(), "Manage models", cx).only_editable()),
+            _radio_observer: cx.observe(&radio, |this, _, cx| this.follow_radio(cx)),
+            radio: radio.clone(),
             model: model.map(|model| {
                 let document = cx.new(|_| {
                     let mut document = Document::new(model, &settings);
@@ -1021,7 +1040,7 @@ impl MainWindow {
             Some((open.card.folder().to_owned(), model.document.clone()))
         });
         self.simulator.update(cx, |simulator, cx| {
-            simulator.show_model(opened, &settings, cx);
+            simulator.show_model(opened, &radio, cx);
         });
         window.set_window_edited(false);
     }
@@ -1120,29 +1139,35 @@ impl MainWindow {
             } else {
                 None
             };
-            self.show_settings(contents.settings, cx);
+            self.take_radio(contents.radio, cx);
         } else if same_model && matches!(on_disk, Some(Ok(DiskState::Same))) {
-            self.show_settings(contents.settings, cx);
+            self.take_radio(contents.radio, cx);
         } else {
             self.show(contents, window, cx);
         }
     }
 
-    /// Shows the radio's settings again after they changed on the card.
-    fn show_settings(&mut self, settings: RadioSettings, cx: &mut Context<Self>) {
-        let Some(open) = &mut self.open else { return };
+    /// Goes on with the radio's settings that are on the card now.
+    fn take_radio(&mut self, radio: RadioFile, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        open.radio.update(cx, |open, cx| {
+            if open.take_from_disk(radio) {
+                cx.notify();
+            }
+        });
+    }
+
+    /// Shows the model with the radio's settings after those changed.
+    fn follow_radio(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
         if let Ok(model) = &open.model {
+            let settings = open.radio.read(cx).settings().clone();
             model.document.update(cx, |document, cx| {
                 document.set_radio(&settings);
                 cx.notify();
             });
         }
-        self.simulator
-            .update(cx, |simulator, cx| simulator.show_settings(&settings, cx));
-        if open.settings != settings {
-            (open.settings_page).update(cx, |page, cx| page.set_settings(&settings, cx));
-            open.settings = settings;
-        }
+        cx.notify();
     }
 
     /// Whether a form holds something that isn't valid. If so, shows it and says
@@ -1486,7 +1511,7 @@ impl MainWindow {
             return;
         }
         self.simulator
-            .update(cx, |simulator, cx| simulator.send(approved, cx));
+            .update(cx, |simulator, cx| simulator.send(approved, false, cx));
     }
 
     /// Puts the radio's changes in the table. They aren't saved to the card yet,
@@ -1684,7 +1709,7 @@ impl MainWindow {
             let radio = self
                 .open
                 .as_ref()
-                .map(|open| open.settings.hardware().radio);
+                .map(|open| open.radio.read(cx).settings().hardware().radio);
             for (label, screen) in screens {
                 if radio.is_some_and(|radio| !has_screen(radio, *screen)) {
                     continue;
@@ -1820,7 +1845,7 @@ impl MainWindow {
 
     fn card_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let entries = self.transmitters.clone();
-        let current = self.open_transmitter().cloned();
+        let current = self.open_transmitter(cx).cloned();
         let label = (current.as_ref()).map_or_else(|| "Open card".to_owned(), Transmitter::label);
         let this = cx.entity().downgrade();
         Button::new("open")
@@ -2105,6 +2130,7 @@ impl Open {
     /// The card's models, where the open one has its labels as they are here.
     fn models_now(&self, cx: &App) -> CardModels {
         let mut models = self.models.clone();
+        models.label_match = self.radio.read(cx).settings().label_match();
         if let (Some(file), Ok(open)) = (self.file(cx), &self.model)
             && let Some(entry) = models
                 .list
@@ -2200,11 +2226,14 @@ impl Render for MainWindow {
             (Some(open), Screen::Models) => {
                 let file = open.file(cx);
                 let models = open.models_now(cx);
+                let settings = open.list_settings.clone();
+                let has_some = settings.read(cx).has_some(cx);
                 models::screen(
                     &models,
                     file.as_deref(),
                     open.selected.as_deref(),
                     &self.ticked_labels,
+                    has_some.then_some(settings),
                     cx,
                 )
                 .into_any_element()
@@ -2986,6 +3015,74 @@ pub(crate) mod tests {
         assert_eq!(labels.last().map(String::as_str), Some("L"));
     }
 
+    #[gpui::test]
+    async fn radio_settings_change_for_the_simulated_radio(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.change_radio(
+            "stickMode: 1",
+            "stickMode: 1\nspeakerVolume: 9\nbeepVolume: 0\nlabelMultiMode: 0\nview: 0",
+        );
+        let (main, cx) = open(&card, cx);
+        let on_card = std::fs::read(card.folder.join("RADIO/radio.yml")).unwrap();
+        let radio = main.read_with(cx, |main, _| main.open.as_ref().unwrap().radio.clone());
+        let names = |cx: &mut VisualTestContext| {
+            radio.read_with(cx, |radio, _| {
+                crate::radio_document::names(&radio.file().changes())
+            })
+        };
+        // A list that the Models screen shares with the settings.
+        show(&main, Screen::Models, cx);
+        assert!(cx.debug_bounds("radio-labelMultiMode").is_some());
+        assert!(cx.debug_bounds("radio-currModelFilename").is_none());
+
+        // Choosing with the keyboard, in the list that this section has.
+        show(&main, Screen::Settings, cx);
+        assert_eq!(names(cx), "");
+        click("section-Sound", cx);
+        let list = cx.debug_bounds("radio-speakerVolume").unwrap();
+        let place = gpui::point(list.left() + px(30.), list.center().y);
+        cx.simulate_click(place, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(names(cx), "Sound (Volume)");
+        click("discard-radio-settings", cx);
+        assert_eq!(names(cx), "");
+        click("section-Sound", cx);
+
+        // A change that matters in the air is asked about first.
+        let page = main.read_with(cx, |main, _| {
+            main.open.as_ref().unwrap().settings_page.clone()
+        });
+        let group = page.read_with(cx, |page, _| page.group("General").unwrap());
+        let change = |cx: &mut VisualTestContext| {
+            group.update_in(cx, |group, window, cx| {
+                let mode = tx_workshop_model::RadioValue::Choice("0".into());
+                group.set(vec!["stickMode".into()], mode, window, cx);
+            });
+            cx.run_until_parked();
+        };
+        change(cx);
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(names(cx), "");
+        change(cx);
+        cx.simulate_prompt_answer("Change");
+        cx.run_until_parked();
+        assert!(names(cx).starts_with("General ("), "{}", names(cx));
+
+        // The table of global functions is there, though the card has none.
+        page.update_in(cx, |page, window, cx| {
+            let titles = page.titles();
+            let place = titles.iter().position(|(_, t)| *t == "Global functions");
+            page.jump(place.unwrap(), window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("global-function-1").is_some());
+        let now = std::fs::read(card.folder.join("RADIO/radio.yml")).unwrap();
+        assert_eq!(now, on_card, "nothing is written to the card");
+    }
+
     /// Whatever the person can press on this screen has to be in the window.
     #[gpui::test]
     async fn the_buttons_of_models_stay_in_reach(cx: &mut TestAppContext) {
@@ -3143,8 +3240,8 @@ pub(crate) mod tests {
         // The MK3's folder has the T15's card now. The T15 is what opens.
         click("transmitter-0", cx);
         assert_eq!(labels(cx), ["Glider radio", "RadioMaster TX16S MK3"]);
-        main.read_with(cx, |main, _| {
-            assert_eq!(main.open_transmitter().unwrap().name, "Glider radio");
+        main.read_with(cx, |main, cx| {
+            assert_eq!(main.open_transmitter(cx).unwrap().name, "Glider radio");
             let other = Found::OtherRadio("Jumper T15".into());
             assert_eq!(main.transmitters[1].found, other);
         });

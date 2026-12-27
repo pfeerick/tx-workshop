@@ -15,13 +15,14 @@ use std::time::SystemTime;
 
 use crate::error::Error;
 use crate::item::{aligned, normal_number};
-use crate::model::Overwrite;
+use crate::model::{Model, Overwrite};
 use crate::names::SwitchKind;
 use crate::radio::{RadioSettings, Setting, given_names, with_selected_model};
 use crate::radio_backup::{RadioBackup, RadioBackups};
 use crate::radio_control::RadioValue;
 use crate::radio_fields::{File, NO_PAGE, Which, kind_of, settings_of, usual};
 use crate::radios::RadioType;
+use crate::script_file::ScriptFile;
 use crate::section::{Layout, Section, SectionKind, plain_number};
 use crate::special_function::{
     self, Limits, SPECIAL_FUNCTION_DATA, SPECIAL_FUNCTIONS, SpecialFunction, SpecialFunctionEdit,
@@ -177,6 +178,8 @@ pub struct RadioFile {
     /// The file as it was last read or saved.
     disk: Vec<u8>,
     lines: Vec<Line>,
+    /// The card's mixer scripts, for the names of their sources.
+    pub(crate) script_files: Option<Vec<ScriptFile>>,
 }
 
 /// Leaves out the contents, which can identify a person.
@@ -202,6 +205,7 @@ impl RadioFile {
             path: path.into(),
             lines: split_lines(&bytes),
             disk: bytes,
+            script_files: None,
         }
     }
 
@@ -218,9 +222,11 @@ impl RadioFile {
     pub fn settings(&self) -> RadioSettings {
         let nodes = parse(&self.lines);
         let is_clear = self.is_clear(&nodes);
-        RadioSettings::read(&self.lines, Which::All, &|key| {
+        let mut settings = RadioSettings::read(&self.lines, Which::All, &|key| {
             is_clear && can_edit(&nodes, key)
-        })
+        });
+        settings.set_script_files(self.script_files.clone());
+        settings
     }
 
     /// Changes the setting at a [`path`](Setting::path).
@@ -252,6 +258,15 @@ impl RadioFile {
         (0..SPECIAL_FUNCTIONS as u8)
             .map(|index| SpecialFunction::read(&reader, &index.to_string(), index + 1))
             .collect()
+    }
+
+    /// A model that has nothing but these global functions, as its special
+    /// functions, to show them in the same way. Don't save it.
+    pub fn global_functions_as_model(&self) -> Model {
+        let nodes = parse(&self.lines);
+        let node = find(&nodes, GLOBAL_FUNCTIONS).filter(|_| self.is_clear(&nodes));
+        let lines = node.map_or(&[][..], |node| &self.lines[node.line..=node.last_line()]);
+        Model::from_bytes("", join_lines(lines.iter(), "\n"))
     }
 
     /// Whether [`edit_global_function`](Self::edit_global_function) works. The
@@ -721,7 +736,10 @@ impl RadioFile {
                 return Err(Error::NotAsWritten(self.path.clone()));
             }
         }
-        *self = RadioFile::from_bytes(&self.path, new);
+        *self = RadioFile {
+            script_files: self.script_files.take(),
+            ..RadioFile::from_bytes(&self.path, new)
+        };
         Ok(())
     }
 

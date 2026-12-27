@@ -16,6 +16,11 @@ currModelFilename: model1.yml
 stickMode: 1
 lightAutoOff: 2
 somethingNew: 7
+potsConfig:
+   P1:
+      type: without_detent
+   P2:
+      type: with_detent
 switchConfig:
    SA:
       type: 3POS

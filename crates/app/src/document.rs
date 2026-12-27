@@ -4,7 +4,7 @@
 
 use tx_workshop_model::{
     Error, Hardware, InputLineId, LabelLanguage, MixId, Model, Page, PageChoice, Part,
-    RadioSettings, SourceNames,
+    RadioSettings, SourceNames, Switch,
 };
 
 use crate::card_files::CardFiles;
@@ -50,6 +50,8 @@ pub struct Document {
     model: Model,
     /// The names in the radio's settings.
     radio_names: SourceNames,
+    /// Whether this holds the radio's global functions instead of a model.
+    is_global: bool,
     hardware: Hardware,
     /// The pages that the radio hides for models that leave it to the radio.
     hidden_pages: Vec<Page>,
@@ -75,6 +77,7 @@ impl Document {
         Document {
             described: Described::new(&model, settings.names(), settings.hardware()),
             model,
+            is_global: false,
             radio_names: settings.names().clone(),
             hardware: settings.hardware().clone(),
             hidden_pages: hidden_pages(settings),
@@ -84,6 +87,27 @@ impl Document {
             undo: Vec::new(),
             redo: Vec::new(),
             typing: None,
+        }
+    }
+
+    /// For a made-up model that has the radio's global functions.
+    pub fn of_global_functions(model: Model, settings: &RadioSettings) -> Document {
+        Document {
+            is_global: true,
+            ..Document::new(model, settings)
+        }
+    }
+
+    /// Whether the functions are the radio's, for every model.
+    pub fn is_global(&self) -> bool {
+        self.is_global
+    }
+
+    /// Every condition worth offering.
+    pub fn switch_choices(&self) -> Vec<Switch> {
+        match self.is_global {
+            true => self.hardware.global_switch_choices(),
+            false => self.model.switch_choices(&self.hardware),
         }
     }
 

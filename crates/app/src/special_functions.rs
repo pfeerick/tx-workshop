@@ -34,6 +34,16 @@ pub static PAGE: Page = Page {
     add: None,
 };
 
+/// The radio's own functions, which work with every model.
+pub static GLOBAL_PAGE: Page = Page {
+    id: "global-function",
+    add: None,
+    ..PAGE
+};
+
+/// The most screens that any model can have.
+const MOST_SCREENS: u8 = 10;
+
 /// The names are the ones that the radio shows.
 fn plain(action: PlainAction) -> &'static str {
     match action {
@@ -325,7 +335,8 @@ fn is_known(action: &Action) -> bool {
     !matches!(action, Action::None | Action::Unknown { .. })
 }
 
-fn warnings(special: &SpecialFunction, model: &Described) -> Vec<String> {
+fn warnings(special: &SpecialFunction, document: &Document) -> Vec<String> {
+    let model = document.described();
     let action = &special.action;
     let mut warnings = Vec::new();
     let source = match action {
@@ -358,9 +369,17 @@ fn warnings(special: &SpecialFunction, model: &Described) -> Vec<String> {
     }
     match (special.is_used(), special.switch.is_none()) {
         (true, true) => warnings.push(
-            "Choose a switch. Without one, the radio removes this the next time it saves the \
-             model."
-                .into(),
+            match document.is_global() {
+                true => {
+                    "Choose a switch. Without one, the radio removes this the next time it \
+                     saves its settings."
+                }
+                false => {
+                    "Choose a switch. Without one, the radio removes this the next time it \
+                     saves the model."
+                }
+            }
+            .into(),
         ),
         (false, false) => warnings.push("Choose a function.".into()),
         _ => {}
@@ -374,7 +393,11 @@ fn warnings(special: &SpecialFunction, model: &Described) -> Vec<String> {
 fn heading(document: &Document) -> String {
     let functions = &document.described().special_functions;
     let used = functions.iter().filter(|special| special.is_used()).count();
-    format!("{used} of {} special functions used", functions.len())
+    let kind = match document.is_global() {
+        true => "global",
+        false => "special",
+    };
+    format!("{used} of {} {kind} functions used", functions.len())
 }
 
 fn rows(document: &Document) -> Vec<Row> {
@@ -382,7 +405,8 @@ fn rows(document: &Document) -> Vec<Row> {
     let functions = model.special_functions.iter();
     functions
         .map(|special| {
-            let title = format!("SF{}", special.number);
+            let short = if document.is_global() { "GF" } else { "SF" };
+            let title = format!("{short}{}", special.number);
             let known = is_known(&special.action);
             Row {
                 number: special.number,
@@ -403,7 +427,7 @@ fn rows(document: &Document) -> Vec<Row> {
                     .into(),
                 ],
                 tags: Vec::new(),
-                warnings: warnings(special, model),
+                warnings: warnings(special, document),
                 curve: None,
                 used: special.is_used() && (special.enabled || !known),
             }
@@ -413,7 +437,8 @@ fn rows(document: &Document) -> Vec<Row> {
 
 /// One action for each function, except that the current function has the
 /// current action.
-fn choices(now: &Action, model: &Described) -> Vec<Choice<Action>> {
+fn choices(now: &Action, document: &Document) -> Vec<Choice<Action>> {
+    let model = document.described();
     let once = Repeat::Once;
     let limits = (model.variables.first()).map_or(0..=0, |variable| variable.limits());
     let mut all = vec![
@@ -475,7 +500,10 @@ fn choices(now: &Action, model: &Described) -> Vec<Choice<Action>> {
     let others = PlainAction::ALL.iter().copied();
     let others = others.filter(|action| *action != PlainAction::InstantTrim);
     all.extend(others.map(Action::Plain));
-    all.retain(|action| model.hardware.offers(action));
+    all.retain(|action| match document.is_global() {
+        true => model.hardware.offers_globally(action),
+        false => model.hardware.offers(action),
+    });
     let choices = all.into_iter().map(|action| {
         let name = function_label(&action, model.radio);
         match name == function_label(now, model.radio) {
@@ -514,7 +542,7 @@ fn form(document: &Document, number: u8) -> Layout {
     }
     let mut first = vec![
         switch,
-        Control::choose("Function", choices(now, model), now, set).wide(),
+        Control::choose("Function", choices(now, document), now, set).wide(),
     ];
     if is_known(now) {
         first.push(Control::check(
@@ -561,7 +589,7 @@ fn form(document: &Document, number: u8) -> Layout {
 
     let mut notes = Vec::new();
     notes.extend(note(now).map(str::to_owned));
-    notes.extend(warnings(special, model));
+    notes.extend(warnings(special, document));
     Layout {
         rows,
         notes,
@@ -815,7 +843,11 @@ fn settings(document: &Document, now: &Action, set: Set) -> Vec<Control> {
             Box::new(|interval| Action::Log { interval }),
         )],
         Action::ShowScreen { screen, repeat } => {
-            let screens = numbers(1, document.model().screens(), &|n| format!("Screen {n}"));
+            let last = match document.is_global() {
+                true => MOST_SCREENS,
+                false => document.model().screens(),
+            };
+            let screens = numbers(1, last, &|n| format!("Screen {n}"));
             vec![Control::choose(
                 "Screen",
                 shown(screens, screen),
@@ -952,7 +984,7 @@ mod tests {
         let names = |settings: &str| -> Vec<String> {
             let settings = RadioSettings::from_bytes(settings.as_bytes());
             let document = Document::new(card.model(), &settings);
-            let choices = choices(&Action::None, document.described());
+            let choices = choices(&Action::None, &document);
             choices.into_iter().map(|c| c.label.to_string()).collect()
         };
         let has = |names: &[String], name: &str| names.iter().any(|n| n.starts_with(name));
