@@ -120,3 +120,20 @@ fn debug_output_leaves_out_private_values() {
     assert_eq!(get(&settings, "ownerRegistrationID").value, "EXAMPLE1");
     assert!(!format!("{settings:?}").contains("EXAMPLE1"));
 }
+
+#[test]
+fn stepped_values() {
+    for (key, number, value) in [
+        ("lightAutoOff", 0, "5 s"),
+        ("lightAutoOff", 2, "10 s"),
+        ("lightAutoOff", 120, "600 s"),
+        ("lightAutoOff", 121, "121"),
+        ("speakerPitch", 0, "+0 Hz"),
+        ("speakerPitch", 30, "+30 Hz"),
+        ("speakerPitch", 44, "+30 Hz"),
+        ("speakerPitch", 301, "301"),
+    ] {
+        let settings = read(&format!("{key}: {number}\n"));
+        assert_eq!(get(&settings, key).value, value);
+    }
+}

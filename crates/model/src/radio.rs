@@ -333,8 +333,11 @@ const GROUPS: &[(&str, &[Entry])] = &[
             ("beepLength", "Beep length", normal_is_two),
             ("hapticLength", "Vibration length", normal_is_two),
             ("hapticStrength", "Vibration strength", normal_is_two),
-            // Whether the number is in Hz or in steps of 15 Hz isn't known yet.
-            ("speakerPitch", "Beep pitch", as_written),
+            ("speakerPitch", "Beep pitch", |_, v| {
+                // The radio rounds down to a multiple of 15.
+                let pitch = number(v).filter(|n| (0..=300).contains(n))?;
+                Some(format!("+{} Hz", pitch / 15 * 15))
+            }),
             ("varioPitch", "Climb sound pitch at zero", |_, v| {
                 Some(format!("{} Hz", 700 + number(v)?))
             }),
@@ -383,8 +386,11 @@ const GROUPS: &[(&str, &[Entry])] = &[
                 };
                 Some(text.to_owned())
             }),
-            // Whether the number is in seconds or in steps of 5 isn't known yet.
-            ("lightAutoOff", "Idle time before dimming", as_written),
+            ("lightAutoOff", "Idle time before dimming", |_, v| {
+                // Steps of 5 seconds. The T15 shows 0 as the first step.
+                let steps = number(v).filter(|n| (0..=120).contains(n))?;
+                Some(format!("{} s", steps.max(1) * 5))
+            }),
             ("backlightBright", "Brightness when on", |_, v| {
                 Some(format!("{}%", 100 - number(v)?))
             }),

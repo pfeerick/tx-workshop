@@ -12,9 +12,6 @@ pub const FLIGHT_MODES: usize = 9;
 /// Weights and offsets go from minus this to this.
 pub const MAX_PERCENT: i32 = 500;
 /// Longest delay or speed, in the units that [`TimeUnit`] says.
-///
-/// The specification gives this limit for delays only. It is used for speeds
-/// too until their own limit is known.
 pub const MAX_TIME: u32 = 250;
 pub const MAX_NAME_BYTES: usize = 6;
 
@@ -145,7 +142,7 @@ pub struct Mix {
     pub delay_up: i32,
     pub delay_down: i32,
     pub delay_unit: TimeUnit,
-    /// Time for a full move from -100% to 100%.
+    /// Time for a full move from -100% to 100%. 0 is no limit on speed.
     pub speed_up: i32,
     pub speed_down: i32,
     pub speed_unit: TimeUnit,
