@@ -45,6 +45,24 @@ fn has_unlabeled(card: &CardModels) -> bool {
     card.list.models.iter().any(|model| model.labels.is_empty())
 }
 
+/// A label on its way to another place in the list.
+#[derive(Clone)]
+struct DraggedLabel(SharedString);
+
+impl Render for DraggedLabel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .text_xs()
+            .child(self.0.clone())
+    }
+}
+
 /// The column with all labels and the order of the models.
 pub fn column(
     card: &CardModels,
@@ -78,13 +96,35 @@ pub fn column(
     for (place, label) in labels.iter().enumerate() {
         let count = card.list.models_with(label).count();
         let menu = label_menu(label, place, labels.len(), cx);
-        rows.push(row(label, count, cx).child(menu));
+        let menu = h_flex().w_6().flex_none().justify_center().child(menu);
+        let dragged = DraggedLabel(label.clone().into());
+        let drop = cx.theme().drop_target;
+        let line = row(label, count, cx)
+            .id(("label-row", place))
+            .rounded(cx.theme().radius)
+            .child(menu)
+            .on_drag(dragged, |dragged, _, _, cx| {
+                let dragged = dragged.clone();
+                cx.new(|_| dragged)
+            })
+            .drag_over::<DraggedLabel>(move |style, _, _, _| style.bg(drop))
+            .on_drop(
+                cx.listener(move |this, dragged: &DraggedLabel, window, cx| {
+                    let change = CardChange::MoveLabel(dragged.0.to_string(), place);
+                    this.model_action(Action::Change(change), window, cx);
+                }),
+            );
+        rows.push(line.into_any_element());
     }
     if has_unlabeled(card) {
         let models = card.list.models.iter();
         let count = models.filter(|model| model.labels.is_empty()).count();
         // The others have a menu here.
-        rows.push(row(card.label_match.language.unlabeled, count, cx).child(div().w_6()));
+        rows.push(
+            row(card.label_match.language.unlabeled, count, cx)
+                .child(div().w_6().flex_none())
+                .into_any_element(),
+        );
     }
     let matching = match (card.label_match.only_one, card.label_match.any) {
         (true, _) => "Tick a label to see only its models.",
@@ -214,7 +254,11 @@ impl LabelForm {
         let text = text.unwrap_or_default().to_owned();
         let limit = Limit::Label(language);
         let name = cx.new(|cx| form::text_state(text, Some(limit), window, cx));
-        name.update(cx, |name, cx| name.focus(window, cx));
+        name.update(cx, |name, cx| {
+            name.focus(window, cx);
+            // Typing replaces the old name.
+            name.set_selections(vec![(0..name.value().len(), false)], cx);
+        });
         LabelForm {
             label,
             others,

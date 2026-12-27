@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, IntoElement, ParentElement, PathPromptOptions,
-    Pixels, PromptButton, PromptLevel, Render, SharedString, Styled, Subscription, Window,
-    WindowHandle, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable, IntoElement, ParentElement,
+    PathPromptOptions, Pixels, PromptButton, PromptLevel, Render, SharedString, Styled,
+    Subscription, Window, WindowHandle, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Root, Selectable, Sizable, WindowExt,
@@ -435,6 +435,7 @@ impl MainWindow {
             dialog
                 .title("New transmitter")
                 .w(px(528.))
+                .on_ok(stay_open)
                 .child(form.clone())
         });
     }
@@ -461,7 +462,11 @@ impl MainWindow {
         };
         self.transmitter_form = Some(cx.subscribe_in(&form, window, done));
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title("Transmitter").w(px(520.)).child(form.clone())
+            dialog
+                .title("Transmitter")
+                .w(px(520.))
+                .on_ok(stay_open)
+                .child(form.clone())
         });
     }
 
@@ -551,7 +556,7 @@ impl MainWindow {
 
     /// Does what a menu item or shortcut asks for, unless a question is open.
     pub fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) {
+        if window.has_active_dialog(cx) || window.has_active_prompt() {
             return;
         }
         match command {
@@ -657,7 +662,11 @@ impl MainWindow {
         };
         self.label_form = Some(cx.subscribe_in(&form, window, done));
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title(title.clone()).w(px(360.)).child(form.clone())
+            dialog
+                .title(title.clone())
+                .w(px(360.))
+                .on_ok(stay_open)
+                .child(form.clone())
         });
     }
 
@@ -728,7 +737,11 @@ impl MainWindow {
         };
         self.model_form = Some(cx.subscribe_in(&form, window, done));
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title(title.clone()).w(px(440.)).child(form.clone())
+            dialog
+                .title(title.clone())
+                .w(px(440.))
+                .on_ok(stay_open)
+                .child(form.clone())
         });
     }
 
@@ -2089,6 +2102,21 @@ impl MainWindow {
 }
 
 impl Open {
+    /// The card's models, where the open one has its labels as they are here.
+    fn models_now(&self, cx: &App) -> CardModels {
+        let mut models = self.models.clone();
+        if let (Some(file), Ok(open)) = (self.file(cx), &self.model)
+            && let Some(entry) = models
+                .list
+                .models
+                .iter_mut()
+                .find(|entry| entry.file == file)
+        {
+            entry.labels = open.document.read(cx).model().labels();
+        }
+        models
+    }
+
     /// The open model's file name, even if it can't be read.
     fn file(&self, cx: &App) -> Option<String> {
         match &self.model {
@@ -2171,8 +2199,9 @@ impl Render for MainWindow {
             (Some(open), Screen::Settings) => open.settings_page.clone().into_any_element(),
             (Some(open), Screen::Models) => {
                 let file = open.file(cx);
+                let models = open.models_now(cx);
                 models::screen(
-                    &open.models,
+                    &models,
                     file.as_deref(),
                     open.selected.as_deref(),
                     &self.ticked_labels,
@@ -2301,6 +2330,11 @@ fn screens(
         screens.push((screen, Box::new(table)));
     }
     screens.into()
+}
+
+/// Keeps a dialog open after Enter. The form in it closes it once all is well.
+fn stay_open(_: &ClickEvent, _: &mut Window, _: &mut App) -> bool {
+    false
 }
 
 /// An error as a sentence of its own.
@@ -2838,6 +2872,151 @@ pub(crate) mod tests {
         click("add-New label", cx);
         let labels = document(&main, cx).read_with(cx, |document, _| document.model().labels());
         assert_eq!(labels, ["Größe"]);
+    }
+
+    #[gpui::test]
+    async fn a_question_blocks_the_window_behind_it(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.add_model("model2.yml", "Big Wing");
+        let (main, cx) = open(&card, cx);
+        cx.update(|_, cx| crate::question::use_own(cx));
+        show(&main, Screen::Models, cx);
+        let add = |name: &str| CardChange::Label("model2.yml".into(), name.into(), true);
+        change_labels(&main, add("Planes"), cx);
+        change_labels(&main, add("Wings"), cx);
+        let labels = |cx: &mut VisualTestContext| {
+            main.read_with(cx, |main, _| {
+                main.open.as_ref().unwrap().models.list.labels.clone()
+            })
+        };
+        let ask = |cx: &mut VisualTestContext| {
+            main.update_in(cx, |main, window, cx| {
+                main.model_action(Action::DeleteLabel("Planes".into()), window, cx);
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("question").is_some());
+        };
+        ask(cx);
+        // A click behind it, and a shortcut of the main window.
+        click("label-Wings", cx);
+        assert!(main.read_with(cx, |main, _| main.ticked_labels.is_empty()));
+        assert!(cx.update(|window, _| window.has_active_prompt()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!cx.update(|window, _| window.has_active_prompt()));
+        assert_eq!(labels(cx), ["Planes", "Wings"]);
+
+        // Enter gives the safe answer, until the person marks the other one.
+        ask(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(labels(cx), ["Planes", "Wings"]);
+        ask(cx);
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        assert_eq!(labels(cx), ["Wings"]);
+    }
+
+    #[gpui::test]
+    async fn label_forms_say_what_is_wrong(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.add_model("model2.yml", "Big Wing");
+        let (main, cx) = open(&card, cx);
+        show(&main, Screen::Models, cx);
+        let labels = |cx: &mut VisualTestContext| {
+            main.read_with(cx, |main, _| {
+                main.open.as_ref().unwrap().models.list.labels.clone()
+            })
+        };
+        click("new-label", cx);
+        type_in("label-name", "a-b", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(has_dialog(cx), "it stays open with the error");
+        type_in("label-name", "Planes", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!has_dialog(cx));
+        assert_eq!(labels(cx), ["Planes"]);
+
+        // The list of a model's labels stays open for another one.
+        change_labels(&main, CardChange::AddLabel("Wings".into()), cx);
+        click("labels-model2.yml", cx);
+        click("label-of-Planes", cx);
+        click("label-of-Wings", cx);
+        let of_model = main.read_with(cx, |main, _| {
+            let models = &main.open.as_ref().unwrap().models.list.models;
+            let model = models.iter().find(|model| model.file == "model2.yml");
+            model.unwrap().labels.clone()
+        });
+        assert_eq!(of_model, ["Planes", "Wings"]);
+        cx.simulate_keystrokes("escape");
+
+        // Typing a new name replaces the old one.
+        main.update_in(cx, |main, window, cx| {
+            main.model_action(Action::RenameLabel("Wings".into()), window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Gliders");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(labels(cx), ["Planes", "Gliders"]);
+
+        // A label that has no room stays in the field.
+        show(&main, Screen::Setup, cx);
+        let count = |cx: &mut VisualTestContext| {
+            document(&main, cx).read_with(cx, |document, _| document.model().labels().len())
+        };
+        let is_full = (10..99).any(|number| {
+            let before = count(cx);
+            type_in("field-New label", &format!("Long label no {number}"), cx);
+            click("add-New label", cx);
+            count(cx) == before
+        });
+        assert!(is_full);
+        // The text is still there, to make it shorter.
+        let before = count(cx);
+        cx.simulate_keystrokes("end");
+        for _ in 0..15 {
+            cx.simulate_keystrokes("backspace");
+        }
+        click("add-New label", cx);
+        assert_eq!(count(cx), before + 1);
+        let labels = document(&main, cx).read_with(cx, |d, _| d.model().labels());
+        assert_eq!(labels.last().map(String::as_str), Some("L"));
+    }
+
+    /// Whatever the person can press on this screen has to be in the window.
+    #[gpui::test]
+    async fn the_buttons_of_models_stay_in_reach(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.add_model("model2.yml", "A name of 15 ch");
+        let (main, cx) = open(&card, cx);
+        change_labels(
+            &main,
+            CardChange::Label("model2.yml".into(), "Planes".into(), true),
+            cx,
+        );
+        show(&main, Screen::Models, cx);
+        main.update(cx, |main, cx| {
+            main.simulator_shown = true;
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("move-simulator").unwrap();
+        for button in [
+            "open-model2.yml",
+            "labels-model2.yml",
+            "delete-model1.yml",
+            "delete-model2.yml",
+        ] {
+            let bounds = cx.debug_bounds(button).expect(button);
+            assert!(
+                bounds.right() <= px(1280. - 380.),
+                "{button} {bounds:?} {panel:?}"
+            );
+        }
     }
 
     #[gpui::test]

@@ -156,25 +156,21 @@ impl SimulatorPanel {
             .gap_2()
             .px_4()
             .py_2()
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Simulated radio"),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .children(self.work(cx).map(|busy| {
+            // A narrow panel has no room for both.
+            .child(div().flex_1().min_w_0().map(|title| {
+                match self.work(cx) {
+                    Some(busy) => title.child(
                         h_flex()
                             .gap_2()
+                            .text_color(cx.theme().muted_foreground)
                             .child(Spinner::new().xsmall())
-                            .child(format!("{busy}…"))
-                    })),
-            )
+                            .child(div().min_w_0().truncate().child(format!("{busy}…"))),
+                    ),
+                    None => title
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Simulated radio"),
+                }
+            }))
             .when(self.is_ready(cx), |header| {
                 let button = Button::new("power").small().label(label);
                 let button = if is_on {

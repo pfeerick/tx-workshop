@@ -28,6 +28,7 @@ use crate::curve_drawing;
 use crate::document::{Document, Typing};
 use crate::entry_table::Page;
 use crate::form::{self, Choice, Choices, Limit, hint, labelled, row};
+use crate::workspace::sentence;
 
 /// A change to the model.
 pub type Change = Box<dyn FnOnce(&mut Model) -> Result<(), Error>>;
@@ -739,7 +740,7 @@ impl EntryForm {
             document.edit(change)
         });
         self.fill(window, cx);
-        self.refused = result.err().map(|error| error.to_string().into());
+        self.refused = result.err().map(|error| sentence(&error));
         // The list that was used is a new one now. Keep the keyboard on it.
         if let Some(State::Choose(list)) = self.states.get(title) {
             let focus = list.focus_handle(cx);
@@ -758,9 +759,15 @@ impl EntryForm {
         match parse(&text) {
             Ok(change) => {
                 self.change(title, change, window, cx);
+                let refused = self.refused.is_some();
                 if let Some(State::Text(input)) = self.states.get(title) {
-                    // For the next one.
-                    input.update(cx, |input, cx| input.focus(window, cx));
+                    input.update(cx, |input, cx| {
+                        if refused {
+                            input.set_value(text, window, cx);
+                        }
+                        // For the next one.
+                        input.focus(window, cx);
+                    });
                 }
             }
             // The rest of the model can still be saved.
