@@ -395,3 +395,39 @@ fn undoes_what_the_radio_drops() {
     };
     assert_eq!(radio.special_functions()[5].action, action);
 }
+
+#[test]
+fn offers_what_the_radio_has() {
+    let offers = |settings: &str, action: &Action| {
+        let settings = RadioSettings::from_bytes(settings.as_bytes());
+        settings.hardware().offers(action)
+    };
+    let plain = |action| Action::Plain(action);
+    let lights = Action::RunLights {
+        file: "police".into(),
+        keep_running: true,
+    };
+    for (action, t15, mk3) in [
+        (plain(PlainAction::Test), false, false),
+        (plain(PlainAction::RangeCheck), false, false),
+        (plain(PlainAction::Bind), false, false),
+        (plain(PlainAction::DisableAmplifier), true, false),
+        (plain(PlainAction::DisableTouch), true, true),
+        (plain(PlainAction::DisableKeys), false, false),
+        (lights, false, true),
+        (
+            Action::PressButton {
+                button: 1,
+                tenths: 5,
+            },
+            true,
+            true,
+        ),
+        (Action::None, true, true),
+    ] {
+        assert_eq!(offers("board: t15\n", &action), t15, "{action:?}");
+        assert_eq!(offers("board: tx16smk3\n", &action), mk3, "{action:?}");
+    }
+    let locked = "board: t15\nkeyLockEnabled: 1\n";
+    assert!(offers(locked, &plain(PlainAction::DisableKeys)));
+}
