@@ -5,6 +5,9 @@ use std::io;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+use crate::button::{
+    BUTTON_DATA, BUTTON_GROUP_DATA, BUTTON_GROUPS, Button, ButtonEdit, OLDER_BUTTONS,
+};
 use crate::custom_curve::{CURVE_DATA, CURVE_NUMBERS, CustomCurve, CustomCurveEdit};
 use crate::error::Error;
 use crate::flight_mode::{
@@ -28,8 +31,13 @@ use crate::names::{
 };
 use crate::output::{EXTENDED_LIMITS, OUTPUTS, Output, OutputEdit};
 use crate::part::{Part, PartProblem, ProblemKind};
+use crate::preflight::{
+    CheckEdit, KNOB_CHECK_MODE, KNOB_PLACES, KnobChecks, OLDER_SWITCH_CHECKS, PreflightChecks,
+    SWITCH_CHECKS,
+};
 use crate::radios::{Hardware, RadioType};
 use crate::section::{Section, SectionKind};
+use crate::setup::{HEADER, ModelSetup, SetupEdit, THROTTLE_SOURCE};
 use crate::special_function::{
     Limits, SPECIAL_FUNCTION_DATA, SPECIAL_FUNCTIONS, SpecialFunction, SpecialFunctionEdit,
 };
@@ -37,8 +45,8 @@ use crate::storage::{read_settled, replace};
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
 use crate::timer::{TIMER_DATA, TIMERS, Timer, TimerEdit};
 use crate::{
-    custom_curve, flight_mode, global_variable, input, logical_switch, mix, output,
-    special_function, timer,
+    button, custom_curve, flight_mode, global_variable, input, logical_switch, mix, output,
+    preflight, setup, special_function, timer,
 };
 
 pub const CHANNELS: u32 = 32;
@@ -156,7 +164,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 13] = [
+static KINDS: [(Part, Kind); 33] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -173,11 +181,31 @@ static KINDS: [(Part, Kind); 13] = [
         Kind::Section(&SPECIAL_FUNCTION_DATA),
     ),
     (Part::Timers, Kind::Section(&TIMER_DATA)),
+    (Part::Setup, Kind::Section(&setup::HEADER)),
+    (Part::Setup, Kind::Section(&setup::TRIM_STEP)),
+    (Part::Setup, Kind::Section(&setup::TRIM_DISPLAY)),
+    (Part::Setup, Kind::Section(&setup::THROTTLE_REVERSED)),
+    (Part::Setup, Kind::Section(&setup::THROTTLE_SOURCE)),
+    (Part::Setup, Kind::Section(&setup::IDLE_TRIM)),
+    (Part::Setup, Kind::Section(&setup::THROTTLE_TRIM)),
+    (Part::Setup, Kind::Section(&setup::STICK_FILTER)),
+    (Part::Setup, Kind::Section(&setup::CENTER_BEEPS)),
+    (Part::Checks, Kind::Section(&preflight::NO_THROTTLE_CHECK)),
+    (Part::Checks, Kind::Section(&preflight::HAS_THROTTLE_PLACE)),
+    (Part::Checks, Kind::Section(&preflight::THROTTLE_PLACE)),
+    (Part::Checks, Kind::Section(&preflight::SWITCH_CHECKS)),
+    (Part::Checks, Kind::Section(&preflight::KNOB_CHECK_MODE)),
+    (Part::Checks, Kind::Section(&preflight::KNOB_CHECKS)),
+    (Part::Checks, Kind::Section(&preflight::KNOB_PLACES)),
+    (Part::Checks, Kind::Section(&preflight::CHECKLIST)),
+    (Part::Checks, Kind::Section(&preflight::CHECKLIST_BOXES)),
+    (Part::Buttons, Kind::Section(&BUTTON_DATA)),
+    (Part::Buttons, Kind::Section(&BUTTON_GROUP_DATA)),
 ];
 
 /// A model file, with its mixes, inputs, outputs, curves, flight modes,
-/// global variables, logical switches, special functions and timers ready to
-/// edit.
+/// global variables, logical switches, special functions, timers and main
+/// settings ready to edit.
 ///
 /// Mixes are always in channel order and input lines in the order of their
 /// inputs, as the radio writes them. That doesn't change what they do. The file
@@ -815,6 +843,94 @@ impl Model {
         edit.apply(self.section_mut(&TIMER_DATA), number, radio)
     }
 
+    /// The model's name and labels, and what applies to the whole model.
+    pub fn setup(&self, radio: &RadioType) -> ModelSetup {
+        ModelSetup::read(&self.read_setting(), self.extended_trims(), radio)
+    }
+
+    pub fn edit_setup(&mut self, edit: SetupEdit, radio: &RadioType) -> Result<(), Error> {
+        if let SetupEdit::ExtendedTrims(on) = edit {
+            self.check_editable(Part::FlightModes)?;
+            if self.extended_trims() != on {
+                let value = if on { "1" } else { "0" };
+                self.section_mut(&EXTENDED_TRIMS).set(&[], value);
+            }
+            return Ok(());
+        }
+        self.check_editable(Part::Setup)?;
+        let change = edit.change(&self.read_setting(), radio)?;
+        if let Some((kind, path, value)) = change {
+            let path: Vec<_> = path.iter().map(String::as_str).collect();
+            self.section_mut(kind).set(&path, &value);
+        }
+        Ok(())
+    }
+
+    /// What the radio checks before a flight.
+    pub fn checks(&self, hardware: &Hardware) -> PreflightChecks {
+        PreflightChecks::read(&self.read_setting(), hardware)
+    }
+
+    /// Changes one of the checks before a flight.
+    pub fn edit_check(&mut self, edit: CheckEdit, hardware: &Hardware) -> Result<(), Error> {
+        self.check_editable(Part::Checks)?;
+        let change = edit.change(&self.read_setting(), hardware)?;
+        if let Some((kind, path, value)) = change {
+            let section = self.section_mut(kind);
+            if let CheckEdit::Switch(switch, None) = edit {
+                section.remove_entry(&switch.to_string());
+            } else {
+                let path: Vec<_> = path.iter().map(String::as_str).collect();
+                section.set(&path, &value);
+            }
+            if kind.key == SWITCH_CHECKS.key {
+                preflight::put_missing_last(section, hardware.radio);
+            }
+        }
+        Ok(())
+    }
+
+    fn read_setting(&self) -> impl Fn(&SectionKind, &[&str]) -> String {
+        |kind, path| self.section(kind).get(path)
+    }
+
+    /// The buttons that a model sets up for itself, SW1 first.
+    pub fn buttons(&self, radio: &RadioType) -> Vec<Button> {
+        button::read(self.section(&BUTTON_DATA), radio)
+    }
+
+    /// Changes one setting of a button, counted from 1.
+    pub fn edit_button(
+        &mut self,
+        number: u8,
+        edit: ButtonEdit,
+        radio: &RadioType,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::Buttons)?;
+        let mut buttons = self.section(&BUTTON_DATA).clone();
+        let groups = self.section(&BUTTON_GROUP_DATA);
+        button::edit(&mut buttons, groups, number, &edit, radio)?;
+        *self.section_mut(&BUTTON_DATA) = buttons;
+        Ok(())
+    }
+
+    /// For each group of buttons, from group 1 on, whether one of its buttons
+    /// always stays on. Without that, pressing the one that is on turns them all
+    /// off.
+    pub fn always_on_groups(&self) -> [bool; BUTTON_GROUPS as usize] {
+        button::read_groups(self.section(&BUTTON_GROUP_DATA))
+    }
+
+    /// Changes that for one group, counted from 1.
+    pub fn set_always_on(&mut self, group: u8, on: bool, radio: &RadioType) -> Result<(), Error> {
+        self.check_editable(Part::Buttons)?;
+        let mut groups = self.section(&BUTTON_GROUP_DATA).clone();
+        let buttons = self.section(&BUTTON_DATA);
+        button::set_always_on(buttons, &mut groups, group, on, radio)?;
+        *self.section_mut(&BUTTON_GROUP_DATA) = groups;
+        Ok(())
+    }
+
     /// How many main screens the model has.
     pub fn screens(&self) -> u8 {
         let lines = self.lines();
@@ -829,7 +945,9 @@ impl Model {
         self.check_editable(part)?;
         other.check_editable(part)?;
         for block in self.blocks.iter_mut().filter(|b| b.part() == Some(part)) {
-            if let Some(theirs) = other.matching(block) {
+            if let Some(theirs) = other.matching(block)
+                && !other.leaves_to_radio(block)
+            {
                 block.replace(theirs);
             }
         }
@@ -845,7 +963,7 @@ impl Model {
     /// controls that it doesn't have with `NONE`, shortens names and drops
     /// settings that it doesn't know. `sent` is the model that the radio was
     /// given. Mixes, input lines, outputs, curves, flight modes, global variables,
-    /// logical switches, special functions and timers that differ from it only in
+    /// logical switches, special functions, timers and main settings that differ from it only in
     /// that way become what they were; those that a person changed on the radio
     /// stay changed.
     pub fn restore_lost_settings(&mut self, sent: &Model, radio: &RadioType) {
@@ -861,9 +979,17 @@ impl Model {
                         };
                     list.restore(sent, |sent, saved| is_after_saving(sent, saved, radio));
                 }
+                (Block::Section(section), Some(Block::Section(sent)))
+                    if section.kind.key == THROTTLE_SOURCE.key =>
+                {
+                    if setup::is_throttle_after_saving(sent, section, radio) {
+                        section.replace(sent);
+                    }
+                }
                 (Block::Section(section), Some(Block::Section(sent))) => {
                     for entry in sent.entries() {
-                        if is_entry_after_saving(sent, section, &entry, radio) {
+                        let is_same = section.entry_meaning(&entry) == sent.entry_meaning(&entry);
+                        if !is_same && is_entry_after_saving(sent, section, &entry, radio) {
                             section.replace_entry(&entry, sent);
                         }
                     }
@@ -878,8 +1004,17 @@ impl Model {
     pub fn has_same_part(&self, part: Part, other: &Model) -> bool {
         self.problem(part).is_none()
             && other.problem(part).is_none()
-            && (self.blocks.iter().filter(|b| b.part() == Some(part)))
-                .all(|block| other.matching(block).is_some_and(|b| block.same(b)))
+            && (self.blocks.iter().filter(|b| b.part() == Some(part))).all(|block| {
+                other.matching(block).is_some_and(|b| block.same(b))
+                    || (self.leaves_to_radio(block) && other.leaves_to_radio(block))
+            })
+    }
+
+    /// Whether the radio itself writes this block each time it saves the model.
+    fn leaves_to_radio(&self, block: &Block) -> bool {
+        matches!(block, Block::Section(section) if section.kind.key == KNOB_PLACES.key)
+            && KnobChecks::parse(&self.section(&KNOB_CHECK_MODE).get(&[]))
+                == Some(KnobChecks::Automatic)
     }
 
     /// [`has_same_part`](Model::has_same_part) for the mixes.
@@ -986,6 +1121,7 @@ impl Model {
                     on_disk
                         .matching(block)
                         .is_some_and(|b| block.is_saved_as(b))
+                        || (self.leaves_to_radio(block) && on_disk.leaves_to_radio(block))
                 })
         };
         let mut parts = self.changed_parts();
@@ -1093,6 +1229,13 @@ impl Model {
 /// Whether `saved` has what the radio makes of an entry of `sent` when it saves
 /// it without anyone having changed it.
 fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &RadioType) -> bool {
+    if sent.kind.key == HEADER.key {
+        return setup::is_header_after_saving(sent, saved, entry, radio);
+    } else if sent.kind.key == SWITCH_CHECKS.key {
+        return preflight::is_lost(sent, saved, entry, radio);
+    } else if sent.kind.key == BUTTON_DATA.key {
+        return button::is_after_saving(sent, saved, entry);
+    }
     let Ok(number) = entry.parse::<u32>() else {
         return false;
     };
@@ -1144,6 +1287,14 @@ fn find_problem(lines: &[Line], nodes: &[Node], kind: &Kind) -> Option<ProblemKi
     };
     if lines.iter().any(tabs) {
         return Some(ProblemKind::Tabs);
+    }
+    let older = match kind.key() {
+        key if key == SWITCH_CHECKS.key => find(nodes, OLDER_SWITCH_CHECKS),
+        key if key == BUTTON_DATA.key => find(nodes, OLDER_BUTTONS),
+        _ => None,
+    };
+    if older.is_some_and(|node| !node.children.is_empty() || !node.bytes(lines).is_empty()) {
+        return Some(ProblemKind::OlderFormat);
     }
     let mut same = nodes
         .iter()

@@ -10,7 +10,7 @@ use crate::curve::CURVES;
 use crate::error::Error;
 use crate::item::check_name;
 use crate::mix::shorten;
-use crate::section::{Reader, Section, SectionKind, plain_number};
+use crate::section::{Layout, Reader, Section, SectionKind, plain_number};
 use crate::text::{Line, Node};
 
 pub const MAX_CURVE_NAME_BYTES: usize = 3;
@@ -30,6 +30,7 @@ const USUAL_POINTS: i32 = 5;
 
 pub(crate) const CURVE_DATA: SectionKind = SectionKind {
     key: "curves",
+    layout: Layout::Numbered,
     values: &["type", "smooth", "points", "name"],
     nested: &[],
     texts: &["name"],
@@ -40,6 +41,7 @@ pub(crate) const CURVE_DATA: SectionKind = SectionKind {
 
 pub(crate) const CURVE_NUMBERS: SectionKind = SectionKind {
     key: "points",
+    layout: Layout::Numbered,
     values: &["val"],
     nested: &[],
     texts: &[],

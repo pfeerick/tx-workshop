@@ -5,7 +5,7 @@ use crate::item::{check_name, normal_number};
 use crate::mix::{FLIGHT_MODES, shorten, switch_after_saving};
 use crate::names::{MOST_TRIMS, Switch};
 use crate::radios::RadioType;
-use crate::section::{Reader, Section, SectionKind, plain_number};
+use crate::section::{Layout, Reader, Section, SectionKind, plain_number};
 
 /// The most trims that a radio has. The first four are in the order of
 /// [`Stick::ALL`](crate::Stick::ALL), and the others are T5 and T6.
@@ -21,6 +21,7 @@ pub const MAX_EXTENDED_TRIM: i32 = 512;
 
 pub(crate) const FLIGHT_MODE_DATA: SectionKind = SectionKind {
     key: "flightModeData",
+    layout: Layout::Numbered,
     values: &["name", "swtch", "fadeIn", "fadeOut"],
     nested: &[("trim", &["value", "mode"]), ("gvars", &["val"])],
     texts: &["name"],
@@ -41,6 +42,7 @@ pub(crate) const FLIGHT_MODE_DATA: SectionKind = SectionKind {
 
 pub(crate) const EXTENDED_TRIMS: SectionKind = SectionKind {
     key: "extendedTrims",
+    layout: Layout::Value,
     values: &[],
     nested: &[],
     texts: &[],

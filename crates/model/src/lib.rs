@@ -4,8 +4,8 @@
 //!
 //! - [`Card`] opens an SD card folder and finds the selected model.
 //! - [`Model`] reads a model's mixes, inputs, outputs, curves, flight modes,
-//!   global variables, logical switches, special functions and timers, edits
-//!   them, and saves them without touching any other setting in the file.
+//!   global variables, logical switches, special functions, timers and main
+//!   settings, edits them, and saves them without touching any other setting in the file.
 //! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text. Only
 //!   [`Card::select_for_simulator`] writes that file, on a temporary copy.
 //!
@@ -13,6 +13,7 @@
 //! a few seconds. Call them away from the user interface thread.
 
 mod amount;
+mod button;
 mod card;
 mod codes;
 mod curve;
@@ -28,15 +29,20 @@ mod model;
 mod names;
 mod output;
 mod part;
+mod preflight;
 mod radio;
 mod radios;
 mod section;
+mod setup;
 mod special_function;
 mod storage;
 mod text;
 mod timer;
 
 pub use amount::Amount;
+pub use button::{
+    BUTTON_GROUPS, Button, ButtonEdit, ButtonKind, ButtonStart, MAX_BUTTON_NAME_BYTES,
+};
 pub use card::{Card, ModelEntry};
 pub use curve::{CURVES, Curve, CurveFunction};
 pub use custom_curve::{
@@ -73,8 +79,14 @@ pub use output::{
     OutputEdit,
 };
 pub use part::{Part, PartProblem, ProblemKind};
+pub use preflight::{
+    CheckEdit, CheckedSwitch, KNOB_CHECK_STEPS, KnobCheck, KnobChecks, PreflightChecks,
+};
 pub use radio::{RadioSettings, Setting, SettingGroup};
 pub use radios::{Hardware, KnobPlace, RadioType, SwitchType, T15, TX16S_MK3};
+pub use setup::{
+    ModelSetup, SetupEdit, StickFilter, TrimDisplay, TrimStep, throttle_source_choices,
+};
 pub use special_function::{
     Action, Adjustment, MAX_FILE_NAME_BYTES, MAX_HAPTIC_PATTERN, MAX_LOG_INTERVAL, MAX_REPEAT,
     MAX_TIMER, Module, PlainAction, Repeat, ResetTarget, SPECIAL_FUNCTIONS, Sound, SpecialFunction,

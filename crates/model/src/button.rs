@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The buttons SW1 and so on, which each model sets up for itself.
+
+use crate::codes::codes;
+use crate::error::Error;
+use crate::item::check_name;
+use crate::mix::shorten;
+use crate::radios::RadioType;
+use crate::section::{Layout, Reader, Section, SectionKind, plain_number};
+
+pub const MAX_BUTTON_NAME_BYTES: usize = 3;
+pub const BUTTON_GROUPS: u8 = 3;
+
+pub(crate) const BUTTON_DATA: SectionKind = SectionKind {
+    key: "customSwitches",
+    layout: Layout::Named,
+    values: &["name", "type", "group", "start", "state"],
+    nested: &[],
+    texts: &["name"],
+    amounts: &[],
+    written_by_radio: &["state"],
+    normal: |path, text| {
+        let usual = match path.split_once('.') {
+            Some((_, "type")) => "2POS",
+            Some((_, "group")) => "1",
+            Some(("SW1", "start")) => "START_ON",
+            Some((_, "start")) => "START_OFF",
+            // Some radios have a color for each button, on and off.
+            Some((_, "onColorLuaOverride" | "offColorLuaOverride")) => "OFF",
+            Some((_, "onColor.r" | "onColor.g" | "onColor.b")) => "255",
+            _ => return plain_number(path, text),
+        };
+        (text != usual).then(|| text.as_bytes().to_vec())
+    },
+};
+pub(crate) const BUTTON_GROUP_DATA: SectionKind = SectionKind {
+    key: "cfsGroupOn",
+    layout: Layout::Numbered,
+    values: &["v"],
+    nested: &[],
+    texts: &[],
+    amounts: &[],
+    written_by_radio: &[],
+    normal: |path, text| {
+        let usual = if path == "1.v" { "1" } else { "0" };
+        (text != usual).then(|| text.as_bytes().to_vec())
+    },
+};
+/// What older files have instead. The radio changes it when it saves the model.
+pub(crate) const OLDER_BUTTONS: &str = "functionSwitchConfig";
+
+codes! {
+    /// How a button works.
+    ButtonKind {
+        /// It does nothing.
+        None = "NONE",
+        /// Each press turns it on or off.
+        TwoPositions = "2POS",
+        /// It is on while someone holds it.
+        Toggle = "TOGGLE",
+        /// As the radio's own settings say. Its group and start mean nothing
+        /// then.
+        Radio = "GLOBAL",
+    }
+}
+
+codes! {
+    /// Whether a button is on when the radio starts or loads the model. A
+    /// [`Toggle`](ButtonKind::Toggle) always starts off.
+    ButtonStart {
+        Off = "START_OFF",
+        On = "START_ON",
+        /// As it was before.
+        Previous = "START_PREVIOUS",
+    }
+}
+
+/// Change one with [`Model::edit_button`](crate::Model::edit_button).
+///
+/// Some settings are `None` if the file has something that this library doesn't
+/// know.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Button {
+    /// Counted from 1.
+    pub number: u8,
+    pub name: String,
+    pub kind: Option<ButtonKind>,
+    /// Pressing a button turns the others in its group off. 0 is no group.
+    pub group: Option<u8>,
+    pub start: Option<ButtonStart>,
+}
+
+impl Button {
+    fn read(buttons: &Reader, number: u8) -> Button {
+        let entry = format!("SW{number}");
+        let text = |key, usual: &str| match buttons.get(&[&entry, key]) {
+            text if text.is_empty() => usual.to_owned(),
+            text => text,
+        };
+        let start = if number == 1 { "START_ON" } else { "START_OFF" };
+        Button {
+            number,
+            name: text("name", ""),
+            kind: ButtonKind::parse(&text("type", "2POS")),
+            group: (text("group", "1").parse().ok()).filter(|group| *group <= BUTTON_GROUPS),
+            start: ButtonStart::parse(&text("start", start)),
+        }
+    }
+
+    /// The group that it really works in.
+    fn active_group(&self) -> Option<u8> {
+        let has_group = matches!(
+            self.kind,
+            Some(ButtonKind::TwoPositions | ButtonKind::Toggle)
+        );
+        self.group.filter(|group| has_group && *group != 0)
+    }
+}
+
+/// One change to one setting of a button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ButtonEdit {
+    /// Up to [`MAX_BUTTON_NAME_BYTES`] letters. The radio doesn't show it with
+    /// [`ButtonKind::Radio`].
+    Name(String),
+    Kind(ButtonKind),
+    /// 0 for none, or up to [`BUTTON_GROUPS`].
+    Group(u8),
+    /// Only one button of a group can start on, and either all or none start as
+    /// they were. The rest of the group changes with it.
+    Start(ButtonStart),
+}
+
+pub(crate) fn read(buttons: &Section, radio: &RadioType) -> Vec<Button> {
+    let reader = buttons.reader();
+    (1..=radio.buttons)
+        .map(|number| Button::read(&reader, number))
+        .collect()
+}
+
+/// For each group from 1 on, whether one of its buttons always stays on.
+pub(crate) fn read_groups(groups: &Section) -> [bool; BUTTON_GROUPS as usize] {
+    std::array::from_fn(|index| match groups.get(&[&(index + 1).to_string(), "v"]) {
+        text if text.is_empty() => index == 0,
+        text => text.parse() == Ok(1),
+    })
+}
+
+const NO_TOGGLE: Error = Error::BadValue(
+    "a button that is only on while it is held can't be in a group where one always stays on",
+);
+
+/// Changes one setting. A value that already means the same is left as it is
+/// written.
+pub(crate) fn edit(
+    buttons: &mut Section,
+    groups: &Section,
+    number: u8,
+    edit: &ButtonEdit,
+    radio: &RadioType,
+) -> Result<(), Error> {
+    let before = read(buttons, radio);
+    let index = usize::from(number).wrapping_sub(1);
+    let now = before.get(index);
+    let now = now.ok_or(Error::BadValue("the radio doesn't have this button"))?;
+    let mut after = before.clone();
+    let button = &mut after[index];
+    match edit {
+        ButtonEdit::Name(name) => {
+            if *name != now.name {
+                check_name(
+                    name,
+                    MAX_BUTTON_NAME_BYTES,
+                    "a button's name can have up to 3 unaccented letters, digits and symbols",
+                )?;
+            }
+            button.name.clone_from(name);
+        }
+        ButtonEdit::Kind(kind) => button.kind = Some(*kind),
+        ButtonEdit::Group(group) => {
+            if *group > BUTTON_GROUPS {
+                return Err(Error::BadValue("a button's group must be from 1 to 3"));
+            }
+            button.group = Some(*group);
+        }
+        ButtonEdit::Start(start) => button.start = Some(*start),
+    }
+    if after == before {
+        return Ok(());
+    }
+    if let Some(group) = after[index].active_group() {
+        let always_on = read_groups(groups)[usize::from(group) - 1];
+        if always_on && after[index].kind == Some(ButtonKind::Toggle) {
+            return Err(NO_TOGGLE);
+        }
+        let others =
+            |button: &Button| button.number != number && button.active_group() == Some(group);
+        if matches!(edit, ButtonEdit::Start(_)) {
+            let start = after[index].start;
+            for other in after.iter_mut().filter(|button| others(button)) {
+                match (start, other.start) {
+                    (Some(ButtonStart::Previous), _) => other.start = start,
+                    (Some(ButtonStart::Off), Some(ButtonStart::On | ButtonStart::Off)) => {}
+                    _ => other.start = Some(ButtonStart::Off),
+                }
+            }
+        } else if now.active_group() != Some(group) {
+            // It has to fit in with those that are there already.
+            let starts: Vec<_> = after
+                .iter()
+                .filter(|b| others(b))
+                .map(|b| b.start)
+                .collect();
+            let start = &mut after[index].start;
+            if starts.contains(&Some(ButtonStart::Previous)) {
+                *start = Some(ButtonStart::Previous);
+            } else if starts.contains(&Some(ButtonStart::On))
+                || (!starts.is_empty() && *start == Some(ButtonStart::Previous))
+            {
+                *start = Some(ButtonStart::Off);
+            }
+        }
+    }
+    for (before, after) in before.iter().zip(&after) {
+        let entry = format!("SW{}", after.number);
+        let code = |button: &Button| {
+            [
+                ("name", Some(button.name.clone())),
+                ("type", button.kind.map(|kind| kind.code().to_owned())),
+                ("group", button.group.map(|group| group.to_string())),
+                ("start", button.start.map(|start| start.code().to_owned())),
+            ]
+        };
+        for (old, (key, new)) in code(before).into_iter().zip(code(after)) {
+            if let Some(new) = new
+                && old.1.as_ref() != Some(&new)
+            {
+                buttons.set(&[&entry, key], &new);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Says whether one button of a group, counted from 1, always stays on.
+pub(crate) fn set_always_on(
+    buttons: &Section,
+    groups: &mut Section,
+    group: u8,
+    on: bool,
+    radio: &RadioType,
+) -> Result<(), Error> {
+    if !(1..=BUTTON_GROUPS).contains(&group) {
+        return Err(Error::BadValue("a button's group must be from 1 to 3"));
+    }
+    if read_groups(groups)[usize::from(group) - 1] == on {
+        return Ok(());
+    }
+    let is_toggle = |button: &Button| {
+        button.active_group() == Some(group) && button.kind == Some(ButtonKind::Toggle)
+    };
+    if on && read(buttons, radio).iter().any(is_toggle) {
+        return Err(NO_TOGGLE);
+    }
+    groups.set(&[&group.to_string(), "v"], if on { "1" } else { "0" });
+    Ok(())
+}
+
+/// Whether `saved` has what the radio makes of a button of `sent` when it saves
+/// it without anyone having changed it.
+pub(crate) fn is_after_saving(sent: &Section, saved: &Section, entry: &str) -> bool {
+    let Some(number) = entry.strip_prefix("SW").and_then(|n| n.parse().ok()) else {
+        return false;
+    };
+    let mut given = Button::read(&sent.reader(), number);
+    let view = Button::read(&saved.reader(), number);
+    shorten(&mut given.name, MAX_BUTTON_NAME_BYTES);
+    // This is what it makes of settings that it doesn't know.
+    given.group = given.group.or(Some(1));
+    given.kind = given.kind.or(Some(ButtonKind::None));
+    given.start = given.start.or(Some(ButtonStart::Off));
+    given == view
+}

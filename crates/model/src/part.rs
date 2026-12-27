@@ -22,10 +22,17 @@ pub enum Part {
     LogicalSwitches,
     SpecialFunctions,
     Timers,
+    /// The model's name and labels, and what applies to the whole model, such as
+    /// its trim steps and throttle.
+    Setup,
+    /// What the radio checks before a flight.
+    Checks,
+    /// The buttons SW1 and so on, with their groups.
+    Buttons,
 }
 
 impl Part {
-    pub const ALL: [Part; 9] = [
+    pub const ALL: [Part; 12] = [
         Part::Mixes,
         Part::Inputs,
         Part::Outputs,
@@ -35,6 +42,9 @@ impl Part {
         Part::LogicalSwitches,
         Part::SpecialFunctions,
         Part::Timers,
+        Part::Setup,
+        Part::Checks,
+        Part::Buttons,
     ];
 }
 
@@ -51,6 +61,9 @@ impl fmt::Display for Part {
             Part::LogicalSwitches => "logical switches",
             Part::SpecialFunctions => "special functions",
             Part::Timers => "timers",
+            Part::Setup => "main settings",
+            Part::Checks => "checks before flight",
+            Part::Buttons => "buttons",
         })
     }
 }
@@ -71,6 +84,9 @@ pub enum ProblemKind {
     /// A curve has a type or a number of points that makes no sense, so it isn't
     /// clear which points belong to which curve.
     UnknownCurve,
+    /// An older version of the radio's software wrote it in another way. The
+    /// radio changes that itself the next time it saves the model.
+    OlderFormat,
     /// The file is indented with tabs, so its structure is unclear.
     Tabs,
 }
@@ -87,6 +103,11 @@ impl fmt::Display for PartProblem {
             ProblemKind::UnknownCurve => {
                 f.write_str("the model file has a curve that this program doesn't know")
             }
+            ProblemKind::OlderFormat => write!(
+                f,
+                "the model file has its {part} in an older form. Change something in the model on \
+                 the radio, and it will save the new form"
+            ),
             ProblemKind::Tabs => f.write_str("the model file is indented with tabs"),
         }
     }

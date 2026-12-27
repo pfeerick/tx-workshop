@@ -7,7 +7,7 @@ use crate::item::check_name;
 use crate::mix::{MAX_NAME_BYTES, shorten};
 use crate::names::{Source, Support};
 use crate::radios::RadioType;
-use crate::section::{Reader, Section, SectionKind, plain_number};
+use crate::section::{Layout, Reader, Section, SectionKind, plain_number};
 
 /// Limits go this far from 0, in tenths of a percent, or up to
 /// [`MAX_EXTENDED_LIMIT`] if the model has extended limits.
@@ -22,6 +22,7 @@ pub const MAX_CENTER_SHIFT: i32 = 500;
 
 pub(crate) const OUTPUTS: SectionKind = SectionKind {
     key: "limitData",
+    layout: Layout::Numbered,
     values: &[
         "min",
         "max",
@@ -41,6 +42,7 @@ pub(crate) const OUTPUTS: SectionKind = SectionKind {
 
 pub(crate) const EXTENDED_LIMITS: SectionKind = SectionKind {
     key: "extendedLimits",
+    layout: Layout::Value,
     values: &[],
     nested: &[],
     texts: &[],

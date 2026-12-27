@@ -10,7 +10,7 @@ use crate::logical_switch::split_values;
 use crate::mix::switch_after_saving;
 use crate::names::{SENSORS, Source, SourceKind, Stick, Support, Switch};
 use crate::radios::RadioType;
-use crate::section::{Reader, Section, SectionKind};
+use crate::section::{Layout, Reader, Section, SectionKind};
 
 pub const SPECIAL_FUNCTIONS: usize = 64;
 /// The longest name of a track or script, without its extension.
@@ -25,6 +25,7 @@ pub const MAX_LOG_INTERVAL: u8 = 255;
 
 pub(crate) const SPECIAL_FUNCTION_DATA: SectionKind = SectionKind {
     key: "customFn",
+    layout: Layout::Numbered,
     values: &["swtch", "func", "def"],
     nested: &[],
     texts: &["def"],
