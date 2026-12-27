@@ -1,0 +1,129 @@
+;; SPDX-License-Identifier: GPL-3.0-or-later
+;;
+;; A stand-in for a simulator module, written for TX Workshop's tests from the
+;; list of functions in its specification. It isn't based on any firmware.
+;;
+;; simuStart starts a thread that copies the first four inputs to the first four
+;; channels every few milliseconds and draws one screen. Channel 5 follows
+;; switch SA, and channel 6 counts exceptions that were caught. simuStop writes
+;; MODELS/saved.txt from that thread, through a file that simuStart opened.
+;;
+;; Key 1 fails on purpose, and key 2 makes the thread wait for ever.
+(module
+  (import "env" "memory" (memory 2 32768 shared))
+  (import "env" "simuGetAnalog" (func $analog (param i32) (result i32)))
+  (import "env" "simuLcdNotify" (func $lcd_notify))
+  (import "env" "simuTrace" (func $trace (param i32)))
+  (import "env" "simuQueueAudio" (func $audio (param i32 i32)))
+  (import "env" "simuFromTheFuture" (func $future (param i32)))
+  (import "wasi" "thread-spawn" (func $spawn (param i32) (result i32)))
+  (import "wasi_snapshot_preview1" "path_open"
+    (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write"
+    (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_prestat_dir_name"
+    (func $dir_name (param i32 i32 i32) (result i32)))
+
+  ;; 0 stop request, 4 thread ended, 8 switch SA, 12 screen copied, 16 file,
+  ;; 20 wait for ever, 24 never changes, 32 write list, 40 bytes written
+  (data (i32.const 64) "MODELS/saved.txt")
+  (data (i32.const 96) "saved by the stand-in")
+  (data (i32.const 128) "started\00")
+  (data (i32.const 144) "defaults\00")
+  ;; 256 channels, 512 the card's path, 1024 the screen
+  (global $heap (mut i32) (i32.const 65536))
+  (tag $oops (param i32))
+
+  (func (export "malloc") (param $size i32) (result i32)
+    (local $address i32)
+    (local.set $address (global.get $heap))
+    (global.set $heap (i32.add (global.get $heap)
+      (i32.and (i32.add (local.get $size) (i32.const 15)) (i32.const -16))))
+    (local.get $address))
+  (func (export "free") (param i32))
+
+  (func (export "simuInit"))
+  (func (export "simuFatfsSetPaths") (param i32 i32)
+    ;; The path has to be the folder that was opened for the module.
+    (if (call $dir_name (i32.const 3) (i32.const 512) (i32.const 64)) (then unreachable))
+    (if (i32.ne (i32.load (local.get 0)) (i32.load (i32.const 512))) (then unreachable)))
+  (func (export "simuCreateDefaults") (call $trace (i32.const 144)))
+
+  (func (export "simuStart") (param i32 i32)
+    (if (call $path_open (i32.const 3) (i32.const 1) (i32.const 64) (i32.const 16)
+          (i32.const 9) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 16))
+      (then unreachable))
+    (if (i32.lt_s (call $spawn (i32.const 7)) (i32.const 1)) (then unreachable)))
+
+  (func (export "simuStop")
+    (i32.atomic.store (i32.const 0) (i32.const 1))
+    (drop (memory.atomic.notify (i32.const 0) (i32.const 1)))
+    (loop $wait
+      (drop (memory.atomic.wait32 (i32.const 4) (i32.const 0) (i64.const -1)))
+      (br_if $wait (i32.eqz (i32.atomic.load (i32.const 4))))))
+
+  (func $throw (throw $oops (i32.const 1)))
+  (func $count_exception
+    (i32.store16 (i32.const 266) (i32.add (i32.load16_u (i32.const 266))
+      (block $caught (result i32)
+        (try_table (catch $oops $caught) (call $throw))
+        (i32.const 0)))))
+
+  (func (export "wasi_thread_start") (param i32 i32)
+    (local $i i32)
+    (if (i32.ne (local.get 1) (i32.const 7)) (then unreachable))
+    (call $trace (i32.const 128))
+    (call $audio (i32.const 96) (i32.const 4))
+    ;; A red screen, 8 dots by 4.
+    (memory.fill (i32.const 1024) (i32.const 0) (i32.const 64))
+    (loop $dots
+      (i32.store16 (i32.add (i32.const 1024) (local.get $i)) (i32.const 0xF800))
+      (local.set $i (i32.add (local.get $i) (i32.const 2)))
+      (br_if $dots (i32.lt_u (local.get $i) (i32.const 64))))
+    (call $lcd_notify)
+    (loop $run
+      (local.set $i (i32.const 0))
+      (loop $channels
+        (i32.store16
+          (i32.add (i32.const 256) (i32.mul (local.get $i) (i32.const 2)))
+          (i32.div_s (i32.sub (call $analog (local.get $i)) (i32.const 2048)) (i32.const 2)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br_if $channels (i32.lt_u (local.get $i) (i32.const 4))))
+      (i32.store16 (i32.const 264)
+        (i32.mul (i32.atomic.load (i32.const 8)) (i32.const 1024)))
+      (call $count_exception)
+      (if (i32.atomic.load (i32.const 20))
+        (then (drop (memory.atomic.wait32 (i32.const 24) (i32.const 0) (i64.const -1)))))
+      (drop (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const 2000000)))
+      (br_if $run (i32.eqz (i32.atomic.load (i32.const 0)))))
+    (i32.store (i32.const 32) (i32.const 96))
+    (i32.store (i32.const 36) (i32.const 21))
+    (if (call $fd_write (i32.load (i32.const 16)) (i32.const 32) (i32.const 1) (i32.const 40))
+      (then unreachable))
+    (if (call $fd_close (i32.load (i32.const 16))) (then unreachable))
+    (i32.atomic.store (i32.const 4) (i32.const 1))
+    (drop (memory.atomic.notify (i32.const 4) (i32.const 1))))
+
+  (func (export "simuSetKey") (param i32 i32)
+    (if (i32.eq (local.get 0) (i32.const 1)) (then unreachable))
+    (if (i32.eq (local.get 0) (i32.const 2))
+      (then (i32.atomic.store (i32.const 20) (i32.const 1))))
+    (if (i32.eq (local.get 0) (i32.const 4)) (then (call $future (i32.const 0)))))
+  (func (export "simuSetSwitch") (param i32 i32)
+    (if (i32.eqz (local.get 0))
+      (then (i32.atomic.store (i32.const 8) (local.get 1)))))
+  (func (export "simuRotaryEncoderEvent") (param i32))
+  (func (export "simuTouchDown") (param i32 i32))
+  (func (export "simuTouchUp"))
+
+  (func (export "simuLcdGetWidth") (result i32) (i32.const 8))
+  (func (export "simuLcdGetHeight") (result i32) (i32.const 4))
+  (func (export "simuLcdGetDepth") (result i32) (i32.const 16))
+  (func (export "simuLcdCopy") (param i32 i32) (result i32)
+    (memory.copy (local.get 0) (i32.const 1024) (local.get 1))
+    (local.get 1))
+  (func (export "simuLcdFlushed") (i32.atomic.store (i32.const 12) (i32.const 1)))
+  (func (export "simuCopyChannelOutputs") (param i32 i32) (result i32)
+    (memory.copy (local.get 0) (i32.const 256) (i32.const 12))
+    (i32.const 6)))
