@@ -377,6 +377,7 @@ impl Radio {
             let wait = REFRESH.saturating_sub(refreshed.elapsed());
             match commands.recv_timeout(wait) {
                 Ok(Command::Stop(reply)) => {
+                    self.shared.start_stopping();
                     let result = self.call("simuStop", ());
                     let _ = reply.send(result);
                     return Ok(());
