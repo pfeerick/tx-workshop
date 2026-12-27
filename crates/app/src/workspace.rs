@@ -2618,6 +2618,34 @@ pub(crate) mod tests {
         assert_ne!(weights(&main, cx)[0], "33%");
     }
 
+    #[gpui::test]
+    async fn only_closing_the_main_window_quits(cx: &mut TestAppContext) {
+        struct Quits(usize);
+        impl gpui::Global for Quits {}
+
+        let card = TestCard::new();
+        let (main, cx) = open(&card, cx);
+        cx.update(|_, cx| {
+            cx.set_global(Quits(0));
+            crate::app::when_main_window_closes(cx, |cx| cx.global_mut::<Quits>().0 += 1);
+        });
+        let quits = |cx: &mut VisualTestContext| cx.cx.read(|cx| cx.global::<Quits>().0);
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        simulator(&main, cx);
+        cx.run_until_parked();
+        click("move-simulator", cx);
+        let own_window = cx.windows()[1];
+        let mut other = VisualTestContext::from_window(own_window, cx);
+        other.simulate_resize(gpui::size(px(500.), px(700.)));
+        click("move-simulator", &mut other);
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        assert_eq!(quits(cx), 0);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert_eq!(quits(cx), 1);
+    }
+
     /// Chooses the first item of a list that has this text in it.
     fn choose(selector: &'static str, text: &str, cx: &mut VisualTestContext) {
         let bounds = cx.debug_bounds(selector).expect(selector);
