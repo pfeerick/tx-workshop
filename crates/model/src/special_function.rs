@@ -227,7 +227,8 @@ pub enum Action {
         screen: u8,
         repeat: Repeat,
     },
-    /// Presses SW1 to SW6 for this many tenths of a second.
+    /// Presses a button for this many tenths of a second. They are counted from
+    /// 1, as in [`Button::number`](crate::Button::number).
     PressButton {
         button: u8,
         tenths: u8,

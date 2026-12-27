@@ -64,6 +64,11 @@ pub struct ModuleSupport {
     pub usual_internal: Option<ModuleType>,
     pub bay: ModuleBay,
     pub access: Access,
+    /// Whether its firmware knows FlySky's AFHDS3 modules for the bay.
+    pub external_afhds3: bool,
+    /// Whether the built-in module has to be off for the one in the bay, and the
+    /// other way around.
+    pub one_at_a_time: bool,
 }
 
 /// What a type needs from the bay. `None` if it is only ever built in.
@@ -123,7 +128,6 @@ impl ModuleType {
             | ModuleType::Multi
             | ModuleType::Sbus
             | ModuleType::LemonDsmp
-            // Black and white radios don't have this one, except the N14.
             | ModuleType::FlyskyAfhds3 => (None, false),
             ModuleType::XjtPxx1 | ModuleType::R9mPxx1 | ModuleType::Dsm2 => (Some(Standard), false),
             ModuleType::R9mLitePxx1 => (Some(Small), false),
@@ -155,6 +159,9 @@ impl Hardware {
     /// is the type in the bay, if that is on.
     pub fn internal_module(&self, external: Option<ModuleType>) -> Option<ModuleType> {
         let internal = self.built_in_module?;
+        if self.radio.modules.one_at_a_time && external.is_some() {
+            return None;
+        }
         let blocked = matches!(
             (internal, external),
             (ModuleType::IsrmPxx2, Some(ModuleType::Ghost))
@@ -194,9 +201,10 @@ impl Hardware {
                 Access::Always => true,
             };
             let clashes = *module == ModuleType::Ghost && internal == Some(ModuleType::IsrmPxx2);
-            fits && (access || !needs.access) && !clashes
+            let is_known = *module != ModuleType::FlyskyAfhds3 || has.external_afhds3;
+            is_known && fits && (access || !needs.access) && !clashes
         };
-        if trainer_uses_bay {
+        if trainer_uses_bay || (has.one_at_a_time && internal.is_some()) {
             return Vec::new();
         }
         ModuleType::ALL.iter().copied().filter(is_offered).collect()
@@ -232,13 +240,18 @@ mod tests {
         for (module, boards) in [
             (
                 "CROSSFIRE",
-                "pa01 v12 v15 v16 c14 t15 t15h7 t15pro t18h7 t22 gx10 gx15 tx15 tx16smk3 h17",
+                "pa01 v12 v15 v16 c14 t15 t15h7 t15pro t18h7 t22 gx10 gx15 tx15 tx16smk3 h17 \
+                 n14 v14 v14lcd bumblebee t12max t14 t20 tpros boxer gx12 mt12 pocket tx12mk2 \
+                 zorro",
             ),
-            ("MULTIMODULE", "f16 nb4p pl18 t16 t18 tx16s"),
+            (
+                "MULTIMODULE",
+                "f16 nb4p pl18 t16 t18 tx16s commando8 t20v2 tprov2",
+            ),
             ("FLYSKY_AFHDS3", "el18 pl18u"),
             ("FLYSKY_AFHDS2A", "nv14"),
-            ("XJT_PXX1", "x10 x12s"),
-            ("ISRM_PXX2", "x10express"),
+            ("XJT_PXX1", "x10 x12s x9e"),
+            ("ISRM_PXX2", "x10express x7access x9d+2019"),
             ("NONE", "pl18ev st16"),
         ] {
             for board in boards.split(' ') {
@@ -267,6 +280,37 @@ mod tests {
         assert_eq!(external(&hardware("x10express", None, false)), access);
         assert_eq!(external(&hardware("gx10", None, false)), small);
         assert_eq!(external(&hardware("c14", None, false)), "CRSF, GHST");
+
+        // Without colour. The narrow screens show the last one as "Lemon DSMP".
+        let plain = |list: &str| list.replace("AFHDS3, ", "");
+        let without_access = |list: &str| {
+            let names = list.split(", ").filter(|name| !name.ends_with("ACCESS"));
+            names
+                .collect::<Vec<_>>()
+                .join(", ")
+                .replace("XJT Lite, ", "")
+        };
+        for (boards, list) in [
+            ("t12max x9e", plain(standard)),
+            ("boxer x9d+2019 x7access", plain(&access)),
+            ("gx12", plain(small)),
+            ("tprov2 commando8", without_access(&plain(small))),
+            ("n14", without_access(small)),
+        ] {
+            for board in boards.split(' ') {
+                assert_eq!(external(&hardware(board, None, false)), list, "{board}");
+            }
+        }
+    }
+
+    #[test]
+    fn one_radio_has_one_module_on_at_a_time() {
+        let commando = hardware("commando8", None, false);
+        let multi = Some(ModuleType::Multi);
+        assert_eq!(commando.internal_module(None), multi);
+        assert_eq!(commando.internal_module(Some(ModuleType::Crossfire)), None);
+        assert_eq!(commando.external_modules(multi, false), []);
+        assert!(!commando.external_modules(None, false).is_empty());
     }
 
     #[test]

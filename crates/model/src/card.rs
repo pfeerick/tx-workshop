@@ -128,7 +128,9 @@ impl Card {
         if RadioSettings::from_bytes(&bytes).selected_model() == Some(file) {
             return Ok(());
         }
-        fs::write(&path, radio::with_selected_model(&bytes, file)).map_err(|e| Error::io(&path, e))
+        let changed = radio::with_selected_model(&bytes, file)
+            .ok_or_else(|| Error::BadModelName(file.to_owned()))?;
+        fs::write(&path, changed).map_err(|e| Error::io(&path, e))
     }
 
     pub(crate) fn settings_path(&self) -> PathBuf {

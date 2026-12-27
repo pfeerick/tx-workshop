@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The radios themselves: what each one has, and what a new one is set to.
+//! Those without colour are in `plain_radio_list`.
 //!
 //! The controls are those of <https://sim.edgetx.org/radios.json>, in its
 //! order, which is how the simulator modules number them.
@@ -17,15 +18,18 @@ macro_rules! simulator {
         concat!("https://sim.edgetx.org/edgetx-", $board, "-simulator.wasm")
     };
 }
+pub(crate) use simulator;
 
 /// What most radios have.
-const RADIO: RadioType = RadioType {
+pub(crate) const RADIO: RadioType = RadioType {
     board: "",
     name: "",
     short_name: "",
     sticks: &Stick::ALL,
     switches: &[],
+    missing_switches: &[],
     buttons: 6,
+    button_switches: &[],
     flex_switches: 0,
     knobs: &[],
     trims: 4,
@@ -36,6 +40,11 @@ const RADIO: RadioType = RadioType {
     can_lock_keys: true,
     model_name_bytes: 15,
     timer_name_bytes: 8,
+    channel_name_bytes: 6,
+    input_name_bytes: 4,
+    flight_mode_name_bytes: 10,
+    has_helicopter: true,
+    has_colour_screen: true,
     keys: &[],
     screen: (480, 272),
     modules: ONLY_CROSSFIRE,
@@ -47,6 +56,8 @@ const ONLY_CROSSFIRE: ModuleSupport = ModuleSupport {
     usual_internal: Some(ModuleType::Crossfire),
     bay: ModuleBay::Standard,
     access: Access::Never,
+    external_afhds3: true,
+    one_at_a_time: false,
 };
 /// The firmware of these runs on radios with many different built-in modules.
 const MANY_MODULES: ModuleSupport = ModuleSupport {
@@ -59,6 +70,7 @@ const MANY_MODULES: ModuleSupport = ModuleSupport {
     usual_internal: Some(ModuleType::Multi),
     bay: ModuleBay::Standard,
     access: Access::ThroughAuxPort,
+    ..ONLY_CROSSFIRE
 };
 /// The built-in modules of several Flysky radios.
 const FLYSKY_OR_CROSSFIRE: ModuleSupport = ModuleSupport {
@@ -103,19 +115,19 @@ const TWO_PAGE_KEYS_AND_RTN: &[(&str, u8)] = &[
     ("TELE", 12),
 ];
 
-const fn plain(knob: Knob, label: &'static str) -> KnobPlace {
+pub(crate) const fn plain(knob: Knob, label: &'static str) -> KnobPlace {
     place(knob, label, KnobType::Knob)
 }
 
-const fn centred(knob: Knob, label: &'static str) -> KnobPlace {
+pub(crate) const fn centred(knob: Knob, label: &'static str) -> KnobPlace {
     place(knob, label, KnobType::KnobWithCentre)
 }
 
-const fn slider(knob: Knob, label: &'static str) -> KnobPlace {
+pub(crate) const fn slider(knob: Knob, label: &'static str) -> KnobPlace {
     place(knob, label, KnobType::Slider)
 }
 
-const fn six_positions(knob: Knob, label: &'static str) -> KnobPlace {
+pub(crate) const fn six_positions(knob: Knob, label: &'static str) -> KnobPlace {
     place(knob, label, KnobType::SixPositions)
 }
 
@@ -124,7 +136,7 @@ const fn extra(knob: Knob) -> KnobPlace {
     place(knob, knob.code(), KnobType::None)
 }
 
-const fn place(knob: Knob, label: &'static str, usual_type: KnobType) -> KnobPlace {
+pub(crate) const fn place(knob: Knob, label: &'static str, usual_type: KnobType) -> KnobPlace {
     KnobPlace {
         knob,
         label,

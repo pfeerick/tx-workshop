@@ -11,6 +11,14 @@ use crate::text::{Line, Node, encode, find, in_each, join_lines, parse, split_li
 /// Settings that can identify a person.
 const PRIVATE: [&str; 2] = ["ownerRegistrationID", "bluetoothName"];
 
+/// Radios without colour have this instead of `currModelFilename`.
+const MODEL_NUMBER: &str = "currModel";
+
+/// The file with this number on a radio without colour.
+fn numbered_model(number: u8) -> String {
+    format!("model{number:02}.yml")
+}
+
 /// One setting, or a group of nested ones.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Setting {
@@ -132,7 +140,8 @@ impl RadioSettings {
         let text = |key| file.get(key).filter(|value| !value.is_empty());
         RadioSettings {
             groups,
-            selected_model: text("currModelFilename"),
+            selected_model: text("currModelFilename")
+                .or_else(|| text(MODEL_NUMBER)?.parse().ok().map(numbered_model)),
             board: text("board"),
             version: text("semver"),
             stick_mode: text("stickMode")
@@ -410,6 +419,9 @@ const GROUPS: &[(&str, &[Entry])] = &[
             ("globalTimer", "Total running time", duration),
             ("selectedTheme", "Screen theme", as_written),
             ("currModelFilename", "Selected model's file", as_written),
+            (MODEL_NUMBER, "Selected model's file", |_, v| {
+                v.parse().ok().map(numbered_model)
+            }),
         ],
     ),
     (
@@ -490,6 +502,8 @@ const GROUPS: &[(&str, &[Entry])] = &[
                 Some(format!("{}%", number(v)?))
             }),
             ("backlightSrc", "Brightness control", source),
+            ("contrast", "Contrast or brightness", as_written),
+            ("invertLCD", "Swap black and white", on_off),
             ("alarmsFlash", "Flash the screen for warnings", on_off),
             ("statusLedError", "Status light, error", |_, v| {
                 led(v, "red")
@@ -690,12 +704,23 @@ fn words(name: &str) -> String {
 }
 
 /// The contents of a `radio.yml` with another model selected. Leaves out its
-/// `checksum`, which would no longer match.
-pub(crate) fn with_selected_model(bytes: &[u8], file: &str) -> Vec<u8> {
-    with_lines(bytes, &[("currModelFilename", encode(file, true))])
+/// `checksum`, which would no longer match. `None` if the radio can't select
+/// this file, because it numbers its models and this has no such name.
+pub(crate) fn with_selected_model(bytes: &[u8], file: &str) -> Option<Vec<u8>> {
+    let lines = split_lines(bytes);
+    let nodes = parse(&lines);
+    let has = |key| find(&nodes, key).is_some();
+    if has(MODEL_NUMBER) && !has("currModelFilename") {
+        let number = (0..=u8::MAX).find(|number| numbered_model(*number) == file)?;
+        return Some(with_settings(bytes, &[(MODEL_NUMBER, &number.to_string())]));
+    }
+    Some(with_lines(
+        bytes,
+        &[("currModelFilename", encode(file, true))],
+    ))
 }
 
-/// The same with other settings that are single words or numbers.
+/// The contents with other settings that are single words or numbers.
 pub(crate) fn with_settings(bytes: &[u8], settings: &[(&str, &str)]) -> Vec<u8> {
     let settings = settings.iter();
     let encoded: Vec<_> = settings
@@ -722,4 +747,24 @@ fn with_lines(bytes: &[u8], settings: &[(&str, Vec<u8>)]) -> Vec<u8> {
         lines.remove(checksum.line);
     }
     join_lines(lines.iter(), ending)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn some_radios_number_the_selected_model() {
+        let bytes = b"checksum: 1\nboard: gx12\ncurrModel: 3\ninvertLCD: 0\n";
+        let settings = RadioSettings::from_bytes(bytes);
+        assert_eq!(settings.selected_model(), Some("model03.yml"));
+        let changed = with_selected_model(bytes, "model12.yml").unwrap();
+        assert_eq!(changed, b"board: gx12\ncurrModel: 12\ninvertLCD: 0\n");
+        // It has no way to select these.
+        for other in ["model3.yml", "model256.yml", "other.yml"] {
+            assert_eq!(with_selected_model(bytes, other), None);
+        }
+        let by_name = with_selected_model(b"board: t15\n", "model3.yml").unwrap();
+        assert_eq!(by_name, b"board: t15\ncurrModelFilename: \"model3.yml\"\n");
+    }
 }
