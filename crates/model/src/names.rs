@@ -88,8 +88,8 @@ pub struct Source {
     pub kind: SourceKind,
 }
 
-/// Numbers are as in the file: inputs, channels, global variables and trainer
-/// channels count from 0, everything else from 1.
+/// Numbers are as in the file: inputs, channels, global variables, trainer
+/// channels and sensors count from 0, everything else from 1.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SourceKind {
     None,
@@ -111,7 +111,35 @@ pub enum SourceKind {
     Trainer(u8),
     /// Helicopter swash.
     Cyclic(u8),
+    /// Tmr1 to Tmr3.
+    Timer(u8),
+    /// The radio's own battery.
+    Battery,
+    /// The time of day.
+    Clock,
+    Telemetry {
+        sensor: u8,
+        reading: Reading,
+    },
     Unknown(String),
+}
+
+/// Which value of a telemetry sensor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reading {
+    Now,
+    Lowest,
+    Highest,
+}
+
+impl Reading {
+    fn sign(self) -> &'static str {
+        match self {
+            Reading::Now => "",
+            Reading::Lowest => "-",
+            Reading::Highest => "+",
+        }
+    }
 }
 
 impl From<SourceKind> for Source {
@@ -192,11 +220,17 @@ impl Source {
             SourceKind::Channel(n) => format!("CH{}", n + 1),
             SourceKind::GlobalVariable(n) => format!("GV{}", n + 1),
             SourceKind::LogicalSwitch(n) => format!("L{n:02}"),
+            SourceKind::Battery => "Batt".to_owned(),
+            SourceKind::Clock => "Time".to_owned(),
+            SourceKind::Telemetry { sensor, reading } => {
+                format!("Sensor {}{}", sensor + 1, reading.sign())
+            }
             SourceKind::Min
             | SourceKind::Max
             | SourceKind::Switch(_)
             | SourceKind::Button(_)
             | SourceKind::Cyclic(_)
+            | SourceKind::Timer(_)
             | SourceKind::Unknown(_) => self.kind.to_string(),
         };
         if self.inverted {
@@ -211,6 +245,9 @@ impl Source {
         Source::parse(&name) == *self && is_writable_name(&name)
     }
 }
+
+/// Telemetry sensors that a model can have.
+pub(crate) const SENSORS: u8 = 60;
 
 /// The names that a person gave to sources, such as `Roll` for an input.
 /// The radio's settings have those of switches, knobs and sticks. A model has
@@ -238,11 +275,15 @@ impl SourceNames {
 
     pub fn get(&self, source: &SourceKind) -> Option<&str> {
         // A trim goes by the name of its stick, as on the radio.
-        let stick = match source {
+        let named_as = match source {
             SourceKind::Trim(number) => trimmed_stick(*number).map(SourceKind::Stick),
+            SourceKind::Telemetry { sensor, .. } => Some(SourceKind::Telemetry {
+                sensor: *sensor,
+                reading: Reading::Now,
+            }),
             _ => None,
         };
-        let source = stick.as_ref().unwrap_or(source);
+        let source = named_as.as_ref().unwrap_or(source);
         self.0.get(source).map(String::as_str)
     }
 
@@ -290,6 +331,8 @@ impl SourceKind {
             "MIN" => return SourceKind::Min,
             "MAX" => return SourceKind::Max,
             "GR1" => return SourceKind::ButtonGroup,
+            "TX_VOLTAGE" => return SourceKind::Battery,
+            "TX_TIME" => return SourceKind::Clock,
             _ => {}
         }
         if let Some(stick) = Stick::ALL.into_iter().find(|s| s.code() == name) {
@@ -308,6 +351,15 @@ impl SourceKind {
             .or_else(|| called("gv", 0, 8).map(SourceKind::GlobalVariable))
             .or_else(|| called("ls", 1, 64).map(SourceKind::LogicalSwitch))
             .or_else(|| called("tr", 0, 15).map(SourceKind::Trainer))
+            .or_else(|| numbered("Tmr", 1, 3).map(SourceKind::Timer))
+            .or_else(|| {
+                let readings = [Reading::Now, Reading::Lowest, Reading::Highest];
+                readings.into_iter().find_map(|reading| {
+                    let sensor = name.strip_prefix("tele(")?.strip_prefix(reading.sign())?;
+                    let sensor = number(sensor.strip_suffix(')')?, 0, SENSORS - 1)?;
+                    Some(SourceKind::Telemetry { sensor, reading })
+                })
+            })
             .unwrap_or_else(|| SourceKind::Unknown(name.to_owned()))
     }
 }
@@ -340,6 +392,12 @@ impl fmt::Display for SourceKind {
             SourceKind::LogicalSwitch(n) => write!(f, "ls({n})"),
             SourceKind::Trainer(n) => write!(f, "tr({n})"),
             SourceKind::Cyclic(n) => write!(f, "CYC{n}"),
+            SourceKind::Timer(n) => write!(f, "Tmr{n}"),
+            SourceKind::Battery => f.write_str("TX_VOLTAGE"),
+            SourceKind::Clock => f.write_str("TX_TIME"),
+            SourceKind::Telemetry { sensor, reading } => {
+                write!(f, "tele({}{sensor})", reading.sign())
+            }
             SourceKind::Unknown(name) => f.write_str(name),
         }
     }
@@ -654,8 +712,36 @@ mod tests {
     #[test]
     fn source_names_survive_a_round_trip() {
         for name in [
-            "NONE", "I0", "!I31", "Rud", "Ele", "Thr", "!Ail", "P1", "P2", "MIN", "MAX", "SA",
-            "SF", "SW1", "SW6", "GR1", "T1", "T4", "ch(0)", "!ch(31)", "gv(8)", "ls(64)", "tr(15)",
+            "Tmr1",
+            "!Tmr3",
+            "TX_VOLTAGE",
+            "TX_TIME",
+            "tele(0)",
+            "tele(-7)",
+            "!tele(+59)",
+            "NONE",
+            "I0",
+            "!I31",
+            "Rud",
+            "Ele",
+            "Thr",
+            "!Ail",
+            "P1",
+            "P2",
+            "MIN",
+            "MAX",
+            "SA",
+            "SF",
+            "SW1",
+            "SW6",
+            "GR1",
+            "T1",
+            "T4",
+            "ch(0)",
+            "!ch(31)",
+            "gv(8)",
+            "ls(64)",
+            "tr(15)",
             "CYC3",
         ] {
             let source = Source::parse(name);
@@ -663,7 +749,7 @@ mod tests {
             assert_eq!(source.support(), Support::Available, "{name}");
         }
         for name in [
-            "tele(3)", "Tmr1", "I32", "I05", "ch(32)", "ls(0)", "", "x y",
+            "tele(60)", "tele(*1)", "Tmr4", "I32", "I05", "ch(32)", "ls(0)", "", "x y",
         ] {
             let source = Source::parse(name);
             assert_eq!(source.to_string(), name);

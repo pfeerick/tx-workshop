@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use crate::error::Error;
@@ -15,14 +16,18 @@ use crate::input::{
     MAX_INPUT_NAME_BYTES, new_input_line,
 };
 use crate::item::{Item, List, ListKind, check_name};
+use crate::logical_switch::{
+    Comparison, LOGICAL_SWITCH_DATA, LOGICAL_SWITCHES, LogicalSwitch, LogicalSwitchEdit, entry,
+    number_range,
+};
 use crate::mix::{FLIGHT_MODES, MIXES, Mix, MixEdit, MixId, new_mix, shorten};
-use crate::names::{Source, SourceKind, SourceNames, Stick, SwitchLetter};
+use crate::names::{Reading, SENSORS, Source, SourceKind, SourceNames, Stick, SwitchLetter};
 use crate::output::{EXTENDED_LIMITS, OUTPUTS, Output, OutputEdit};
 use crate::part::{Part, PartProblem, ProblemKind};
 use crate::section::{Section, SectionKind};
 use crate::storage::{read_settled, replace};
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
-use crate::{flight_mode, global_variable, input, mix, output};
+use crate::{flight_mode, global_variable, input, logical_switch, mix, output};
 
 pub const CHANNELS: u32 = 32;
 pub const MAX_MIXES: usize = 64;
@@ -139,7 +144,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 8] = [
+static KINDS: [(Part, Kind); 9] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -148,10 +153,11 @@ static KINDS: [(Part, Kind); 8] = [
     (Part::FlightModes, Kind::Section(&FLIGHT_MODE_DATA)),
     (Part::FlightModes, Kind::Section(&EXTENDED_TRIMS)),
     (Part::GlobalVariables, Kind::Section(&GLOBAL_VARIABLE_DATA)),
+    (Part::LogicalSwitches, Kind::Section(&LOGICAL_SWITCH_DATA)),
 ];
 
-/// A model file, with its mixes, inputs, outputs, flight modes and global
-/// variables ready to edit.
+/// A model file, with its mixes, inputs, outputs, flight modes, global
+/// variables and logical switches ready to edit.
 ///
 /// Mixes are always in channel order and input lines in the order of their
 /// inputs, as the radio writes them. That doesn't change what they do. The file
@@ -292,6 +298,28 @@ impl Model {
         kinds.into_iter().map(Source::from).collect()
     }
 
+    /// Every source worth offering for a logical switch: those of
+    /// [`source_choices`](Model::source_choices), the timers, the battery, the
+    /// clock and the model's telemetry sensors. Mixes and inputs can use them
+    /// too, but few would.
+    pub fn logical_source_choices(&self) -> Vec<Source> {
+        let lines = self.lines();
+        let nodes = parse(&lines);
+        let mut choices = self.source_choices();
+        let mut add = |kind| choices.push(Source::from(kind));
+        (1..=3).map(SourceKind::Timer).for_each(&mut add);
+        add(SourceKind::Battery);
+        add(SourceKind::Clock);
+        for (sensor, _) in in_each(&lines, &nodes, "telemetrySensors", "label") {
+            if let Some(sensor) = sensor.parse().ok().filter(|n| *n < SENSORS) {
+                for reading in [Reading::Now, Reading::Lowest, Reading::Highest] {
+                    add(SourceKind::Telemetry { sensor, reading });
+                }
+            }
+        }
+        choices
+    }
+
     /// The names that the person gave to sources in this model, and those in
     /// `radio`. This reads the whole file, so keep the result for a list of
     /// mixes.
@@ -323,6 +351,12 @@ impl Model {
             GLOBAL_VARIABLES as u8,
             SourceKind::GlobalVariable,
         ));
+        names.extend(numbered("telemetrySensors", "label", SENSORS, |sensor| {
+            SourceKind::Telemetry {
+                sensor,
+                reading: Reading::Now,
+            }
+        }));
         names
     }
 
@@ -602,6 +636,42 @@ impl Model {
         variable.ok_or(Error::BadValue("a global variable must be from GV1 to GV9"))
     }
 
+    /// All logical switches, L1 first. Unused ones are included.
+    pub fn logical_switches(&self) -> Vec<LogicalSwitch> {
+        let reader = self.section(&LOGICAL_SWITCH_DATA).reader();
+        (0..LOGICAL_SWITCHES as u8)
+            .map(|index| LogicalSwitch::read(&reader, &index.to_string(), index + 1))
+            .collect()
+    }
+
+    /// Changes one setting of a logical switch, counted from 1.
+    pub fn edit_logical_switch(
+        &mut self,
+        number: u8,
+        edit: LogicalSwitchEdit,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::LogicalSwitches)?;
+        let variables = self.global_variables();
+        edit.apply(self.section_mut(&LOGICAL_SWITCH_DATA), number, &variables)
+    }
+
+    /// Removes everything about a logical switch, counted from 1.
+    pub fn clear_logical_switch(&mut self, number: u8) -> Result<(), Error> {
+        self.check_editable(Part::LogicalSwitches)?;
+        let entry = entry(number)?;
+        self.section_mut(&LOGICAL_SWITCH_DATA).remove_entry(&entry);
+        Ok(())
+    }
+
+    /// The numbers that a logical switch can compare a source with. They are
+    /// percentages for most sources, tenths of a volt for the battery, seconds
+    /// for a timer and minutes since midnight for the clock. For a global
+    /// variable or a sensor they are the stored number, without its decimal
+    /// point.
+    pub fn comparison_range(&self, comparison: Comparison, source: &Source) -> RangeInclusive<i32> {
+        number_range(comparison, source, &self.global_variables())
+    }
+
     /// Takes over one part of another copy of the model, and nothing else. Use
     /// it to pass edits to and from the simulator's copy.
     pub fn replace_part(&mut self, part: Part, other: &Model) -> Result<(), Error> {
@@ -623,8 +693,8 @@ impl Model {
     /// Undoes what the radio does to every model that it saves. It replaces
     /// controls that it doesn't have with `NONE`, shortens names and drops
     /// settings that it doesn't know. `sent` is the model that the radio was
-    /// given. Mixes, input lines, outputs, flight modes and global variables that
-    /// differ from it only in that way become what they were; those that a person
+    /// given. Mixes, input lines, outputs, flight modes, global variables and
+    /// logical switches that differ from it only in that way become what they were; those that a person
     /// changed on the radio stay changed.
     pub fn restore_lost_settings(&mut self, sent: &Model) {
         for block in &mut self.blocks {
@@ -884,6 +954,8 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str) -> bool {
         u8::try_from(number).is_ok_and(|n| flight_mode::is_after_saving(sent, saved, n))
     } else if sent.kind.key == GLOBAL_VARIABLE_DATA.key {
         global_variable::is_after_saving(sent, saved, entry)
+    } else if sent.kind.key == LOGICAL_SWITCH_DATA.key {
+        logical_switch::is_after_saving(sent, saved, entry)
     } else {
         false
     }

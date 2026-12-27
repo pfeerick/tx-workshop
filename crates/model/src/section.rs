@@ -159,11 +159,7 @@ impl Section {
                 self.replace_entry(&entry, other);
             }
         }
-        let is_empty = |section: &Section| section.entries().is_empty();
-        if is_empty(self) && self.has_changes() {
-            // The radio leaves an empty section out.
-            self.lines.clear();
-        }
+        self.remove_empty_heading();
     }
 
     pub fn entries(&self) -> Vec<String> {
@@ -179,12 +175,28 @@ impl Section {
             .collect()
     }
 
-    /// Takes over one entry, or removes it if `other` hasn't got it.
-    pub fn replace_entry(&mut self, entry: &str, other: &Section) {
+    fn remove_lines(&mut self, entry: &str) {
         if let Some(node) = self.reader().node(&[entry]) {
             let lines = node.line..=node.last_line();
             self.lines.drain(lines);
         }
+    }
+
+    pub fn remove_entry(&mut self, entry: &str) {
+        self.remove_lines(entry);
+        self.remove_empty_heading();
+    }
+
+    /// The radio leaves an empty section out.
+    fn remove_empty_heading(&mut self) {
+        if self.has_changes() && self.entries().is_empty() {
+            self.lines.clear();
+        }
+    }
+
+    /// Takes over one entry, or removes it if `other` hasn't got it.
+    pub fn replace_entry(&mut self, entry: &str, other: &Section) {
+        self.remove_lines(entry);
         let theirs = other.reader();
         let Some(node) = theirs.node(&[entry]) else {
             return;
