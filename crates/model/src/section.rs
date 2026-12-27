@@ -40,7 +40,7 @@ pub(crate) struct SectionKind {
     pub texts: &'static [&'static str],
     /// Those that hold a number or a source.
     pub amounts: &'static [&'static str],
-    /// Those that the radio writes itself. They don't count as a change, and
+    /// Those of an entry that the radio writes itself, by their path. They don't count as a change, and
     /// taking over an entry from another copy leaves them as they are.
     pub written_by_radio: &'static [&'static str],
     /// Gives the usual form of any other value from its path and text, or `None`
@@ -168,6 +168,27 @@ impl Section {
         set_value(&mut self.lines, path, value, &self.style, steps);
     }
 
+    /// Removes the setting at a path and everything below it.
+    pub fn remove(&mut self, path: &[&str]) {
+        if let Some(node) = self.reader().node(path) {
+            let lines = node.line..=node.last_line();
+            self.lines.drain(lines);
+        }
+    }
+
+    /// Adds an entry with the same settings as another one.
+    pub fn copy_entry(&mut self, entry: &str, new: &str) {
+        let reader = self.reader();
+        let (Some(root), Some(node)) = (reader.root.as_ref(), reader.node(&[entry])) else {
+            return;
+        };
+        let place = place_for(root, new);
+        let mut added = self.lines[node.line..=node.last_line()].to_vec();
+        let text = &mut added[0].text;
+        text.splice(node.col..node.col + entry.len(), new.bytes());
+        insert_lines(&mut self.lines, place, added, &self.style);
+    }
+
     fn add_heading(&mut self) {
         if self.lines.is_empty() {
             let text = format!("{}:", self.kind.key);
@@ -223,15 +244,8 @@ impl Section {
         .collect()
     }
 
-    fn remove_lines(&mut self, entry: &str) {
-        if let Some(node) = self.reader().node(&[entry]) {
-            let lines = node.line..=node.last_line();
-            self.lines.drain(lines);
-        }
-    }
-
     pub fn remove_entry(&mut self, entry: &str) {
-        self.remove_lines(entry);
+        self.remove(&[entry]);
         self.remove_empty_heading();
     }
 
@@ -246,9 +260,15 @@ impl Section {
     pub fn replace_entry(&mut self, entry: &str, other: &Section) {
         let theirs = other.reader();
         let written = self.kind.written_by_radio.iter();
-        let written: Vec<_> = written.map(|key| (*key, self.get(&[entry, key]))).collect();
+        let written: Vec<_> = written
+            .map(|key| {
+                let path: Vec<_> = [entry].into_iter().chain(key.split('.')).collect();
+                let value = self.get(&path);
+                (path, value)
+            })
+            .collect();
         let place = self.reader().node(&[entry]).map(|node| node.line);
-        self.remove_lines(entry);
+        self.remove(&[entry]);
         let Some(node) = theirs.node(&[entry]) else {
             return;
         };
@@ -264,9 +284,9 @@ impl Section {
         let added = indent_again(added, col, self.nested, &self.style);
         let place = place.unwrap_or_else(|| place_for(&root, entry));
         insert_lines(&mut self.lines, place, added, &self.style);
-        for (key, value) in written {
-            if !value.is_empty() && self.get(&[entry, key]) != value {
-                self.set(&[entry, key], &value);
+        for (path, value) in written {
+            if !value.is_empty() && self.get(&path) != value {
+                self.set(&path, &value);
             }
         }
     }
@@ -340,7 +360,8 @@ fn meaning_of(kind: &SectionKind, lines: &[Line]) -> Meaning {
             return None;
         }
         let key = path.rsplit('.').next().unwrap_or_default();
-        if kind.written_by_radio.contains(&key) {
+        let in_entry = path.split_once('.').map_or(path, |(_, rest)| rest);
+        if kind.written_by_radio.contains(&in_entry) {
             return None;
         }
         if kind.texts.contains(&key) {

@@ -311,10 +311,8 @@ impl Source {
             SourceKind::ButtonGroup => radio.buttons > 0,
             // Radios keep the names of trims that they don't have.
             SourceKind::Trim(number) if *number > radio.trims => return Support::Unknown,
-            SourceKind::Telemetry { sensor, .. } if *sensor >= radio.sensors => {
-                return Support::Unknown;
-            }
             SourceKind::GlobalVariable(number) => *number < radio.global_variables,
+            SourceKind::Telemetry { sensor, .. } => *sensor < radio.sensors,
             SourceKind::Unknown(name) => {
                 let missing = missing_switch(name).is_some_and(str::is_empty)
                     || ["SL", "P", "SW"]
@@ -374,6 +372,11 @@ impl Source {
         } else {
             name
         }
+    }
+
+    /// What the radio leaves of a sensor that it doesn't have.
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(&self.kind, SourceKind::Unknown(name) if name.is_empty())
     }
 
     pub(crate) fn is_writable(&self) -> bool {
@@ -466,6 +469,10 @@ impl SourceNames {
                 .get(usize::from(*knob))
                 .map(|place| SourceKind::Knob(place.knob)),
             SwitchKind::Trim(button) => Some(SourceKind::Trim(button.trim)),
+            SwitchKind::Sensor(number) => Some(SourceKind::Telemetry {
+                sensor: number.wrapping_sub(1),
+                reading: Reading::Now,
+            }),
             _ => None,
         };
         let own = switch.label_on(self.radio);
@@ -669,6 +676,11 @@ pub enum SwitchKind {
     /// Counted from 0.
     FlightMode(u8),
     Trim(TrimButton),
+    /// While telemetry comes in.
+    Telemetry,
+    /// Until a telemetry sensor, counted from 1, is lost. It is also on before
+    /// any value has come in.
+    Sensor(u8),
     Unknown(String),
 }
 
@@ -716,6 +728,7 @@ impl Switch {
                 return Support::Missing;
             }
             SwitchKind::Trim(button) if button.trim > radio.trims => return Support::Unknown,
+            SwitchKind::Sensor(number) if *number > radio.sensors => return Support::Missing,
             SwitchKind::Unknown(name) => name,
             _ => return Support::Available,
         };
@@ -764,6 +777,8 @@ impl Switch {
             }
             SwitchKind::Trim(trim) => trim.label(radio.sticks),
             SwitchKind::Logical(n) => format!("L{n:02}"),
+            SwitchKind::Telemetry => "Telemetry".to_owned(),
+            SwitchKind::Sensor(n) => format!("Sensor {n}"),
             kind => kind.to_string(),
         };
         if self.inverted {
@@ -784,6 +799,7 @@ impl SwitchKind {
         match name {
             "NONE" => return SwitchKind::None,
             "ON" => return SwitchKind::On,
+            "TELEMETRY_STREAMING" => return SwitchKind::Telemetry,
             _ => {}
         }
         if let Some(trim) = TrimButton::parse(name) {
@@ -822,6 +838,11 @@ impl SwitchKind {
                     .and_then(|n| number(n, 1, 64))
                     .map(SwitchKind::Logical)
             })
+            .or_else(|| {
+                name.strip_prefix('T')
+                    .and_then(|n| number(n, 1, MOST_SENSORS))
+                    .map(SwitchKind::Sensor)
+            })
             .unwrap_or_else(|| SwitchKind::Unknown(name.to_owned()))
     }
 }
@@ -852,6 +873,8 @@ impl fmt::Display for SwitchKind {
             SwitchKind::Logical(n) => write!(f, "L{n}"),
             SwitchKind::FlightMode(n) => write!(f, "FM{n}"),
             SwitchKind::Trim(button) => button.fmt(f),
+            SwitchKind::Telemetry => f.write_str("TELEMETRY_STREAMING"),
+            SwitchKind::Sensor(n) => write!(f, "T{n}"),
             SwitchKind::Unknown(name) => f.write_str(name),
         }
     }
@@ -941,7 +964,7 @@ mod tests {
             assert_eq!(source.support(&T15), Support::Available, "{name}");
         }
         for name in [
-            "tele(60)", "tele(*1)", "Tmr4", "I32", "I05", "ch(32)", "ls(0)", "", "x y",
+            "tele(99)", "tele(*1)", "Tmr4", "I32", "I05", "ch(32)", "ls(0)", "", "x y",
         ] {
             let source = Source::parse(name);
             assert_eq!(source.to_string(), name);
