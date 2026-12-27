@@ -1,0 +1,55 @@
+{
+  "name": "TX Workshop",
+  "themes": [
+    {
+      "name": "TX Workshop Light",
+      "mode": "light",
+      "colors": {
+        "background": "#ffffff",
+        "foreground": "#17211e",
+        "border": "#dbe2df",
+        "input.border": "#c3ceca",
+        "muted.background": "#f1f5f3",
+        "muted.foreground": "#5a6964",
+        "secondary.background": "#e6edea",
+        "secondary.hover.background": "#dae4e0",
+        "secondary.active.background": "#cbd8d3",
+        "secondary.foreground": "#17211e",
+        "accent.background": "#e3f0ec",
+        "accent.foreground": "#17211e",
+        "primary.background": "#0e6b5a",
+        "primary.hover.background": "#0b5a4c",
+        "primary.active.background": "#094b3f",
+        "primary.foreground": "#ffffff",
+        "ring": "#0e6b5a",
+        "warning.background": "#b45309",
+        "warning.foreground": "#ffffff"
+      }
+    },
+    {
+      "name": "TX Workshop Dark",
+      "mode": "dark",
+      "colors": {
+        "background": "#151b19",
+        "foreground": "#e4ebe8",
+        "border": "#2c3734",
+        "input.border": "#3d4b47",
+        "muted.background": "#1c2422",
+        "muted.foreground": "#97a7a1",
+        "secondary.background": "#27322f",
+        "secondary.hover.background": "#303d39",
+        "secondary.active.background": "#394843",
+        "secondary.foreground": "#e4ebe8",
+        "accent.background": "#20332e",
+        "accent.foreground": "#e4ebe8",
+        "primary.background": "#5cc9b0",
+        "primary.hover.background": "#74d5bf",
+        "primary.active.background": "#48b39b",
+        "primary.foreground": "#0c1a16",
+        "ring": "#5cc9b0",
+        "warning.background": "#f0b35a",
+        "warning.foreground": "#1d1405"
+      }
+    }
+  ]
+}

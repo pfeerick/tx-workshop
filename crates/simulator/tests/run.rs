@@ -66,6 +66,9 @@ fn inputs_reach_the_channels() {
         channels.len() == 6 && channels[..5] == [-1024, 1024, 512, 0, 1024]
     });
     wait_until("caught exceptions", || radio.channels()[5] > 10);
+    wait_until("the first button", || radio.buttons() == [true, false]);
+    radio.set_button(1, true).unwrap();
+    wait_until("the second button", || radio.buttons() == [false, true]);
     radio.stop().unwrap();
 }
 

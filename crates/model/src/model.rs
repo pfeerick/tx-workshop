@@ -294,6 +294,20 @@ impl Model {
         Ok(())
     }
 
+    /// Undoes what the radio does to every model that it saves. It replaces
+    /// controls that it doesn't have with `NONE`, shortens names and drops
+    /// settings that it doesn't know. `sent` is the model that the radio was
+    /// given. Mixes that differ from it only in that way become what they were;
+    /// those that a person changed on the radio stay changed.
+    pub fn restore_lost_settings(&mut self, sent: &Model) {
+        let mut sent: Vec<_> = sent.items.iter().collect();
+        for item in &mut self.items {
+            if let Some(index) = (sent.iter()).position(|sent| sent.is_after_saving(item)) {
+                item.lines = self.style.restyle(self.base, &sent.remove(index).lines);
+            }
+        }
+    }
+
     /// Whether two copies of a model have the same mixes, however they are
     /// written.
     pub fn has_same_mixes(&self, other: &Model) -> bool {

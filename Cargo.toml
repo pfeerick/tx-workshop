@@ -13,6 +13,9 @@ publish = false
 [workspace.dependencies]
 gpui = { version = "0.3.0", default-features = false }
 gpui_platform = "0.3.0"
+gpui-component = "1.1.0"
+gpui-kit-assets = "1.1.0"
+tx-workshop-model = { version = "0.1.0", path = "crates/model" }
 
 [profile.dev]
 # Keeps line numbers in backtraces while making builds smaller and faster.

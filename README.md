@@ -1,12 +1,19 @@
 # TX Workshop
 
-TX Workshop is a desktop app for people who fly with EdgeTX radios. It will open, edit and simulate the radio's models, and show the radio's settings read-only, starting with the Jumper T15. It runs on Windows, Linux and macOS, on x64 and arm64.
+TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and edits the radio's models and shows the radio's settings read-only, and will simulate models too, starting with the Jumper T15. It runs on Windows, Linux and macOS, on x64 and arm64.
 
 **This is an independent project. It is not part of EdgeTX, and the EdgeTX project does not endorse or support it.** It is written from scratch and contains no code from EdgeTX, OpenTX or Companion.
 
 ## Where it is now
 
-Development has just started. The app opens a window, and can't open or edit models yet.
+Development has just started. The app can already:
+
+- open the folder of a Jumper T15's SD card, and show the selected model's mixes
+- edit, add, move and delete mixes, and save them without touching any other setting in the file
+- ask which mixes to keep if the radio changed them too
+- show the radio's own settings, read-only
+
+It hasn't been tried with a real radio's card yet, so work on a copy of yours. The simulator is still to come.
 
 ## Try a build
 

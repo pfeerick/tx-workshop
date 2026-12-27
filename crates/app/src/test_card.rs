@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! An SD card folder for tests. Its files were written by hand for this
+//! project. Nothing in them comes from a radio.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use tx_workshop_model::Model;
+
+const RADIO: &str = "\
+semver: 3.1.0
+board: t15
+currModelFilename: model1.yml
+stickMode: 1
+lightAutoOff: 2
+somethingNew: 7
+";
+
+const MODEL: &str = "\
+semver: 3.1.0
+header:
+   name: \"Glider\"
+expoData:
+ -
+   chn: 0
+   name: \"Roll\"
+mixData:
+ -
+   destCh: 0
+   srcRaw: I0
+   weight: 100
+   mltpx: ADD
+   swtch: NONE
+   flightModes: \"000000000\"
+ -
+   destCh: 0
+   srcRaw: SA
+   weight: 50
+   mltpx: ADD
+   swtch: SB2
+   flightModes: \"000000000\"
+ -
+   destCh: 2
+   srcRaw: Thr
+   weight: 100
+   mltpx: REPL
+   swtch: NONE
+   flightModes: \"000000000\"
+somethingElse: kept
+";
+
+/// Deletes its folder when dropped.
+pub struct TestCard {
+    pub folder: PathBuf,
+}
+
+impl TestCard {
+    pub fn new() -> TestCard {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let folder =
+            std::env::temp_dir().join(format!("tx-workshop-app-{}-{number}", std::process::id()));
+        fs::create_dir_all(folder.join("RADIO")).unwrap();
+        fs::create_dir_all(folder.join("MODELS")).unwrap();
+        fs::write(folder.join("RADIO/radio.yml"), RADIO).unwrap();
+        let card = TestCard { folder };
+        card.write(MODEL);
+        card
+    }
+
+    fn path(&self) -> PathBuf {
+        self.folder.join("MODELS/model1.yml")
+    }
+
+    pub fn read(&self) -> String {
+        fs::read_to_string(self.path()).unwrap()
+    }
+
+    pub fn write(&self, text: &str) {
+        fs::write(self.path(), text).unwrap();
+    }
+
+    pub fn model(&self) -> Model {
+        Model::from_bytes(self.path(), self.read().into_bytes())
+    }
+}
+
+impl Drop for TestCard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}

@@ -7,8 +7,9 @@ use tempfile::TempDir;
 
 use crate::error::{AtPath, Result};
 
-/// Folders that can be large and that the radio doesn't need to run.
-const SKIPPED: [&str; 3] = ["FIRMWARE", "LOGS", "SCREENSHOTS"];
+/// Folders that can be large and that the radio doesn't need to run. `SOUNDS`
+/// can go once the app plays the radio's sound.
+const SKIPPED: [&str; 4] = ["FIRMWARE", "LOGS", "SCREENSHOTS", "SOUNDS"];
 
 /// A temporary copy of an SD card for the simulator to write to. It is deleted
 /// when dropped.
@@ -26,7 +27,7 @@ impl WorkingCard {
         Ok(Self { folder })
     }
 
-    /// Copies a card. Logs, screenshots and firmware files are left out.
+    /// Copies a card. Logs, screenshots, sounds and firmware files are left out.
     pub fn copy_of(card: &Path) -> Result<Self> {
         let copy = Self::empty()?;
         copy_folder(card, copy.path(), &SKIPPED)?;

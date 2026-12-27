@@ -25,6 +25,7 @@ const START_LIMIT: Duration = Duration::from_secs(30);
 const STOP_LIMIT: Duration = Duration::from_secs(15);
 const END_LIMIT: Duration = Duration::from_secs(5);
 const MOST_CHANNELS: u32 = 64;
+const MOST_BUTTONS: i32 = 32;
 
 /// Something the simulated radio did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +68,7 @@ pub struct StartOptions {
 struct Latest {
     screen: Option<Arc<Screen>>,
     channels: Vec<i16>,
+    buttons: Vec<bool>,
 }
 
 /// A running simulated radio.
@@ -158,6 +160,12 @@ impl Simulator {
         self.latest.lock().unwrap().channels.clone()
     }
 
+    /// Which of the buttons SW1 to SW6 are on, updated with the channels. Empty
+    /// if the module can't tell.
+    pub fn buttons(&self) -> Vec<bool> {
+        self.latest.lock().unwrap().buttons.clone()
+    }
+
     /// Moves a stick or knob. `position` goes from -1024 to 1024.
     pub fn set_analog(&self, input: Analog, position: i16) {
         let mut controls = self.controls.lock().unwrap();
@@ -233,6 +241,7 @@ struct Radio {
     screen: Buffer,
     size: (u32, u32, u32),
     channels: Buffer,
+    button_count: i32,
 }
 
 /// Memory inside the module.
@@ -276,6 +285,7 @@ impl Radio {
                 address: 0,
                 length: 0,
             },
+            button_count: 0,
         };
         if radio.has("_initialize") {
             radio.call::<_, ()>("_initialize", ())?;
@@ -302,6 +312,10 @@ impl Radio {
                 options.utc_offset_seconds,
             ),
         )?;
+        if radio.has("simuGetNumCustomSwitches") && radio.has("simuGetCustomSwitchState") {
+            let count: i32 = radio.call("simuGetNumCustomSwitches", ())?;
+            radio.button_count = count.clamp(0, MOST_BUTTONS);
+        }
         // Starting moves every switch up, so this has to come after it.
         for switch in options.controls.raw_switches() {
             radio.call::<_, ()>("simuSetSwitch", switch)?;
@@ -369,7 +383,10 @@ impl Radio {
             if refreshed.elapsed() >= REFRESH {
                 refreshed = Instant::now();
                 let channels = self.copy_channels()?;
-                latest.lock().unwrap().channels = channels;
+                let buttons = self.buttons()?;
+                let mut latest = latest.lock().unwrap();
+                latest.channels = channels;
+                latest.buttons = buttons;
             }
         }
         Ok(())
@@ -406,6 +423,12 @@ impl Radio {
             depth,
             pixels,
         })
+    }
+
+    fn buttons(&mut self) -> Result<Vec<bool>> {
+        (0..self.button_count)
+            .map(|button| Ok(self.call::<_, i32>("simuGetCustomSwitchState", button)? != 0))
+            .collect()
     }
 
     fn copy_channels(&mut self) -> Result<Vec<i16>> {

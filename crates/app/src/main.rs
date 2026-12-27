@@ -7,7 +7,18 @@
 )]
 
 mod app;
+mod describe;
+mod document;
+mod mix_editor;
+mod mix_table;
+mod settings_view;
+#[cfg(test)]
+mod test_card;
+mod times;
+mod workspace;
 
 fn main() {
-    gpui_platform::application().run(app::start);
+    gpui_platform::application()
+        .with_assets(gpui_kit_assets::Assets)
+        .run(app::start);
 }
