@@ -634,7 +634,8 @@ impl MainWindow {
     fn name_label(&mut self, label: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let all = open.models.list.labels.clone();
-        let form = cx.new(|cx| LabelForm::new(label, all.clone(), window, cx));
+        let language = open.models.label_match.language;
+        let form = cx.new(|cx| LabelForm::new(label, all.clone(), language, window, cx));
         let title = SharedString::from(form.read(cx).title());
         let done = move |this: &mut MainWindow,
                          _: &Entity<LabelForm>,
@@ -2328,16 +2329,18 @@ pub(crate) mod tests {
     fn start(cx: &mut TestAppContext) -> (Entity<MainWindow>, &mut VisualTestContext) {
         cx.update(|cx| {
             if !cx.has_global::<Places>() {
-                // Never the person's own module.
+                // Never the person's own files. Nobody can make a folder in a
+                // file, not even root.
+                let nowhere = std::env::current_exe().unwrap();
                 cx.set_global(Places {
-                    modules: "/no/such/folder".into(),
-                    cache: "/no/such/folder".into(),
-                    cards: "/no/such/folder/cards".into(),
-                    transmitters: "/no/such/folder/transmitters.txt".into(),
-                    windows: "/no/such/folder/windows.txt".into(),
-                    zoom: "/no/such/folder/zoom.txt".into(),
-                    sections: "/no/such/folder/sections.txt".into(),
-                    preferences: "/no/such/folder/preferences.txt".into(),
+                    modules: nowhere.join("modules"),
+                    cache: nowhere.join("cache"),
+                    cards: nowhere.join("cards"),
+                    transmitters: nowhere.join("transmitters.txt"),
+                    windows: nowhere.join("windows.txt"),
+                    zoom: nowhere.join("zoom.txt"),
+                    sections: nowhere.join("sections.txt"),
+                    preferences: nowhere.join("preferences.txt"),
                 });
             }
             crate::app::set_up(cx);
@@ -2811,6 +2814,30 @@ pub(crate) mod tests {
             let warnings = &(mixer_scripts::PAGE.rows)(document)[0].warnings;
             assert!(warnings[0].contains("gain.lua"), "{warnings:?}");
         });
+    }
+
+    #[gpui::test]
+    async fn labels_follow_the_radios_language(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.change_radio("stickMode: 1", "stickMode: 1\nuiLanguage: de");
+        card.add_model("model2.yml", "Big Wing");
+        let (main, cx) = open(&card, cx);
+        show(&main, Screen::Models, cx);
+        assert!(cx.debug_bounds("label-Unlabeled").is_none());
+        let change = CardChange::Label("model2.yml".into(), "Käse".into(), true);
+        change_labels(&main, change, cx);
+        click("label-Kein Label", cx);
+        let shown = main.read_with(cx, |main, _| {
+            let models = &main.open.as_ref().unwrap().models;
+            let shown = models.shown(&main.ticked_labels).into_iter();
+            shown.map(|entry| entry.name.clone()).collect::<Vec<_>>()
+        });
+        assert_eq!(shown, ["Glider"]);
+        show(&main, Screen::Setup, cx);
+        type_in("field-New label", "Größe", cx);
+        click("add-New label", cx);
+        let labels = document(&main, cx).read_with(cx, |document, _| document.model().labels());
+        assert_eq!(labels, ["Größe"]);
     }
 
     #[gpui::test]

@@ -315,14 +315,14 @@ impl Control {
 
     pub fn add<C>(
         title: &'static str,
-        longest: usize,
+        limit: Limit,
         parse: impl Fn(&str) -> Result<C, String> + 'static,
     ) -> Control
     where
         C: FnOnce(&mut Model) -> Result<(), Error> + 'static,
     {
         let kind = Kind::Add {
-            limit: Limit::Radio(longest),
+            limit,
             parse: Rc::new(move |text| parse(text).map(boxed)),
         };
         Control::new(title, kind)

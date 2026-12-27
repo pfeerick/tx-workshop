@@ -65,15 +65,6 @@ impl LabelLanguage {
     }
 }
 
-/// [`LabelLanguage::unlabeled`] in English. It goes once the screens use the
-/// radio's own name.
-pub const UNLABELED: &str = ENGLISH.unlabeled;
-
-/// [`LabelLanguage::check_label`] in English. It goes with [`UNLABELED`].
-pub fn check_label_name(name: &str) -> Result<(), Error> {
-    ENGLISH.check_label(name)
-}
-
 const fn language(
     favorites: &'static str,
     unlabeled: &'static str,

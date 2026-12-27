@@ -3,7 +3,8 @@
 //! The open model, with undo and redo.
 
 use tx_workshop_model::{
-    Error, Hardware, InputLineId, MixId, Model, Page, PageChoice, Part, RadioSettings, SourceNames,
+    Error, Hardware, InputLineId, LabelLanguage, MixId, Model, Page, PageChoice, Part,
+    RadioSettings, SourceNames,
 };
 
 use crate::card_files::CardFiles;
@@ -54,6 +55,7 @@ pub struct Document {
     hidden_pages: Vec<Page>,
     /// All labels on the card, in the radio's order.
     card_labels: Vec<String>,
+    label_language: LabelLanguage,
     /// The rest of the card.
     files: CardFiles,
     described: Described,
@@ -77,6 +79,7 @@ impl Document {
             hardware: settings.hardware().clone(),
             hidden_pages: hidden_pages(settings),
             card_labels: Vec::new(),
+            label_language: settings.label_match().language,
             files: CardFiles::none(settings.hardware().radio),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -86,6 +89,10 @@ impl Document {
 
     pub fn card_labels(&self) -> &[String] {
         &self.card_labels
+    }
+
+    pub fn label_language(&self) -> LabelLanguage {
+        self.label_language
     }
 
     pub fn set_card_labels(&mut self, labels: Vec<String>) {
@@ -169,6 +176,7 @@ impl Document {
 
     pub fn set_radio(&mut self, settings: &RadioSettings) {
         self.hidden_pages = hidden_pages(settings);
+        self.label_language = settings.label_match().language;
         let changed =
             self.hardware != *settings.hardware() || self.radio_names != *settings.names();
         self.hardware = settings.hardware().clone();

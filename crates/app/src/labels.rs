@@ -16,7 +16,7 @@ use gpui_component::{
     menu::DropdownMenu,
     v_flex,
 };
-use tx_workshop_model::{MAX_LABEL_BYTES, ModelOrder, UNLABELED, check_label_name};
+use tx_workshop_model::{LabelLanguage, ModelOrder};
 
 use crate::form::{self, Limit, hint, labelled};
 use crate::models::{self, Action, CardChange, CardModels, FormEvent, menu_item};
@@ -35,9 +35,9 @@ fn order_name(order: ModelOrder) -> &'static str {
 /// The ticks that still mean something for these models.
 pub fn still_there(ticked: &mut Vec<String>, card: &CardModels) {
     let has_unlabeled = has_unlabeled(card);
-    ticked.retain(|label| match label.as_str() {
-        UNLABELED => has_unlabeled,
-        _ => card.list.labels.contains(label),
+    ticked.retain(|label| match label == card.label_match.language.unlabeled {
+        true => has_unlabeled,
+        false => card.list.labels.contains(label),
     });
 }
 
@@ -84,7 +84,7 @@ pub fn column(
         let models = card.list.models.iter();
         let count = models.filter(|model| model.labels.is_empty()).count();
         // The others have a menu here.
-        rows.push(row(UNLABELED, count, cx).child(div().w_6()));
+        rows.push(row(card.label_match.language.unlabeled, count, cx).child(div().w_6()));
     }
     let matching = match (card.label_match.only_one, card.label_match.any) {
         (true, _) => "Tick a label to see only its models.",
@@ -182,12 +182,23 @@ pub struct LabelForm {
     /// The label to rename, if it is one.
     label: Option<String>,
     others: Vec<String>,
+    language: LabelLanguage,
     name: Entity<InputState>,
     error: Option<SharedString>,
     _entered: Subscription,
 }
 
-const LIMIT: Limit = Limit::Radio(MAX_LABEL_BYTES);
+/// Leaves out what the radio left of a letter that it cut, such as `\xC3`.
+fn without_cut_letter(label: &str) -> &str {
+    let mut label = label;
+    while let Some((rest, code)) = label.rsplit_once("\\x")
+        && code.len() == 2
+        && code.bytes().all(|digit| digit.is_ascii_hexdigit())
+    {
+        label = rest;
+    }
+    label
+}
 
 impl EventEmitter<FormEvent> for LabelForm {}
 
@@ -195,15 +206,19 @@ impl LabelForm {
     pub fn new(
         label: Option<String>,
         others: Vec<String>,
+        language: LabelLanguage,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> LabelForm {
-        let text = label.clone().unwrap_or_default();
-        let name = cx.new(|cx| form::text_state(text, Some(LIMIT), window, cx));
+        let text = label.as_deref().map(without_cut_letter);
+        let text = text.unwrap_or_default().to_owned();
+        let limit = Limit::Label(language);
+        let name = cx.new(|cx| form::text_state(text, Some(limit), window, cx));
         name.update(cx, |name, cx| name.focus(window, cx));
         LabelForm {
             label,
             others,
+            language,
             _entered: cx.subscribe(&name, |this, _, event, cx| match event {
                 InputEvent::PressEnter { .. } => this.done(cx),
                 InputEvent::Change => {
@@ -235,7 +250,7 @@ impl LabelForm {
         let result = match (&self.label, exists) {
             (None, true) => Err("The card already has this label.".into()),
             (Some(_), true) => Ok(()),
-            (_, false) => check_label_name(&name).map_err(|error| sentence(&error)),
+            (_, false) => (self.language.check_label(&name)).map_err(|error| sentence(&error)),
         };
         match result {
             Ok(()) => cx.emit(FormEvent::Done(match self.label.clone() {
@@ -253,7 +268,7 @@ impl LabelForm {
 impl Render for LabelForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = Input::new(&self.name).small().aria_label("Name");
-        let name = form::paste_what_fits(name, &self.name, LIMIT);
+        let name = form::paste_what_fits(name, &self.name, Limit::Label(self.language));
         let is_new = self.label.is_none();
         v_flex()
             .gap_4()
@@ -307,4 +322,16 @@ pub fn delete_question(label: &str, card: &CardModels) -> (String, String) {
         count => format!("{count} models have it. The models stay, without this label."),
     };
     (format!("Delete the label {label}?"), detail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_letter_is_left_out() {
+        assert_eq!(without_cut_letter("Caf\\xC3"), "Caf");
+        assert_eq!(without_cut_letter("Caf\\xE2\\x82"), "Caf");
+        assert_eq!(without_cut_letter("Boxen"), "Boxen");
+    }
 }

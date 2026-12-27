@@ -6,15 +6,15 @@
 use std::rc::Rc;
 
 use tx_workshop_model::{
-    MAX_LABEL_BYTES, Model, ModelSetup, Part, SetupEdit, SourceKind, Stick, StickFilter,
-    TrimDisplay, TrimStep, check_label_name, label_fits, throttle_source_choices,
+    Model, ModelSetup, Part, SetupEdit, SourceKind, Stick, StickFilter, TrimDisplay, TrimStep,
+    label_fits, throttle_source_choices,
 };
 
 use crate::describe::Described;
 use crate::document::Document;
 use crate::entry_form::{Control, Layout, Tick};
 use crate::entry_table::{Page, Row};
-use crate::form::{self, Choice};
+use crate::form::{self, Choice, Limit};
 use crate::workspace::sentence;
 
 const fn page(
@@ -216,8 +216,9 @@ fn general(document: &Document) -> Layout {
             set(SetupEdit::Label(label.to_owned(), on))
         })]);
     }
-    let new = Control::add("New label", MAX_LABEL_BYTES, move |label| {
-        check_label_name(label).map_err(|error| sentence(&error).to_string())?;
+    let language = document.label_language();
+    let new = Control::add("New label", Limit::Label(language), move |label| {
+        (language.check_label(label)).map_err(|error| sentence(&error).to_string())?;
         Ok(set(SetupEdit::Label(label.to_owned(), true)))
     });
     rows.push(vec![new.medium()]);
