@@ -131,7 +131,7 @@ impl Card {
         fs::write(&path, radio::with_selected_model(&bytes, file)).map_err(|e| Error::io(&path, e))
     }
 
-    fn settings_path(&self) -> PathBuf {
+    pub(crate) fn settings_path(&self) -> PathBuf {
         self.folder.join("RADIO").join("radio.yml")
     }
 }

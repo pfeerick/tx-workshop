@@ -28,6 +28,7 @@ mod mix;
 mod model;
 mod module_type;
 mod names;
+mod new_card;
 mod output;
 mod part;
 mod preflight;
@@ -78,6 +79,7 @@ pub use names::{
     Knob, Position, Reading, Source, SourceKind, SourceNames, Stick, Support, Switch, SwitchKind,
     SwitchLetter, TrimButton,
 };
+pub use new_card::NewCard;
 pub use output::{
     DEFAULT_CENTER, Limit, MAX_CENTER_SHIFT, MAX_EXTENDED_LIMIT, MAX_LIMIT, MAX_SUBTRIM, Output,
     OutputEdit,
