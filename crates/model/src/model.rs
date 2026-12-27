@@ -16,6 +16,7 @@ use crate::flight_mode::{
 use crate::global_variable::{
     GLOBAL_VARIABLE_DATA, GlobalValue, GlobalVariable, GlobalVariableEdit, set_value,
 };
+use crate::helicopter::{HELICOPTER_DATA, Helicopter, HelicopterEdit};
 use crate::input::{
     INPUT_LINES, INPUT_NAMES, INPUTS, InputEdit, InputLine, InputLineId, MAX_INPUT_LINES,
     MAX_INPUT_NAME_BYTES, new_input_line,
@@ -56,8 +57,8 @@ use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lin
 use crate::timer::{TIMER_DATA, TIMERS, Timer, TimerEdit};
 use crate::trainer::{TRAINER_DATA, Trainer, TrainerEdit, TrainerMode};
 use crate::{
-    button, custom_curve, flight_mode, global_variable, input, logical_switch, mix, module_setup,
-    output, preflight, setup, special_function, telemetry, timer, trainer,
+    button, custom_curve, flight_mode, global_variable, helicopter, input, logical_switch, mix,
+    module_setup, output, preflight, setup, special_function, telemetry, timer, trainer,
 };
 
 pub const CHANNELS: u32 = 32;
@@ -193,7 +194,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 42] = [
+static KINDS: [(Part, Kind); 43] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -239,6 +240,7 @@ static KINDS: [(Part, Kind); 42] = [
     (Part::Transmitter, Kind::Section(&MODULE_DATA)),
     (Part::Transmitter, Kind::Section(&FAILSAFE_DATA)),
     (Part::Transmitter, Kind::Section(&TRAINER_DATA)),
+    (Part::Helicopter, Kind::Section(&HELICOPTER_DATA)),
 ];
 
 /// A model file, with its mixes, inputs, outputs, curves, flight modes,
@@ -1222,6 +1224,26 @@ impl Model {
         edit.apply(self.section_mut(&TRAINER_DATA), &choices)
     }
 
+    pub fn helicopter(&self) -> Helicopter {
+        Helicopter::read(self.section(&HELICOPTER_DATA))
+    }
+
+    /// The sources that the radio can use in the helicopter mix.
+    pub fn swash_source_choices(&self, hardware: &Hardware) -> Vec<Source> {
+        let mut choices = self.source_choices(hardware);
+        choices.retain(|source| helicopter::takes(source, hardware.radio));
+        choices
+    }
+
+    pub fn edit_helicopter(
+        &mut self,
+        edit: HelicopterEdit,
+        radio: &RadioType,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::Helicopter)?;
+        edit.apply(self.section_mut(&HELICOPTER_DATA), radio)
+    }
+
     /// Sets the values of timers and sensors that the radio has stored in the
     /// model to 0.
     pub(crate) fn reset_stored_values(&mut self) -> Result<(), Error> {
@@ -1547,6 +1569,8 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &R
         return button::is_after_saving(sent, saved, entry, radio);
     } else if sent.kind.key == TRAINER_DATA.key {
         return trainer::is_after_saving(sent, saved, entry);
+    } else if sent.kind.key == HELICOPTER_DATA.key {
+        return helicopter::is_after_saving(sent, saved, entry, radio);
     }
     let Ok(number) = entry.parse::<u32>() else {
         return false;
