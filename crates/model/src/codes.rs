@@ -13,7 +13,7 @@ macro_rules! codes {
             /// In the order that the radio offers them.
             pub const ALL: &[$name] = &[$($name::$variant,)*];
 
-            fn code(self) -> &'static str {
+            pub(crate) fn code(self) -> &'static str {
                 match self {
                     $($name::$variant => $code,)*
                 }

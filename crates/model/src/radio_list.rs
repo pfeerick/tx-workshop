@@ -47,6 +47,7 @@ pub(crate) const RADIO: RadioType = RadioType {
     flight_mode_name_bytes: 10,
     has_helicopter: true,
     has_colour_screen: true,
+    has_gps: false,
     bluetooth: Bluetooth::None,
     keys: &[],
     screen: (480, 272),
@@ -178,6 +179,7 @@ pub static F16: RadioType = RadioType {
     trims: 6,
     keys: TWO_PAGE_KEYS_AND_RTN,
     modules: MANY_MODULES,
+    has_gps: true,
     simulator_address: simulator!("f16"),
     ..RADIO
 };
@@ -427,6 +429,7 @@ pub static X10: RadioType = RadioType {
         offers_no_telemetry: true,
         ..MANY_MODULES
     },
+    has_gps: true,
     simulator_address: simulator!("x10"),
     ..RADIO
 };
@@ -495,6 +498,7 @@ pub static X12S: RadioType = RadioType {
         offers_no_telemetry: true,
         ..MANY_MODULES
     },
+    has_gps: true,
     simulator_address: simulator!("x12s"),
     ..RADIO
 };
@@ -566,6 +570,7 @@ pub static V16: RadioType = RadioType {
         has_ppm_trainer_in_bay: false,
         ..MANY_MODULES
     },
+    has_gps: true,
     simulator_address: simulator!("v16"),
     ..RADIO
 };
@@ -616,6 +621,7 @@ pub static T15: RadioType = RadioType {
         usual_internal: Some(ModuleType::Crossfire),
         ..MANY_MODULES
     },
+    has_gps: true,
     simulator_address: simulator!("t15"),
     ..RADIO
 };
@@ -664,6 +670,7 @@ pub static T16: RadioType = RadioType {
     trims: 6,
     keys: ONE_PAGE_KEY_AND_RTN,
     modules: MANY_MODULES,
+    has_gps: true,
     simulator_address: simulator!("t16"),
     ..RADIO
 };
@@ -680,6 +687,7 @@ pub static T18: RadioType = RadioType {
     trims: 6,
     keys: ONE_PAGE_KEY_AND_RTN,
     modules: MANY_MODULES,
+    has_gps: true,
     simulator_address: simulator!("t18"),
     ..RADIO
 };
@@ -779,6 +787,7 @@ pub static GX15: RadioType = RadioType {
     can_mute_amplifier: false,
     keys: TWO_PAGE_KEYS_AND_RTN,
     screen: (480, 320),
+    has_gps: true,
     simulator_address: simulator!("gx15"),
     ..RADIO
 };
@@ -800,6 +809,7 @@ pub static TX15: RadioType = RadioType {
         access: Access::Always,
         ..ONLY_CROSSFIRE
     },
+    has_gps: true,
     simulator_address: simulator!("tx15"),
     ..RADIO
 };
@@ -817,6 +827,7 @@ pub static TX16S: RadioType = RadioType {
     trims: 6,
     keys: TWO_PAGE_KEYS_AND_RTN,
     modules: MANY_MODULES,
+    has_gps: true,
     simulator_address: simulator!("tx16s"),
     ..RADIO
 };
@@ -850,6 +861,7 @@ pub static TX16S_MK3: RadioType = RadioType {
         access: Access::Always,
         ..ONLY_CROSSFIRE
     },
+    has_gps: true,
     simulator_address: simulator!("tx16smk3"),
     ..RADIO
 };
@@ -878,6 +890,7 @@ pub static H17: RadioType = RadioType {
         speeds: SpeedOrder::From400k,
         ..ONLY_CROSSFIRE
     },
+    has_gps: true,
     simulator_address: simulator!("h17"),
     ..RADIO
 };

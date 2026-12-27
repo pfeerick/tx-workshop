@@ -150,6 +150,8 @@ pub struct RadioType {
     pub has_helicopter: bool,
     /// Without one, it has no touch screen, themes or labels either.
     pub has_colour_screen: bool,
+    /// Whether it can have a GPS receiver of its own, and so a widget for that.
+    pub has_gps: bool,
     pub bluetooth: Bluetooth,
     /// The keys next to the screen, with their numbers in the simulator module.
     pub keys: &'static [(&'static str, u8)],
