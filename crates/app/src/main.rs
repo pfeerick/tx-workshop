@@ -26,6 +26,7 @@ mod mix_editor;
 mod mix_table;
 mod model_picker;
 mod model_settings;
+mod new_transmitter;
 mod number;
 mod output_editor;
 mod output_table;

@@ -143,6 +143,14 @@ pub fn opened(list: &Path, folder: &Path, board: Option<String>) -> Result<()> {
     write(list, &all)
 }
 
+/// Puts a new transmitter at the top of the list.
+pub fn add(list: &Path, new: &Transmitter) -> Result<()> {
+    let mut all = read(list);
+    all.retain(|known| !known.is_same(new));
+    all.insert(0, new.clone());
+    write(list, &all)
+}
+
 /// Changes a transmitter in the list, or takes it out. This never touches its
 /// card.
 pub fn change(list: &Path, old: &Transmitter, new: Option<Transmitter>) -> Result<()> {

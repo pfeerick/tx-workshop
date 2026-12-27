@@ -88,7 +88,7 @@ pub use part::{Part, PartProblem, ProblemKind};
 pub use preflight::{
     CheckEdit, CheckedSwitch, KNOB_CHECK_STEPS, KnobCheck, KnobChecks, PreflightChecks,
 };
-pub use radio::{RadioSettings, Setting, SettingGroup};
+pub use radio::{RadioSettings, STICK_MODES, Setting, SettingGroup};
 pub use radios::{Hardware, KnobPlace, KnobType, RadioType, SwitchType, T15, TX16S_MK3};
 pub use setup::{
     ModelSetup, SetupEdit, StickFilter, TrimDisplay, TrimStep, throttle_source_choices,

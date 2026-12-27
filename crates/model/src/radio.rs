@@ -566,14 +566,16 @@ fn page_shown(_: &File, text: &str) -> Option<String> {
     choose(text, 0, &["Shown", "Hidden"])
 }
 
+/// What the sticks can control, in the order of the file's numbers.
+pub const STICK_MODES: [&str; 4] = [
+    "Mode 1 (left stick: rudder and elevator)",
+    "Mode 2 (left stick: rudder and throttle)",
+    "Mode 3 (left stick: aileron and elevator)",
+    "Mode 4 (left stick: aileron and throttle)",
+];
+
 fn stick_mode(_: &File, text: &str) -> Option<String> {
-    let modes = [
-        "Mode 1 (left stick: rudder and elevator)",
-        "Mode 2 (left stick: rudder and throttle)",
-        "Mode 3 (left stick: aileron and elevator)",
-        "Mode 4 (left stick: aileron and throttle)",
-    ];
-    choose(text, 0, &modes)
+    choose(text, 0, &STICK_MODES)
 }
 
 fn channel_order(file: &File, text: &str) -> Option<String> {

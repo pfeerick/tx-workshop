@@ -991,6 +991,7 @@ mod tests {
     ) {
         let folder = own_folder();
         let places = Places {
+            cards: "/no/such/folder/cards".into(),
             modules: folder.join("modules"),
             cache: folder.join("cache"),
             transmitters: folder.join("transmitters.txt"),
