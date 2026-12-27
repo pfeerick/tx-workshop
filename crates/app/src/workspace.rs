@@ -1806,6 +1806,38 @@ pub(crate) mod tests {
         });
     }
 
+    /// The narrowest that these windows are likely to be.
+    #[gpui::test]
+    async fn the_forms_fit_next_to_the_simulator(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (main, cx) = open(&card, cx);
+        simulator(&main, cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+        for (screen, first, fields) in [
+            (
+                Screen::Inputs,
+                "input-line-0",
+                &["field-Weight", "field-Offset", "field-Curve", "field-Name"][..],
+            ),
+            (
+                Screen::Outputs,
+                "output-0",
+                &["field-Min", "field-Max", "field-Subtrim", "field-Centre"][..],
+            ),
+        ] {
+            show(&main, screen, cx);
+            click(first, cx);
+            let table = cx.debug_bounds(first).unwrap();
+            for field in fields {
+                let place = cx.debug_bounds(field).expect(field);
+                assert!(
+                    place.left() >= table.left() && place.right() <= table.right(),
+                    "{field} doesn't fit: {place:?} in {table:?}"
+                );
+            }
+        }
+    }
+
     #[gpui::test]
     async fn edits_and_saves_an_output(cx: &mut TestAppContext) {
         let card = TestCard::new();
