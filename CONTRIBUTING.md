@@ -1,0 +1,108 @@
+# Contributing to TX Workshop
+
+## The clean-room rule
+
+TX Workshop is written independently of EdgeTX, OpenTX and Companion. **Don't contribute code that is copied or adapted from any of them**, including from their forks, and including code that you or an AI tool remember from them. Translating their code to Rust counts as adapting it.
+
+You can work from:
+
+- EdgeTX's public user manual
+- files that a radio saved
+- what a running radio or simulator does
+
+If you need a fact that those don't give you, open an issue and ask. Don't look it up in the source code.
+
+Two more things must stay out of the repository:
+
+- **EdgeTX's simulator module.** Don't add it to the repository or to builds.
+- **Files from someone's radio**, or anything taken from them. They can identify a person. Write your own test files, and say in the pull request where each one came from.
+
+## Set up
+
+You need [Git](https://git-scm.com) and [rustup](https://rustup.rs). The first time you build, rustup installs the Rust version named in `rust-toolchain.toml`.
+
+Then install what your system needs for [GPUI](https://gpui.rs/docs/installation/), the user interface framework.
+
+### Windows
+
+Install [Visual Studio](https://visualstudio.microsoft.com/downloads/) or its Build Tools, with the **Desktop development with C++** workload. It includes the compiler and the Windows SDK. On a PC with an Arm processor, also select the ARM64 build tools.
+
+### macOS
+
+Install Xcode from the App Store. The Command Line Tools alone aren't enough, because GPUI compiles its graphics code with Xcode's Metal compiler. Then run:
+
+```sh
+sudo xcode-select --switch /Applications/Xcode.app
+sudo xcodebuild -license accept
+xcrun --sdk macosx metal --version
+```
+
+If the last command says that the Metal toolchain is missing, run `xcodebuild -downloadComponent MetalToolchain`.
+
+### Linux
+
+On Ubuntu or Debian:
+
+```sh
+sudo apt install build-essential pkg-config libfontconfig-dev libwayland-dev \
+    libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1
+```
+
+On Fedora:
+
+```sh
+sudo dnf install gcc pkgconf-pkg-config fontconfig-devel wayland-devel \
+    libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel vulkan-loader
+```
+
+You also need a graphics driver with Vulkan or OpenGL. Most desktop systems already have one.
+
+## Build, run and test
+
+These work the same on all three systems:
+
+```sh
+git clone https://github.com/pfeerick/tx-workshop.git
+cd tx-workshop
+cargo run                  # build and start the app
+cargo test --workspace     # run all tests
+```
+
+The first build takes a few minutes, because it compiles GPUI. Later ones are much faster.
+
+To make the same ready-to-run app that GitHub Actions builds, run `scripts/package.sh`. It puts the app for your computer in `dist/`. On Windows, run it from Git Bash.
+
+## Before you open a pull request
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+GitHub Actions runs the same checks, then builds, tests and starts the app on Windows, Linux and macOS, on x64 and arm64. You can download the finished apps from the run's page.
+
+If your change affects how to set up, build, run or test the app, update this file in the same pull request.
+
+### Adding a dependency
+
+Its licence must be compatible with GPL version 3 or later. `deny.toml` lists the licences we accept, and GitHub Actions checks every dependency against it. To check it yourself:
+
+```sh
+cargo install --locked cargo-deny
+cargo deny check licenses bans sources
+```
+
+## Where things are
+
+| Folder | What it holds |
+| --- | --- |
+| `crates/app` | The app itself, package `tx-workshop` |
+| `packaging` | Files that go into the ready-to-run apps |
+| `scripts` | Scripts to pack the app and check that it starts |
+
+New folders under `crates/` join the workspace automatically.
+
+## Licence
+
+By contributing, you agree that your work is licensed under the GNU General Public License, version 3 or any later version. Start each source file with `// SPDX-License-Identifier: GPL-3.0-or-later`.
