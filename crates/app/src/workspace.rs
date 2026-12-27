@@ -396,7 +396,7 @@ impl MainWindow {
                      switch to it."
                         .into(),
                 )
-            } else if matches!(on_disk, Some(Ok(DiskState::MixesChanged))) {
+            } else if matches!(on_disk, Some(Ok(DiskState::Conflict(_)))) {
                 Some(
                     "The mixes on the card changed too. When you save, you can choose which \
                      to keep."
@@ -475,7 +475,7 @@ impl MainWindow {
                             this.go(next, window, cx);
                         }
                     }
-                    Ok(SaveOutcome::MixesChangedOnDisk(on_disk)) => {
+                    Ok(SaveOutcome::ChangedOnDisk { on_disk, .. }) => {
                         this.ask_which_to_keep(*on_disk, next, window, cx);
                     }
                     Err(error) => {
@@ -676,7 +676,7 @@ impl MainWindow {
             result = document.edit(|model| model.replace_mixes(&radio));
         });
         match result {
-            Ok(()) => (self.simulator).update(cx, |simulator, cx| simulator.mixes_used(radio, cx)),
+            Ok(()) => (self.simulator).update(cx, |simulator, cx| simulator.mixes_used(*radio, cx)),
             Err(error) => {
                 window.push_notification(Notification::error(sentence(&error)), cx);
             }

@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::fmt;
+
+/// The parts of a model that can be edited. They are compared, saved and passed
+/// between copies one part at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Part {
+    Mixes,
+    /// The input lines and the inputs' names.
+    Inputs,
+    /// The settings of the output channels, with their names.
+    Outputs,
+}
+
+impl Part {
+    pub const ALL: [Part; 3] = [Part::Mixes, Part::Inputs, Part::Outputs];
+}
+
+/// For the middle of a sentence, such as `mixes`.
+impl fmt::Display for Part {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Part::Mixes => "mixes",
+            Part::Inputs => "inputs",
+            Part::Outputs => "outputs",
+        })
+    }
+}
+
+/// Why a part of a model can't be edited. The rest of the model still can.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartProblem {
+    pub part: Part,
+    pub kind: ProblemKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProblemKind {
+    /// The file has the part more than once.
+    Repeated,
+    /// The part isn't written as an evenly indented list.
+    BadLayout,
+    /// The file is indented with tabs, so its structure is unclear.
+    Tabs,
+}
+
+impl fmt::Display for PartProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let part = self.part;
+        match self.kind {
+            ProblemKind::Repeated => write!(f, "the model file has more than one list of {part}"),
+            ProblemKind::BadLayout => write!(
+                f,
+                "the model file's {part} aren't written as an evenly indented list"
+            ),
+            ProblemKind::Tabs => f.write_str("the model file is indented with tabs"),
+        }
+    }
+}

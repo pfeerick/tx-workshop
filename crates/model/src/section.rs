@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The parts of a file that hold numbered entries, such as one for each
+//! channel, or a single value.
+
+use std::collections::BTreeSet;
+
+use crate::amount::normal_amount;
+use crate::item::{aligned, normal_number};
+use crate::part::ProblemKind;
+use crate::text::{
+    Line, Meaning, Node, Style, encode, find, indent_again, insert_lines, meaning, parse,
+    place_for, set_value,
+};
+
+/// Which section this is, and what the library knows about it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SectionKind {
+    pub key: &'static str,
+    /// The settings of an entry that hold a single value. Empty if the section
+    /// has no entries, only a value of its own.
+    pub values: &'static [&'static str],
+    /// Those that hold free text.
+    pub texts: &'static [&'static str],
+    /// Those that hold a number or a source.
+    pub amounts: &'static [&'static str],
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Section {
+    pub kind: &'static SectionKind,
+    /// Empty if the file doesn't have the section.
+    pub lines: Vec<Line>,
+    saved: Vec<Line>,
+    style: Style,
+    /// How far entries are indented from the section, and settings from their
+    /// entry.
+    step: usize,
+    nested: usize,
+}
+
+impl Section {
+    /// `nodes` is the whole file, of which `node` is this section.
+    pub fn new(
+        kind: &'static SectionKind,
+        lines: &[Line],
+        nodes: &[Node],
+        node: Option<&Node>,
+        style: Style,
+    ) -> Section {
+        let below = |node: &Node| {
+            let child = node.children.first().filter(|child| !child.is_item())?;
+            child.col.checked_sub(node.col)
+        };
+        let step = (node.and_then(below))
+            .or_else(|| nodes.iter().find_map(below))
+            .unwrap_or(style.nested);
+        let nested = node
+            .and_then(|node| node.children.iter().find_map(below))
+            .unwrap_or(step);
+        let lines = node.map_or_else(Vec::new, |node| {
+            lines[node.line..=node.last_line()].to_vec()
+        });
+        Section {
+            kind,
+            saved: lines.clone(),
+            lines,
+            style,
+            step,
+            nested,
+        }
+    }
+
+    /// Why a section can't be edited safely, if it can't.
+    pub fn problem(kind: &SectionKind, node: &Node) -> Option<ProblemKind> {
+        if kind.values.is_empty() {
+            return (!node.children.is_empty()).then_some(ProblemKind::BadLayout);
+        }
+        let mut numbers = BTreeSet::new();
+        let mut is_new_number = |node: &Node| {
+            let key = node.key.as_deref().unwrap_or_default();
+            let number = key.parse::<u32>().ok();
+            number.is_some_and(|n| n.to_string() == key && numbers.insert(n))
+        };
+        let is_setting = |node: &Node| match node.key.as_deref() {
+            Some(key) => node.children.is_empty() || !kind.values.contains(&key),
+            None => false,
+        };
+        let mut is_entry = |entry: &Node| {
+            is_new_number(entry)
+                && entry.value.is_none()
+                && aligned(&entry.children)
+                && entry.children.iter().all(is_setting)
+        };
+        let is_section = node.value.is_none()
+            && aligned(&node.children)
+            && node.children.iter().all(&mut is_entry);
+        (!is_section).then_some(ProblemKind::BadLayout)
+    }
+
+    pub fn has_changes(&self) -> bool {
+        self.lines != self.saved
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved = self.lines.clone();
+    }
+
+    /// The text at a path below the section, such as `["0", "name"]`. Empty if
+    /// it is missing.
+    pub fn get(&self, path: &[&str]) -> String {
+        self.reader().get(path)
+    }
+
+    /// For reading many settings at once.
+    pub fn reader(&self) -> Reader<'_> {
+        Reader {
+            lines: &self.lines,
+            root: parse(&self.lines).into_iter().next(),
+        }
+    }
+
+    pub fn set(&mut self, path: &[&str], value: &str) {
+        let is_text = path.last().is_some_and(|key| self.kind.texts.contains(key));
+        let raw = {
+            let reader = self.reader();
+            reader.node(path).map(|node| node.raw(&self.lines).to_vec())
+        };
+        let quoted = is_text || raw.is_some_and(|raw| raw.starts_with(b"\""));
+        self.add_heading();
+        let value = encode(value, quoted);
+        let steps = (self.step, self.nested);
+        set_value(&mut self.lines, path, value, &self.style, steps);
+    }
+
+    fn add_heading(&mut self) {
+        if self.lines.is_empty() {
+            let text = format!("{}:", self.kind.key);
+            self.lines.push(self.style.line(text.into_bytes()));
+        }
+    }
+
+    pub fn same(&self, other: &Section) -> bool {
+        self.meaning() == other.meaning()
+    }
+
+    /// Whether `on_disk` still has what this section was read or saved with.
+    pub fn is_saved_as(&self, on_disk: &Section) -> bool {
+        meaning_of(self.kind, &self.saved) == on_disk.meaning()
+    }
+
+    pub fn meaning(&self) -> Meaning {
+        meaning_of(self.kind, &self.lines)
+    }
+
+    /// Takes over what another copy of the section means. An entry that means
+    /// the same is kept as it is written here.
+    pub fn replace(&mut self, other: &Section) {
+        if self.kind.values.is_empty() {
+            if !self.same(other) {
+                self.set(&[], &other.get(&[]));
+            }
+            return;
+        }
+        let entries: BTreeSet<_> = self.entries().into_iter().chain(other.entries()).collect();
+        for entry in entries {
+            if self.entry_meaning(&entry) != other.entry_meaning(&entry) {
+                self.replace_entry(&entry, other);
+            }
+        }
+        let is_empty = |section: &Section| section.entries().is_empty();
+        if is_empty(self) && self.has_changes() {
+            // The radio leaves an empty section out.
+            self.lines.clear();
+        }
+    }
+
+    pub fn entries(&self) -> Vec<String> {
+        let root = self.reader().root;
+        let entries = root.map(|root| root.children).unwrap_or_default();
+        entries.into_iter().filter_map(|entry| entry.key).collect()
+    }
+
+    pub fn entry_meaning(&self, entry: &str) -> Meaning {
+        let prefix = format!("{entry}.");
+        let all = self.meaning().into_iter();
+        all.filter_map(|(path, value)| Some((path.strip_prefix(&prefix)?.to_owned(), value)))
+            .collect()
+    }
+
+    /// Takes over one entry, or removes it if `other` hasn't got it.
+    pub fn replace_entry(&mut self, entry: &str, other: &Section) {
+        if let Some(node) = self.reader().node(&[entry]) {
+            let lines = node.line..=node.last_line();
+            self.lines.drain(lines);
+        }
+        let theirs = other.reader();
+        let Some(node) = theirs.node(&[entry]) else {
+            return;
+        };
+        self.add_heading();
+        let Some(root) = parse(&self.lines).into_iter().next() else {
+            return;
+        };
+        let col = root
+            .children
+            .first()
+            .map_or(root.col + self.step, |n| n.col);
+        let added = &other.lines[node.line..=node.last_line()];
+        let added = indent_again(added, col, self.nested, &self.style);
+        insert_lines(&mut self.lines, place_for(&root, entry), added, &self.style);
+    }
+}
+
+pub(crate) struct Reader<'a> {
+    lines: &'a [Line],
+    root: Option<Node>,
+}
+
+impl Reader<'_> {
+    fn node(&self, path: &[&str]) -> Option<&Node> {
+        path.iter()
+            .try_fold(self.root.as_ref()?, |node, key| find(&node.children, key))
+    }
+
+    pub fn get(&self, path: &[&str]) -> String {
+        self.node(path)
+            .map_or_else(String::new, |node| node.text(self.lines))
+    }
+}
+
+fn meaning_of(kind: &SectionKind, lines: &[Line]) -> Meaning {
+    let nodes = parse(lines);
+    let Some(root) = nodes.first() else {
+        return Meaning::new();
+    };
+    let normal = |path: &str, value: Vec<u8>| {
+        if value.is_empty() {
+            return None;
+        }
+        let key = path.rsplit('.').next().unwrap_or_default();
+        if kind.texts.contains(&key) {
+            return Some(value);
+        }
+        match std::str::from_utf8(&value) {
+            Ok(text) if kind.amounts.contains(&key) => normal_amount(text),
+            Ok(text) => normal_number(text),
+            Err(_) => Some(value),
+        }
+    };
+    if kind.values.is_empty() {
+        let value = normal("", root.bytes(lines));
+        return value
+            .map(|value| (String::new(), value))
+            .into_iter()
+            .collect();
+    }
+    meaning(&root.children, lines, &normal)
+}
