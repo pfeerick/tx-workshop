@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Error;
 use crate::mix::{Item, Mix, MixEdit, MixId, VALUES};
-use crate::names::{Source, SourceKind, SourceNames, Stick, SwitchLetter};
+use crate::names::{MOST_GLOBAL_VARIABLES, Source, SourceKind, SourceNames, Stick};
+use crate::radios::{Hardware, RadioType};
 use crate::storage::{read_settled, replace};
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
 
@@ -173,8 +174,8 @@ impl Model {
         numbers.collect()
     }
 
-    /// Every source worth offering for this model.
-    pub fn source_choices(&self) -> Vec<Source> {
+    /// Every source worth offering for this model on this radio.
+    pub fn source_choices(&self, hardware: &Hardware) -> Vec<Source> {
         let in_use = |path: &[&str], unused: &str| {
             self.setting(path)
                 .is_some_and(|value| !value.is_empty() && value != unused)
@@ -182,14 +183,18 @@ impl Model {
         let mut kinds = vec![SourceKind::None];
         kinds.extend(self.inputs().into_iter().map(SourceKind::Input));
         kinds.extend(Stick::ALL.map(SourceKind::Stick));
-        kinds.extend((1..=2).map(SourceKind::Knob));
+        kinds.extend(
+            hardware
+                .knobs()
+                .map(|(_, place)| SourceKind::Knob(place.knob)),
+        );
         kinds.extend([SourceKind::Min, SourceKind::Max]);
-        kinds.extend(SwitchLetter::ALL.map(SourceKind::Switch));
+        kinds.extend(hardware.switches().map(SourceKind::Switch));
         kinds.extend((1..=6).map(SourceKind::Button));
         kinds.push(SourceKind::ButtonGroup);
-        kinds.extend((1..=4).map(SourceKind::Trim));
+        kinds.extend((1..=hardware.radio.trims).map(SourceKind::Trim));
         kinds.extend((0..32).map(SourceKind::Channel));
-        kinds.extend((0..9).map(SourceKind::GlobalVariable));
+        kinds.extend((0..hardware.radio.global_variables).map(SourceKind::GlobalVariable));
         kinds.extend((1..=64).map(SourceKind::LogicalSwitch));
         if in_use(&["trainerData", "mode"], "OFF") {
             kinds.extend((0..16).map(SourceKind::Trainer));
@@ -224,7 +229,12 @@ impl Model {
         names.extend(in_buttons("name").filter(|(button, _)| !global.contains(button)));
         names.extend(numbered("inputNames", "val", 32, SourceKind::Input));
         names.extend(numbered("limitData", "name", 32, SourceKind::Channel));
-        names.extend(numbered("gvars", "name", 9, SourceKind::GlobalVariable));
+        names.extend(numbered(
+            "gvars",
+            "name",
+            MOST_GLOBAL_VARIABLES,
+            SourceKind::GlobalVariable,
+        ));
         names
     }
 
@@ -308,10 +318,10 @@ impl Model {
     /// settings that it doesn't know. `sent` is the model that the radio was
     /// given. Mixes that differ from it only in that way become what they were;
     /// those that a person changed on the radio stay changed.
-    pub fn restore_lost_settings(&mut self, sent: &Model) {
+    pub fn restore_lost_settings(&mut self, sent: &Model, radio: &RadioType) {
         let mut sent: Vec<_> = sent.items.iter().collect();
         for item in &mut self.items {
-            if let Some(index) = (sent.iter()).position(|sent| sent.is_after_saving(item)) {
+            if let Some(index) = (sent.iter()).position(|sent| sent.is_after_saving(item, radio)) {
                 item.lines = self.style.restyle(self.base, &sent.remove(index).lines);
             }
         }

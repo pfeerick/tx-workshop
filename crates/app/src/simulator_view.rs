@@ -16,9 +16,10 @@ use gpui_component::{
     switch::Switch as Toggle,
     v_flex,
 };
-use tx_workshop_simulator::{Analog, Key, Position, Switch};
+use tx_workshop_model::{self as model, SwitchLetter};
+use tx_workshop_simulator::{Analog, Key, Position};
 
-use crate::simulator_panel::{Drag, PanelEvent, Press, SWITCHES, SimulatorPanel, Sync};
+use crate::simulator_panel::{Drag, PanelEvent, Press, SimulatorPanel, Sync};
 
 /// Wide enough for the T15's screen at its own size.
 const WIDTH: Pixels = px(512.);
@@ -30,21 +31,12 @@ const HANDLE: Pixels = px(18.);
 /// Scrolling this far turns the radio's wheel by one step.
 const WHEEL_STEP: f32 = 24.;
 
-const KEYS: [(&str, Key); 6] = [
-    ("EXIT", Key::Exit),
-    ("PAGE", Key::Page),
-    ("Enter", Key::Enter),
-    ("MDL", Key::Model),
-    ("SYS", Key::System),
-    ("TELE", Key::Telemetry),
-];
-
 /// The computer's keys for the radio's, while its screen has the focus.
 fn key_for(name: &str) -> Option<Key> {
     match name {
-        "enter" => Some(Key::Enter),
-        "escape" => Some(Key::Exit),
-        "pagedown" => Some(Key::Page),
+        "enter" => Some(Key::ENTER),
+        "escape" => Some(Key::EXIT),
+        "pagedown" => Some(Key::NEXT_PAGE),
         _ => None,
     }
 }
@@ -156,11 +148,12 @@ impl SimulatorPanel {
     fn module_offer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .gap_3()
-            .child(
-                "To simulate the radio, the app needs EdgeTX's simulator module for the Jumper \
-                 T15. It is the radio's real firmware. The EdgeTX project makes it, under the \
-                 GPL version 2, and it isn't part of TX Workshop.",
-            )
+            .child(format!(
+                "To simulate the radio, the app needs EdgeTX's simulator module for the {}. It is \
+                 the radio's real firmware. The EdgeTX project makes it, under the GPL version 2, \
+                 and it isn't part of TX Workshop.",
+                self.hardware.radio.name
+            ))
             .child(
                 div()
                     .text_color(cx.theme().muted_foreground)
@@ -306,7 +299,8 @@ impl SimulatorPanel {
     }
 
     fn radio_screen(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = width * (320. / 480.);
+        let (dots_across, dots_down) = self.hardware.radio.screen;
+        let height = width * (f32::from(dots_down) / f32::from(dots_across));
         let screen = div()
             .id("radio-screen")
             .debug_selector(|| "radio-screen".into())
@@ -382,7 +376,10 @@ impl SimulatorPanel {
         h_flex()
             .flex_wrap()
             .gap_1()
-            .children(KEYS.map(|(label, key)| self.hold_button(label, Press::Key(key), false, cx)))
+            .children(
+                (self.hardware.radio.keys.iter())
+                    .map(|(label, key)| self.hold_button(label, Press::Key(Key(*key)), false, cx)),
+            )
             .child(back)
             .child(forward)
     }
@@ -466,6 +463,9 @@ impl SimulatorPanel {
             3 => [["Ail", "Thr"], ["Rud", "Ele"]],
             _ => [["Rud", "Thr"], ["Ail", "Ele"]],
         };
+        let knobs: Vec<_> = (self.hardware.knobs())
+            .map(|(number, place)| self.knob(place.label, number as u8, cx))
+            .collect();
         h_flex()
             .items_start()
             .justify_between()
@@ -477,21 +477,15 @@ impl SimulatorPanel {
                 cx,
             ))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_3()
-                    .child(self.knob("S1", Drag::S1, Analog::S1, cx))
-                    .child(self.knob("S2", Drag::S2, Analog::S2, cx))
-                    .child(
-                        Toggle::new("hold-sticks")
-                            .small()
-                            .label("Hold sticks")
-                            .checked(self.hold_sticks)
-                            .on_change(cx.listener(|this, hold: &bool, _, cx| {
-                                this.set_hold_sticks(*hold, cx);
-                            })),
-                    ),
+                v_flex().flex_1().min_w_0().gap_3().children(knobs).child(
+                    Toggle::new("hold-sticks")
+                        .small()
+                        .label("Hold sticks")
+                        .checked(self.hold_sticks)
+                        .on_change(cx.listener(|this, hold: &bool, _, cx| {
+                            this.set_hold_sticks(*hold, cx);
+                        })),
+                ),
             )
             .child(self.stick(
                 Drag::RightStick,
@@ -570,12 +564,11 @@ impl SimulatorPanel {
     fn knob(
         &self,
         name: &'static str,
-        drag: Drag,
-        input: Analog,
+        number: u8,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let position = self.controls.analog(input);
-        let area = self.drag_area(drag, cx);
+        let position = self.controls.analog(Analog::Knob(number));
+        let area = self.drag_area(Drag::Knob(number), cx);
         let theme = cx.theme();
         v_flex()
             .gap_1()
@@ -665,24 +658,23 @@ impl SimulatorPanel {
     }
 
     fn switches(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .items_start()
-            .justify_between()
-            .children(SWITCHES.map(|switch| self.switch(switch, cx)))
+        h_flex().items_start().justify_between().children(
+            (self.hardware.switches())
+                .map(|switch| self.switch(switch, cx))
+                .collect::<Vec<_>>(),
+        )
     }
 
-    fn switch(&self, switch: Switch, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let positions: &'static [(&str, Position)] = match switch {
-            Switch::SE | Switch::SF => &[("↑", Position::Up), ("↓", Position::Down)],
-            _ => &[
-                ("↑", Position::Up),
-                ("–", Position::Middle),
-                ("↓", Position::Down),
-            ],
-        };
-        let now = self.controls.switch(switch);
-        let name = format!("{switch:?}");
-        let springs_back = self.springs_back(switch);
+    fn switch(&self, switch: SwitchLetter, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let positions = (self.hardware.switch(switch).positions().iter()).map(|at| match at {
+            model::Position::Up => ("↑", Position::Up),
+            model::Position::Middle => ("–", Position::Middle),
+            model::Position::Down => ("↓", Position::Down),
+        });
+        let positions: Vec<_> = positions.collect();
+        let now = self.switch_position(switch);
+        let name = switch.to_string();
+        let springs_back = self.hardware.springs_back(switch);
         let held = self.is_held(switch);
         let panel = cx.entity().downgrade();
         let control = ButtonGroup::new(SharedString::from(format!("switch-{name}")))
@@ -840,7 +832,7 @@ fn percent(value: i16) -> String {
 /// Makes a button hold a switch in a position only while it is pressed.
 fn momentary(
     button: Button,
-    switch: Switch,
+    switch: SwitchLetter,
     position: Position,
     cx: &mut Context<SimulatorPanel>,
 ) -> Button {

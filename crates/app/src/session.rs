@@ -9,7 +9,7 @@ use std::sync::mpsc::Receiver;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use tx_workshop_model::{Card, Model, Overwrite};
+use tx_workshop_model::{Card, Model, Overwrite, RadioType};
 use tx_workshop_simulator::{
     Controls, Event, Firmware, ModuleStore, Simulator, StartOptions, WorkingCard,
 };
@@ -48,13 +48,18 @@ impl Places {
         }
     }
 
-    pub fn store(&self) -> ModuleStore {
-        ModuleStore::new(&self.modules)
+    pub fn store(&self, radio: &RadioType) -> ModuleStore {
+        // The first radio's module has no radio in its name.
+        let name = match radio.board {
+            "t15" => "simulator".to_owned(),
+            board => format!("simulator-{board}"),
+        };
+        ModuleStore::new(&self.modules, name)
     }
 
-    pub fn load(&self) -> Result<Firmware> {
+    pub fn load(&self, radio: &RadioType) -> Result<Firmware> {
         let path = self
-            .store()
+            .store(radio)
             .current()
             .ok_or("There is no simulator module yet.")?;
         Firmware::load_file(&path, Some(&self.cache)).map_err(text)
@@ -64,16 +69,17 @@ impl Places {
     /// starts and draws a screen.
     pub fn install(
         &self,
+        radio: &RadioType,
         fetch: impl FnOnce(&ModuleStore) -> tx_workshop_simulator::Result<PathBuf>,
     ) -> Result<Firmware> {
-        let store = self.store();
+        let store = self.store(radio);
         let path = fetch(&store).map_err(text)?;
         let tried = Firmware::load_file(&path, Some(&self.cache))
             .map_err(text)
             .and_then(|firmware| {
                 let card = WorkingCard::empty().map_err(text)?;
                 std::fs::create_dir(card.path().join("MODELS")).map_err(text)?;
-                switch_on(&firmware, card.path(), &Controls::default(), &[])?;
+                switch_on(&firmware, card.path(), &Controls::new(0, 0), &[])?;
                 Ok(firmware)
             });
         match tried {
@@ -181,18 +187,20 @@ pub struct Session {
     /// The mixes that the radio was given, or that it has and the person has
     /// dealt with. `None` if the app can't edit this model's mixes.
     pub sent: Option<Model>,
+    radio: &'static RadioType,
 }
 
 impl Session {
     /// Copies the card, and on the copy selects the table's model and puts the
     /// table's mixes in it.
-    pub fn prepare(folder: &Path, table: &Model) -> Result<Session> {
+    pub fn prepare(folder: &Path, table: &Model, radio: &'static RadioType) -> Result<Session> {
         let card = WorkingCard::copy_of(folder).map_err(text)?;
         let file = table.path().file_name().unwrap_or_default();
         let mut session = Session {
             card: Arc::new(card),
             file: file.to_string_lossy().into_owned(),
             sent: None,
+            radio,
         };
         Card::open(session.card.path())
             .and_then(|card| card.select_for_simulator(&session.file))
@@ -250,7 +258,7 @@ impl Session {
             return Ok(Readback::Same);
         };
         let mut model = Model::open(self.model_path()).map_err(text)?;
-        model.restore_lost_settings(sent);
+        model.restore_lost_settings(sent, self.radio);
         Ok(if model.has_same_mixes(sent) {
             Readback::Same
         } else {
@@ -297,7 +305,7 @@ pub mod tests {
     use std::fs;
     use std::sync::LazyLock;
 
-    use tx_workshop_model::{Amount, MixEdit};
+    use tx_workshop_model::{Amount, MixEdit, T15};
     use tx_workshop_simulator::{Position, Switch};
 
     use super::*;
@@ -332,16 +340,16 @@ pub mod tests {
         let card = TestCard::new();
         let original = card.read();
         let table = with_weight(&card.model(), 70);
-        let mut session = Session::prepare(&card.folder, &table).unwrap();
+        let mut session = Session::prepare(&card.folder, &table, &T15).unwrap();
         let text = fs::read_to_string(session.model_path()).unwrap();
         assert_eq!(text, original.replacen("weight: 100", "weight: 70", 1));
 
         let firmware = firmware();
         let radio = session
-            .switch_on(&firmware, &Controls::default(), &[])
+            .switch_on(&firmware, &Controls::new(2, 6), &[])
             .unwrap();
         let simulator = &radio.simulator;
-        simulator.set_switch(Switch::SA, Position::Down).unwrap();
+        simulator.set_switch(Switch(0), Position::Down).unwrap();
         simulator.set_button(1, true).unwrap();
         let started = Instant::now();
         while simulator.buttons() != [false, true] {
@@ -352,10 +360,7 @@ pub mod tests {
         let (radio, sent) = session.send(radio, &firmware, &table, None).unwrap();
         assert!(matches!(sent, Sent::Done));
         assert_eq!(radio.simulator.buttons(), [false, true]);
-        assert_eq!(
-            radio.simulator.controls().switch(Switch::SA),
-            Position::Down
-        );
+        assert_eq!(radio.simulator.controls().switch(Switch(0)), Position::Down);
         let text = fs::read_to_string(session.model_path()).unwrap();
         assert_eq!(text, original.replacen("weight: 100", "weight: 60", 1));
         assert_eq!(card.read(), original, "the card itself is left alone");
@@ -364,10 +369,10 @@ pub mod tests {
     #[test]
     fn mixes_changed_on_the_radio_are_not_overwritten_unasked() {
         let card = TestCard::new();
-        let mut session = Session::prepare(&card.folder, &card.model()).unwrap();
+        let mut session = Session::prepare(&card.folder, &card.model(), &T15).unwrap();
         let firmware = firmware();
         let radio = session
-            .switch_on(&firmware, &Controls::default(), &[])
+            .switch_on(&firmware, &Controls::new(2, 6), &[])
             .unwrap();
         change_on_radio(&session, "weight: 50", "weight: 25");
         let table = with_weight(&card.model(), 70);
@@ -395,7 +400,7 @@ pub mod tests {
     fn tells_the_radios_own_clean_up_from_a_change() {
         let card = TestCard::new();
         card.write(&card.read().replace("srcRaw: SA", "srcRaw: SL1"));
-        let session = Session::prepare(&card.folder, &card.model()).unwrap();
+        let session = Session::prepare(&card.folder, &card.model(), &T15).unwrap();
         change_on_radio(&session, "srcRaw: SL1", "srcRaw: NONE");
         assert!(matches!(session.read_back(), Ok(Readback::Same)));
         // A real change that arrives together with the clean-up.
@@ -416,7 +421,7 @@ pub mod tests {
         let original = format!("checksum: 123\n{original}");
         fs::write(&settings, &original).unwrap();
         let table = Model::open(card.folder.join("MODELS/model12.yml")).unwrap();
-        let session = Session::prepare(&card.folder, &with_weight(&table, 70)).unwrap();
+        let session = Session::prepare(&card.folder, &with_weight(&table, 70), &T15).unwrap();
         assert!(session.model_path().ends_with("model12.yml"));
         assert!(matches!(session.read_back(), Ok(Readback::Same)));
         let copy = fs::read_to_string(session.card.path().join("RADIO/radio.yml")).unwrap();
@@ -430,7 +435,7 @@ pub mod tests {
     #[test]
     fn notices_another_model_on_the_radio() {
         let card = TestCard::new();
-        let session = Session::prepare(&card.folder, &card.model()).unwrap();
+        let session = Session::prepare(&card.folder, &card.model(), &T15).unwrap();
         let radio = session.card.path().join("RADIO/radio.yml");
         let text = fs::read_to_string(&radio).unwrap();
         fs::write(&radio, text.replace("model1.yml", "model2.yml")).unwrap();
@@ -450,13 +455,16 @@ pub mod tests {
         };
         let chosen = folder.join("chosen.wasm");
         fs::write(&chosen, &*STAND_IN).unwrap();
-        places.install(|store| store.import(&chosen)).unwrap();
-        let old = fs::read(places.store().current().unwrap()).unwrap();
+        places.install(&T15, |store| store.import(&chosen)).unwrap();
+        let old = fs::read(places.store(&T15).current().unwrap()).unwrap();
 
         fs::write(&chosen, b"\0asm not really").unwrap();
-        assert!(places.install(|store| store.import(&chosen)).is_err());
-        assert_eq!(fs::read(places.store().current().unwrap()).unwrap(), old);
-        assert!(places.load().is_ok());
+        assert!(places.install(&T15, |store| store.import(&chosen)).is_err());
+        assert_eq!(
+            fs::read(places.store(&T15).current().unwrap()).unwrap(),
+            old
+        );
+        assert!(places.load(&T15).is_ok());
         let _ = fs::remove_dir_all(folder);
     }
 

@@ -26,4 +26,4 @@ pub use error::{Error, Result};
 pub use firmware::Firmware;
 pub use screen::Screen;
 pub use simulator::{Event, Simulator, StartOptions};
-pub use store::{DOWNLOAD_ADDRESS, ModuleStore};
+pub use store::ModuleStore;

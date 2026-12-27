@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::error::Error;
 use crate::model::CHANNELS;
 use crate::names::{Source, SourceKind, Support, Switch};
+use crate::radios::RadioType;
 use crate::text::{Line, Node, Style, decode, encode, parse};
 
 pub const FLIGHT_MODES: usize = 9;
@@ -154,22 +155,22 @@ pub struct Mix {
 }
 
 impl Mix {
-    /// Names in this mix of controls that the T15 doesn't have. The radio
-    /// replaces them with `NONE` when it saves the model.
-    pub fn missing_on_t15(&self) -> Vec<String> {
+    /// Names in this mix of controls that the radio doesn't have. It replaces
+    /// them with `NONE` when it saves the model.
+    pub fn missing_on(&self, radio: &RadioType) -> Vec<String> {
         let mut names = Vec::new();
         let mut check = |support, name: String| {
-            if support == Support::MissingOnT15 && !names.contains(&name) {
+            if support == Support::Missing && !names.contains(&name) {
                 names.push(name);
             }
         };
-        check(self.source.support(), self.source.to_string());
+        check(self.source.support(radio), self.source.to_string());
         for amount in [&self.weight, &self.offset] {
             if let Amount::Source(source) = amount {
-                check(source.support(), source.to_string());
+                check(source.support(radio), source.to_string());
             }
         }
-        check(self.switch.support(), self.switch.to_string());
+        check(self.switch.support(radio), self.switch.to_string());
         names
     }
 }
@@ -294,9 +295,9 @@ impl Item {
 
     /// Whether `saved` is what the radio makes of this mix when it saves it
     /// without anyone having changed it.
-    pub fn is_after_saving(&self, saved: &Item) -> bool {
+    pub fn is_after_saving(&self, saved: &Item, radio: &RadioType) -> bool {
         let source = |given: &Source, saved: &Source| {
-            given == saved || (saved.is_none() && given.support() != Support::Available)
+            given == saved || (saved.is_none() && given.support(radio) != Support::Available)
         };
         let amount = |given: &Amount, saved: &Amount| match (given, saved) {
             (Amount::Source(given), Amount::Source(saved)) => source(given, saved),
@@ -312,7 +313,7 @@ impl Item {
             || !amount(&given.weight, &view.weight)
             || !amount(&given.offset, &view.offset)
             || !(given.switch == view.switch
-                || (view.switch.is_none() && given.switch.support() != Support::Available))
+                || (view.switch.is_none() && given.switch.support(radio) != Support::Available))
         {
             return false;
         }

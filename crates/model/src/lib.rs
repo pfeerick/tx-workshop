@@ -17,6 +17,7 @@ mod mix;
 mod model;
 mod names;
 mod radio;
+mod radios;
 mod storage;
 mod text;
 
@@ -28,7 +29,8 @@ pub use mix::{
 };
 pub use model::{CHANNELS, DiskState, MAX_MIXES, MixListProblem, Model, Overwrite, SaveOutcome};
 pub use names::{
-    Position, Source, SourceKind, SourceNames, Stick, Support, Switch, SwitchKind, SwitchLetter,
-    TrimButton,
+    Knob, Position, Source, SourceKind, SourceNames, Stick, Support, Switch, SwitchKind,
+    SwitchLetter, TrimButton,
 };
 pub use radio::{RadioSettings, Setting, SettingGroup};
+pub use radios::{Hardware, KnobPlace, RadioType, SwitchType, T15};

@@ -16,7 +16,7 @@ use gpui_component::{
     tooltip::Tooltip,
     v_flex,
 };
-use tx_workshop_model::{Amount, CHANNELS, MAX_MIXES, MixId, Source};
+use tx_workshop_model::{Amount, CHANNELS, MAX_MIXES, MixId, RadioType, Source};
 
 use crate::describe::{self, Line};
 use crate::document::Document;
@@ -194,7 +194,12 @@ impl MixTable {
                             .text_color(muted)
                             .child(name)
                     }))
-                    .children(warning(index, line, cx)),
+                    .children(warning(
+                        index,
+                        line,
+                        self.document.read(cx).hardware().radio,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -376,8 +381,8 @@ impl Render for MixTable {
 }
 
 /// A sign on a mix that won't do what it seems to.
-fn warning(index: usize, line: &Line, cx: &App) -> Option<impl IntoElement> {
-    let missing = line.mix.missing_on_t15();
+fn warning(index: usize, line: &Line, radio: &RadioType, cx: &App) -> Option<impl IntoElement> {
+    let missing = line.mix.missing_on(radio);
     let text = if missing.is_empty() {
         line.mix
             .source
@@ -385,8 +390,9 @@ fn warning(index: usize, line: &Line, cx: &App) -> Option<impl IntoElement> {
             .then(|| "This mix has no effect until it has a source.".to_owned())?
     } else {
         format!(
-            "The T15 doesn't have {}. The radio will replace that with nothing the next time it \
+            "The {} doesn't have {}. The radio will replace that with nothing the next time it \
              saves this model.",
+            radio.short_name,
             missing.join(" or ")
         )
     };

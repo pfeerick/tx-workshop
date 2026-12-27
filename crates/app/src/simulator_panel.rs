@@ -4,7 +4,7 @@
 //! on and off, and comparing its mixes with the table's. `simulator_view` draws
 //! it, and the main window does what changes the table.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,9 +13,9 @@ use gpui::{
     App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, PathPromptOptions, RenderImage,
     SharedString, Subscription, Task, WeakEntity, Window, prelude::*,
 };
-use tx_workshop_model::{Model, RadioSettings, SwitchLetter};
+use tx_workshop_model::{Hardware, Model, RadioSettings, SwitchLetter};
 use tx_workshop_simulator::{
-    Analog, Controls, DOWNLOAD_ADDRESS, Event, Firmware, Key, ModuleStore, Position, Screen, Switch,
+    Analog, Controls, Event, Firmware, Key, ModuleStore, Position, Screen, Switch,
 };
 
 use crate::describe;
@@ -55,8 +55,8 @@ pub enum Drag {
     Screen,
     LeftStick,
     RightStick,
-    S1,
-    S2,
+    /// A knob or slider, counted from 0.
+    Knob(u8),
 }
 
 /// Something that is held down.
@@ -77,6 +77,7 @@ struct OpenModel {
 pub struct SimulatorPanel {
     places: Places,
     model: Option<OpenModel>,
+    pub(crate) hardware: Hardware,
     /// 0 for mode 1 to 3 for mode 4.
     pub(crate) stick_mode: u8,
     pub(crate) has_module: bool,
@@ -96,12 +97,10 @@ pub struct SimulatorPanel {
     generation: u64,
     pub(crate) controls: Controls,
     pub(crate) hold_sticks: bool,
-    /// Which switches go back up when they are let go.
-    springs_back: [bool; 6],
-    /// Which of those stay where they are put.
-    held: [bool; 6],
+    /// The switches that stay where they are put, although they spring back.
+    held: HashSet<SwitchLetter>,
     /// The switches that are held down, and since when.
-    held_down: HashMap<Switch, Instant>,
+    held_down: HashMap<SwitchLetter, Instant>,
     drag: Option<Drag>,
     /// When the finger went down on the radio's screen.
     touched: Option<Instant>,
@@ -131,14 +130,18 @@ impl SimulatorPanel {
             this.session = None;
             async {}
         });
+        // For the panel to have some radio before a card is opened.
+        let hardware = RadioSettings::from_bytes(b"").hardware().clone();
         let focus = cx.focus_handle();
         // The release of a key goes elsewhere once the focus has moved.
         let blur = cx.on_blur(&focus, window, |this, _, cx| this.release_all(cx));
         SimulatorPanel {
-            has_module: places.store().current().is_some(),
+            has_module: places.store(hardware.radio).current().is_some(),
             places,
             model: None,
             stick_mode: 1,
+            controls: middle(&hardware),
+            hardware,
             firmware: None,
             session: None,
             radio: None,
@@ -149,10 +152,8 @@ impl SimulatorPanel {
             sync: Sync::Same,
             changed_channels: String::new(),
             generation: 0,
-            controls: Controls::default(),
             hold_sticks: false,
-            springs_back: [false; 6],
-            held: [false; 6],
+            held: HashSet::new(),
             held_down: HashMap::new(),
             drag: None,
             touched: None,
@@ -222,8 +223,9 @@ impl SimulatorPanel {
             self.reset(cx);
             self.error = None;
             self.stick_mode = settings.stick_mode().unwrap_or(1);
-            self.held = [false; 6];
-            self.controls = Controls::default();
+            self.held.clear();
+            self.show_radio(settings);
+            self.controls = middle(&self.hardware);
             self.controls.set_analog(self.throttle(), -1024);
         }
         self.model = opened.map(|(folder, document)| OpenModel {
@@ -240,11 +242,21 @@ impl SimulatorPanel {
 
     /// Follows the settings that decide how the switches work.
     pub fn show_settings(&mut self, settings: &RadioSettings, cx: &mut Context<Self>) {
-        for (switch, letter) in SWITCHES.into_iter().zip(SwitchLetter::ALL) {
-            self.springs_back[switch as usize] = settings.springs_back(letter);
+        self.show_radio(settings);
+        for switch in SwitchLetter::ALL {
             self.spring_back(switch, cx);
         }
         cx.notify();
+    }
+
+    fn show_radio(&mut self, settings: &RadioSettings) {
+        if self.hardware.radio != settings.hardware().radio {
+            self.firmware = None;
+            let store = self.places.store(settings.hardware().radio);
+            self.has_module = store.current().is_some();
+            self.controls = middle(settings.hardware());
+        }
+        self.hardware = settings.hardware().clone();
     }
 
     /// The stick direction that stays where it is put, as on a real radio.
@@ -320,9 +332,10 @@ impl SimulatorPanel {
     // Getting a module
 
     pub fn download(&mut self, cx: &mut Context<Self>) {
+        let address = self.hardware.radio.simulator_address;
         self.install(
             "Downloading the module and trying it",
-            |store| store.download(DOWNLOAD_ADDRESS),
+            |store| store.download(address),
             cx,
         );
     }
@@ -365,9 +378,10 @@ impl SimulatorPanel {
             return;
         }
         let places = self.places.clone();
+        let radio = self.hardware.radio;
         self.run(
             what,
-            move || places.install(fetch),
+            move || places.install(radio, fetch),
             |this, result, cx| match result {
                 Ok(firmware) => {
                     this.firmware = Some(firmware);
@@ -393,14 +407,15 @@ impl SimulatorPanel {
         let firmware = self.firmware.clone();
         let places = self.places.clone();
         let controls = self.controls.clone();
+        let radio = self.hardware.radio;
         self.radio_mixes = None;
         self.other_model = None;
         drop_later(self.session.take(), cx);
         self.run(
             SWITCHING_ON,
             move || -> Result<_> {
-                let firmware = firmware.map_or_else(|| places.load(), Ok)?;
-                let session = Session::prepare(&folder, &table)?;
+                let firmware = firmware.map_or_else(|| places.load(radio), Ok)?;
+                let session = Session::prepare(&folder, &table, radio)?;
                 let radio = session.switch_on(&firmware, &controls, &[])?;
                 Ok((firmware, session, radio))
             },
@@ -418,19 +433,19 @@ impl SimulatorPanel {
 
     fn switched_on(&mut self, radio: Radio, cx: &mut Context<Self>) {
         // They may have been moved while it was starting.
-        for input in [
+        let sticks = [
             Analog::LeftStickAcross,
             Analog::LeftStickUp,
             Analog::RightStickUp,
             Analog::RightStickAcross,
-            Analog::S1,
-            Analog::S2,
-        ] {
+        ];
+        let knobs = (0..self.hardware.radio.knobs.len()).map(|knob| Analog::Knob(knob as u8));
+        for input in sticks.into_iter().chain(knobs) {
             radio
                 .simulator
                 .set_analog(input, self.controls.analog(input));
         }
-        for switch in SWITCHES {
+        for switch in self.hardware.switches().map(numbered) {
             let position = self.controls.switch(switch);
             if radio.simulator.controls().switch(switch) != position {
                 let _ = radio.simulator.set_switch(switch, position);
@@ -678,10 +693,11 @@ impl SimulatorPanel {
 
     pub(crate) fn set_switch(
         &mut self,
-        switch: Switch,
+        switch: SwitchLetter,
         position: Position,
         cx: &mut Context<Self>,
     ) {
+        let switch = numbered(switch);
         self.controls.set_switch(switch, position);
         if let Some(radio) = &self.radio {
             let _ = radio.simulator.set_switch(switch, position);
@@ -689,36 +705,41 @@ impl SimulatorPanel {
         cx.notify();
     }
 
-    pub(crate) fn springs_back(&self, switch: Switch) -> bool {
-        self.springs_back[switch as usize]
+    /// Where a switch is now.
+    pub(crate) fn switch_position(&self, switch: SwitchLetter) -> Position {
+        self.controls.switch(numbered(switch))
     }
 
-    pub(crate) fn is_held(&self, switch: Switch) -> bool {
-        self.held[switch as usize]
+    pub(crate) fn is_held(&self, switch: SwitchLetter) -> bool {
+        self.held.contains(&switch)
     }
 
     /// Makes a switch that springs back stay where it is put, or lets it go.
-    pub(crate) fn set_held(&mut self, switch: Switch, held: bool, cx: &mut Context<Self>) {
-        self.held[switch as usize] = held;
+    pub(crate) fn set_held(&mut self, switch: SwitchLetter, held: bool, cx: &mut Context<Self>) {
+        if held {
+            self.held.insert(switch);
+        } else {
+            self.held.remove(&switch);
+        }
         self.spring_back(switch, cx);
         cx.notify();
     }
 
     pub(crate) fn press_switch(
         &mut self,
-        switch: Switch,
+        switch: SwitchLetter,
         position: Position,
         cx: &mut Context<Self>,
     ) {
         // A key that is held down repeats.
         self.held_down.entry(switch).or_insert_with(Instant::now);
-        if self.controls.switch(switch) != position {
+        if self.switch_position(switch) != position {
             self.set_switch(switch, position, cx);
         }
     }
 
     /// Lets go, but not so soon that the radio misses the press.
-    pub(crate) fn release_switch(&mut self, switch: Switch, cx: &mut Context<Self>) {
+    pub(crate) fn release_switch(&mut self, switch: SwitchLetter, cx: &mut Context<Self>) {
         let Some(since) = self.held_down.remove(&switch) else {
             return;
         };
@@ -731,11 +752,11 @@ impl SimulatorPanel {
     }
 
     /// Puts a switch up if nothing keeps it from springing back.
-    fn spring_back(&mut self, switch: Switch, cx: &mut Context<Self>) {
-        if self.springs_back(switch)
+    fn spring_back(&mut self, switch: SwitchLetter, cx: &mut Context<Self>) {
+        if self.hardware.springs_back(switch)
             && !self.is_held(switch)
             && !self.held_down.contains_key(&switch)
-            && self.controls.switch(switch) != Position::Up
+            && self.switch_position(switch) != Position::Up
         {
             self.set_switch(switch, Position::Up, cx);
         }
@@ -816,8 +837,7 @@ impl SimulatorPanel {
                 self.set_analog(Analog::RightStickAcross, across);
                 self.set_analog(Analog::RightStickUp, up);
             }
-            Drag::S1 => self.set_analog(Analog::S1, across),
-            Drag::S2 => self.set_analog(Analog::S2, across),
+            Drag::Knob(knob) => self.set_analog(Analog::Knob(knob), across),
         }
         cx.notify();
     }
@@ -874,14 +894,15 @@ impl SimulatorPanel {
     }
 }
 
-pub const SWITCHES: [Switch; 6] = [
-    Switch::SA,
-    Switch::SB,
-    Switch::SC,
-    Switch::SD,
-    Switch::SE,
-    Switch::SF,
-];
+/// The radio's controls, with the sticks and knobs in the middle.
+fn middle(hardware: &Hardware) -> Controls {
+    Controls::new(hardware.radio.knobs.len(), hardware.radio.switch_count())
+}
+
+/// The simulator's number for a switch.
+fn numbered(switch: SwitchLetter) -> Switch {
+    Switch(switch as u8)
+}
 
 fn set_pressed(radio: &Radio, press: Press, down: bool) {
     // This only fails if the radio has just stopped, which `refresh` reports.
@@ -1060,9 +1081,12 @@ mod tests {
             cx.executor().advance_clock(SHORTEST_PRESS);
             cx.run_until_parked();
             panel.read_with(cx, |panel, _| {
-                let position = panel.controls.switch(switch);
+                let position = panel.switch_position(switch);
                 let radio = panel.radio.as_ref().unwrap();
-                assert_eq!(radio.simulator.controls().switch(switch), position);
+                assert_eq!(
+                    radio.simulator.controls().switch(numbered(switch)),
+                    position
+                );
                 position
             })
         };
@@ -1070,25 +1094,25 @@ mod tests {
         // SE springs back in this card's settings, and SF doesn't.
         let down = place("SE-Down", cx);
         cx.simulate_mouse_down(down, MouseButton::Left, Modifiers::none());
-        assert_eq!(position(Switch::SE, cx), Position::Down);
+        assert_eq!(position(SwitchLetter::E, cx), Position::Down);
         let away = point(down.x + px(90.), down.y);
         cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
-        assert_eq!(position(Switch::SE, cx), Position::Up);
+        assert_eq!(position(SwitchLetter::E, cx), Position::Up);
         click("SF-Down", cx);
-        assert_eq!(position(Switch::SF, cx), Position::Down);
+        assert_eq!(position(SwitchLetter::F, cx), Position::Down);
         assert_eq!(cx.debug_bounds("hold-SF"), None);
 
         // Locked, it stays until it is unlocked.
         click("hold-SE", cx);
         click("SE-Down", cx);
-        assert_eq!(position(Switch::SE, cx), Position::Down);
+        assert_eq!(position(SwitchLetter::E, cx), Position::Down);
         click("hold-SE", cx);
-        assert_eq!(position(Switch::SE, cx), Position::Up);
+        assert_eq!(position(SwitchLetter::E, cx), Position::Up);
 
         // The settings can change while the radio is on.
         card.change_radio("type: 2POS", "type: TOGGLE");
         main_window::look_for_changes(&main, cx);
-        assert_eq!(position(Switch::SF, cx), Position::Up);
+        assert_eq!(position(SwitchLetter::F, cx), Position::Up);
         assert!(cx.debug_bounds("hold-SF").is_some());
     }
 
@@ -1145,7 +1169,7 @@ mod tests {
         cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
         panel.read_with(cx, |panel, _| {
-            assert_eq!(panel.controls.analog(Analog::S1), 1024);
+            assert_eq!(panel.controls.analog(Analog::Knob(0)), 1024);
         });
 
         let screen = cx
@@ -1268,7 +1292,7 @@ mod tests {
         let (_main, panel, cx) = open(&card, true, cx);
         switch_on(&panel, cx);
         // The stand-in fails on purpose when this key is pressed.
-        panel.update(cx, |panel, cx| panel.press(Press::Key(Key::Exit), cx));
+        panel.update(cx, |panel, cx| panel.press(Press::Key(Key::EXIT), cx));
         wait_until("the failure", &panel, cx, |panel| panel.error.is_some());
         assert!(!panel.read_with(cx, |panel, _| panel.is_on()));
         switch_on(&panel, cx);

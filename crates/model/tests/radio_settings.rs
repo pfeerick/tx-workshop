@@ -156,10 +156,18 @@ fn names_switches_and_knobs() {
 #[test]
 fn knows_which_switches_spring_back() {
     let settings = read("switchConfig:\n  SE:\n    type: TOGGLE\n  SF:\n    type: 2POS\n");
-    assert!(settings.springs_back(SwitchLetter::E));
-    assert!(!settings.springs_back(SwitchLetter::F));
-    assert!(!settings.springs_back(SwitchLetter::A));
+    assert!(settings.hardware().springs_back(SwitchLetter::E));
+    assert!(!settings.hardware().springs_back(SwitchLetter::F));
+    assert!(!settings.hardware().springs_back(SwitchLetter::A));
     // Without the setting, the way the radio is built decides.
-    assert!(read("board: t15\n").springs_back(SwitchLetter::F));
-    assert!(!read("board: t15\n").springs_back(SwitchLetter::E));
+    assert!(
+        read("board: t15\n")
+            .hardware()
+            .springs_back(SwitchLetter::F)
+    );
+    assert!(
+        !read("board: t15\n")
+            .hardware()
+            .springs_back(SwitchLetter::E)
+    );
 }

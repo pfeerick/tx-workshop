@@ -21,7 +21,7 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{
-    Card, DiskState, Error, Model, ModelEntry, Overwrite, RadioSettings, SaveOutcome,
+    Card, DiskState, Error, Model, ModelEntry, Overwrite, RadioSettings, RadioType, SaveOutcome,
 };
 
 use crate::app::APP_NAME;
@@ -433,7 +433,7 @@ impl MainWindow {
             chosen: contents.chosen,
             settings: cx.new(|_| SettingsView::new(contents.settings)),
             model: model.map(|model| {
-                let document = cx.new(|_| Document::new(model, settings.names().clone()));
+                let document = cx.new(|_| Document::new(model, &settings));
                 OpenModel {
                     table: cx.new(|cx| MixTable::new(document.clone(), cx)),
                     _observer: cx.observe_in(&document, window, |this, _, window, cx| {
@@ -548,7 +548,7 @@ impl MainWindow {
         let Some(open) = &self.open else { return };
         if let Ok(model) = &open.model {
             model.document.update(cx, |document, cx| {
-                document.set_radio_names(settings.names());
+                document.set_radio(&settings);
                 cx.notify();
             });
         }
@@ -1207,7 +1207,7 @@ fn recent_line(entry: &Recent, cx: &App) -> impl IntoElement + use<> {
 impl Render for MainWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let board = self.open.as_ref().and_then(|open| open.board.clone());
-        let other_radio = board.filter(|board| board != "t15").map(|board| {
+        let other_radio = board.filter(|board| RadioType::for_board(board).is_none()).map(|board| {
             format!(
                 "This card is from another radio ({board}). The app only knows the Jumper T15 so \
                  far, so some names and settings may be wrong."
