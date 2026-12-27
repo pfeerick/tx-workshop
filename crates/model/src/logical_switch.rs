@@ -33,9 +33,8 @@ pub(crate) const LOGICAL_SWITCH_DATA: SectionKind = SectionKind {
     nested: &[],
     texts: &["def"],
     amounts: &[],
+    written_by_radio: &["lsState"],
     normal: |path, text| match (path.rsplit('.').next(), text) {
-        // The radio writes its own state here. It isn't an edit.
-        (Some("lsState"), _) => None,
         (Some("func"), "FUNC_NONE") | (Some("andsw"), "NONE") => None,
         _ => normal_number(text),
     },

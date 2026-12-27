@@ -25,6 +25,7 @@ pub(crate) const FLIGHT_MODE_DATA: SectionKind = SectionKind {
     nested: &[("trim", &["value", "mode"]), ("gvars", &["val"])],
     texts: &["name"],
     amounts: &[],
+    written_by_radio: &[],
     normal: |path, text| match path.rsplit('.').next() {
         Some("swtch") if text == "NONE" => None,
         // Without a value, FM0 has 0 and the others use that of FM0, for which
@@ -44,6 +45,7 @@ pub(crate) const EXTENDED_TRIMS: SectionKind = SectionKind {
     nested: &[],
     texts: &[],
     amounts: &[],
+    written_by_radio: &[],
     normal: plain_number,
 };
 

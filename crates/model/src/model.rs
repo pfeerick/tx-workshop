@@ -35,9 +35,10 @@ use crate::special_function::{
 };
 use crate::storage::{read_settled, replace};
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
+use crate::timer::{TIMER_DATA, TIMERS, Timer, TimerEdit};
 use crate::{
     custom_curve, flight_mode, global_variable, input, logical_switch, mix, output,
-    special_function,
+    special_function, timer,
 };
 
 pub const CHANNELS: u32 = 32;
@@ -155,7 +156,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 12] = [
+static KINDS: [(Part, Kind); 13] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -171,10 +172,12 @@ static KINDS: [(Part, Kind); 12] = [
         Part::SpecialFunctions,
         Kind::Section(&SPECIAL_FUNCTION_DATA),
     ),
+    (Part::Timers, Kind::Section(&TIMER_DATA)),
 ];
 
 /// A model file, with its mixes, inputs, outputs, curves, flight modes,
-/// global variables, logical switches and special functions ready to edit.
+/// global variables, logical switches, special functions and timers ready to
+/// edit.
 ///
 /// Mixes are always in channel order and input lines in the order of their
 /// inputs, as the radio writes them. That doesn't change what they do. The file
@@ -793,6 +796,25 @@ impl Model {
         if self.extended_limits() { 150 } else { 100 }
     }
 
+    /// All timers, the first one first. Unused ones are included.
+    pub fn timers(&self) -> Vec<Timer> {
+        let reader = self.section(&TIMER_DATA).reader();
+        (0..TIMERS as u8)
+            .map(|index| Timer::read(&reader, &index.to_string(), index + 1))
+            .collect()
+    }
+
+    /// Changes one setting of a timer, counted from 1.
+    pub fn edit_timer(
+        &mut self,
+        number: u8,
+        edit: TimerEdit,
+        radio: &RadioType,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::Timers)?;
+        edit.apply(self.section_mut(&TIMER_DATA), number, radio)
+    }
+
     /// How many main screens the model has.
     pub fn screens(&self) -> u8 {
         let lines = self.lines();
@@ -823,7 +845,7 @@ impl Model {
     /// controls that it doesn't have with `NONE`, shortens names and drops
     /// settings that it doesn't know. `sent` is the model that the radio was
     /// given. Mixes, input lines, outputs, curves, flight modes, global variables,
-    /// logical switches and special functions that differ from it only in
+    /// logical switches, special functions and timers that differ from it only in
     /// that way become what they were; those that a person changed on the radio
     /// stay changed.
     pub fn restore_lost_settings(&mut self, sent: &Model, radio: &RadioType) {
@@ -1091,6 +1113,8 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &R
         logical_switch::is_after_saving(sent, saved, entry, radio)
     } else if sent.kind.key == SPECIAL_FUNCTION_DATA.key {
         special_function::is_after_saving(sent, saved, entry, radio)
+    } else if sent.kind.key == TIMER_DATA.key {
+        timer::is_after_saving(sent, saved, entry, radio)
     } else {
         false
     }

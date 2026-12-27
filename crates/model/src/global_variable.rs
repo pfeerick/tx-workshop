@@ -17,6 +17,7 @@ pub(crate) const GLOBAL_VARIABLE_DATA: SectionKind = SectionKind {
     nested: &[],
     texts: &["name"],
     amounts: &[],
+    written_by_radio: &[],
     normal: plain_number,
 };
 
