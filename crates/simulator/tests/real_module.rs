@@ -169,3 +169,32 @@ fn it_can_start_and_stop_many_times() {
         radio.stop().unwrap();
     }
 }
+
+/// The app runs the model being edited by selecting it on its copy of the card.
+/// It can't write the file's checksum, so it leaves that line out.
+#[test]
+#[ignore = "needs a real module"]
+fn another_model_can_be_selected_without_a_checksum() {
+    let card = new_card();
+    let models = card.path().join("MODELS");
+    let text = fs::read_to_string(model(&card)).unwrap();
+    // A gap in the numbers, and a model that the radio's index doesn't have.
+    let half = text.replacen("weight: 100", "weight: 50", 1);
+    fs::write(models.join("model12.yml"), half).unwrap();
+    let settings = card.path().join("RADIO/radio.yml");
+    let text = fs::read_to_string(&settings).unwrap();
+    assert!(text.starts_with("checksum:") && text.contains("model1.yml"));
+    let selected: String = (text.split_inclusive('\n').skip(1))
+        .map(|line| line.replace("model1.yml", "model12.yml"))
+        .collect();
+    fs::write(&settings, selected).unwrap();
+
+    let mut controls = Controls::default();
+    controls.set_analog(Analog::LeftStickAcross, 1024);
+    let (radio, _events) = start(&card, controls);
+    wait_until("the other model", || radio.channels().first() == Some(&512));
+    radio.stop().unwrap();
+    let text = fs::read_to_string(&settings).unwrap();
+    assert!(text.contains("model12.yml"));
+    assert!(!card.path().join("RADIO/radio_error.yml").exists());
+}

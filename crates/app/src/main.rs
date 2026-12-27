@@ -11,6 +11,7 @@ mod describe;
 mod document;
 mod mix_editor;
 mod mix_table;
+mod recent;
 mod session;
 mod settings_view;
 mod simulator_panel;

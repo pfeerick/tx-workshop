@@ -2,7 +2,7 @@
 
 //! The main window: opening a card, switching between screens, and saving.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     App, Context, Entity, IntoElement, ParentElement, PathPromptOptions, PromptButton, PromptLevel,
@@ -13,16 +13,21 @@ use gpui_component::{
     button::{Button, ButtonGroup, ButtonVariants},
     dialog::DialogFooter,
     h_flex,
+    menu::{DropdownMenu, PopupMenuItem},
     notification::Notification,
     scroll::ScrollableElement,
     v_flex,
 };
-use tx_workshop_model::{Card, DiskState, Error, Model, Overwrite, RadioSettings, SaveOutcome};
+use tx_workshop_model::{
+    Card, DiskState, Error, Model, ModelEntry, Overwrite, RadioSettings, SaveOutcome,
+};
 
 use crate::app::APP_NAME;
 use crate::describe;
 use crate::document::Document;
 use crate::mix_table::MixTable;
+use crate::recent::{self, Recent};
+use crate::session::Places;
 use crate::settings_view::SettingsView;
 use crate::simulator_panel::{PanelEvent, SimulatorPanel};
 
@@ -39,7 +44,11 @@ pub enum Command {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Next {
     Stay,
-    Open(PathBuf),
+    Open {
+        folder: PathBuf,
+        /// The model's file name, or `None` for the one selected on the radio.
+        model: Option<String>,
+    },
     Quit,
 }
 
@@ -59,7 +68,12 @@ struct Open {
     card: Card,
     settings: Entity<SettingsView>,
     board: Option<String>,
-    /// The selected model, or why it couldn't be read.
+    models: Vec<ModelEntry>,
+    /// The model that is selected on the radio.
+    selected: Option<String>,
+    /// The model that the person chose, if it isn't that one.
+    chosen: Option<String>,
+    /// The open model, or why it couldn't be read.
     model: Result<OpenModel, SharedString>,
 }
 
@@ -77,18 +91,29 @@ struct Question {
 /// Everything read from a card.
 struct Contents {
     card: Card,
+    models: Vec<ModelEntry>,
+    chosen: Option<String>,
     settings: RadioSettings,
     model: Result<Model, Error>,
 }
 
 impl Contents {
-    /// Blocks while the files settle.
-    fn read(folder: PathBuf) -> Result<Contents, Error> {
+    /// Reads the card with the chosen model, or with the one selected on the
+    /// radio. Blocks while the files settle.
+    fn read(folder: PathBuf, chosen: Option<String>) -> Result<Contents, Error> {
         let card = Card::open(folder)?;
         let settings = card.radio_settings()?;
-        let model = card.open_selected_model();
+        let selected = settings.selected_model();
+        let chosen = chosen.filter(|file| Some(file.as_str()) != selected);
+        let model = (chosen.as_deref().or(selected))
+            .ok_or(Error::NoSelectedModel)
+            .and_then(|file| card.model_path(file))
+            .and_then(Model::open);
         Ok(Contents {
+            // The open model can be read even if the list can't.
+            models: card.models().unwrap_or_default(),
             card,
+            chosen,
             settings,
             model,
         })
@@ -107,6 +132,8 @@ pub struct MainWindow {
     /// them can be told apart and dropped.
     changes: u64,
     error: Option<SharedString>,
+    /// The cards that were opened last.
+    recent: Vec<Recent>,
     /// Something changed on the card that will matter when saving.
     notice: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -126,6 +153,7 @@ impl MainWindow {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.look_for_changes(window, cx);
+                    this.look_for_recent(cx);
                 }
             }),
         ];
@@ -135,7 +163,7 @@ impl MainWindow {
                 .update(cx, |this, cx| this.may_leave(Next::Quit, window, cx))
                 .unwrap_or(true)
         });
-        MainWindow {
+        let mut this = MainWindow {
             open: None,
             screen: Screen::Mixes,
             simulator,
@@ -144,9 +172,41 @@ impl MainWindow {
             saving: false,
             changes: 0,
             error: None,
+            recent: Vec::new(),
             notice: None,
             _subscriptions: subscriptions,
-        }
+        };
+        this.look_for_recent(cx);
+        this
+    }
+
+    /// Reads the list of recent cards again, and which of them are there.
+    fn look_for_recent(&mut self, cx: &mut Context<Self>) {
+        self.change_recent(|_| Ok(()), cx);
+    }
+
+    fn change_recent(
+        &mut self,
+        change: impl FnOnce(&Path) -> std::io::Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let list = cx.global::<Places>().recent.clone();
+        let work = cx.background_spawn(async move {
+            // The list is only a convenience, so go on without it if it can't
+            // be written.
+            if let Err(error) = change(&list) {
+                eprintln!("The list of recent cards wasn't saved: {error}");
+            }
+            recent::look(&list)
+        });
+        cx.spawn(async move |this, cx| {
+            let recent = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.recent = recent;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn model(&self) -> Option<&OpenModel> {
@@ -156,6 +216,12 @@ impl MainWindow {
     fn has_changes(&self, cx: &App) -> bool {
         self.model()
             .is_some_and(|model| model.document.read(cx).model().has_changes())
+    }
+
+    /// The open model as it would be saved.
+    fn edited(&self, cx: &App) -> Option<Vec<u8>> {
+        let open = self.model()?;
+        Some(open.document.read(cx).model().to_bytes())
     }
 
     /// Whether nothing would be lost by doing `next` now. If something would,
@@ -246,7 +312,7 @@ impl MainWindow {
     fn go(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
         match next {
             Next::Stay => {}
-            Next::Open(folder) => self.load(folder, window, cx),
+            Next::Open { folder, model } => self.load(folder, model, window, cx),
             Next::Quit => cx.quit(),
         }
     }
@@ -277,18 +343,50 @@ impl MainWindow {
     }
 
     pub fn open_card(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if self.may_leave(Next::Open(folder.clone()), window, cx) {
-            self.load(folder, window, cx);
+        self.leave_for(folder, None, window, cx);
+    }
+
+    /// Opens another model of the same card. This doesn't change which one is
+    /// selected on the radio.
+    fn open_model(&mut self, file: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        if open.file(cx).as_ref() != Some(&file) {
+            let folder = open.card.folder().to_owned();
+            self.leave_for(folder, Some(file), window, cx);
         }
     }
 
-    fn load(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn leave_for(
+        &mut self,
+        folder: PathBuf,
+        model: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = Next::Open { folder, model };
+        if self.may_leave(next.clone(), window, cx) {
+            self.go(next, window, cx);
+        }
+    }
+
+    fn load(
+        &mut self,
+        folder: PathBuf,
+        model: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.loading = true;
         self.changes += 1;
         self.error = None;
         cx.notify();
         let started = self.changes;
-        let read = cx.background_spawn(async move { Contents::read(folder) });
+        let next = Next::Open {
+            folder: folder.clone(),
+            model: model.clone(),
+        };
+        let before = self.edited(cx);
+        let read = cx.background_spawn(async move { Contents::read(folder, model) });
         cx.spawn_in(window, async move |this, cx| {
             let contents = read.await;
             this.update_in(cx, |this, window, cx| {
@@ -297,8 +395,19 @@ impl MainWindow {
                 }
                 this.loading = false;
                 match contents {
-                    Ok(contents) => this.show(contents, window, cx),
-                    Err(error) => this.error = Some(sentence(&error)),
+                    Ok(contents) => {
+                        // Someone may have typed while it was loading.
+                        if this.edited(cx) != before && !this.may_leave(next, window, cx) {
+                            return;
+                        }
+                        let folder = contents.card.folder().to_owned();
+                        this.change_recent(move |list| recent::add(list, &folder), cx);
+                        this.show(contents, window, cx);
+                    }
+                    Err(error) => {
+                        this.error = Some(sentence(&error));
+                        this.look_for_recent(cx);
+                    }
                 }
                 cx.notify();
             })
@@ -313,6 +422,9 @@ impl MainWindow {
         self.open = Some(Open {
             card: contents.card,
             board: contents.settings.board().map(str::to_owned),
+            models: contents.models,
+            selected: contents.settings.selected_model().map(str::to_owned),
+            chosen: contents.chosen,
             settings: cx.new(|_| SettingsView::new(contents.settings)),
             model: model.map(|model| {
                 let document = cx.new(|_| Document::new(model, settings.names().clone()));
@@ -344,11 +456,12 @@ impl MainWindow {
         }
         let Some(open) = &self.open else { return };
         let folder = open.card.folder().to_owned();
+        let chosen = open.chosen.clone();
         let model = self.model().map(|m| m.document.read(cx).model().clone());
         let started = self.changes;
         let read = cx.background_spawn(async move {
             let on_disk = model.map(|model| model.check_disk());
-            (Contents::read(folder), on_disk)
+            (Contents::read(folder, chosen), on_disk)
         });
         cx.spawn_in(window, async move |this, cx| {
             let (contents, on_disk) = read.await;
@@ -384,13 +497,24 @@ impl MainWindow {
             }
         };
         let has_changes = self.has_changes(cx);
-        let Some(open) = &self.open else { return };
+        let Some(open) = &mut self.open else { return };
+        open.models = contents.models.clone();
+        open.selected = contents.settings.selected_model().map(str::to_owned);
         let same_model = match (&open.model, &contents.model) {
             (Ok(open), Ok(new)) => open.document.read(cx).model().path() == new.path(),
             _ => false,
         };
         if has_changes {
-            self.notice = if !same_model {
+            self.notice = if let Err(error) = &contents.model {
+                Some(
+                    format!(
+                        "This model can't be read from the card right now. Your changes are \
+                         still here. {}",
+                        sentence(error)
+                    )
+                    .into(),
+                )
+            } else if !same_model {
                 Some(
                     "The card now has another model selected. Save or undo your changes to \
                      switch to it."
@@ -738,34 +862,13 @@ impl MainWindow {
             let document = model.document.read(cx);
             (document.can_undo(), document.can_redo())
         });
-        let title = self.open.as_ref().map(|open| {
-            let name = match &open.model {
-                Ok(model) => {
-                    let model = model.document.read(cx).model();
-                    let file = model.path().file_name().unwrap_or_default();
-                    let file = file.to_string_lossy().into_owned();
-                    match model.name() {
-                        name if name.is_empty() => file,
-                        name => format!("{name} ({file})"),
-                    }
-                }
-                Err(_) => "No model".into(),
-            };
-            v_flex()
+        let folder = self.open.as_ref().map(|open| {
+            div()
                 .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(name),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(open.card.folder().display().to_string()),
-                )
+                .truncate()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(open.card.folder().display().to_string())
         });
         let screens = [
             ("Mixes", Screen::Mixes),
@@ -796,16 +899,9 @@ impl MainWindow {
             .py_2()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(
-                Button::new("open")
-                    .small()
-                    .outline()
-                    .icon(IconName::FolderOpen)
-                    .label("Open card")
-                    .loading(self.loading)
-                    .on_click(cx.listener(|this, _, window, cx| this.choose_card(window, cx))),
-            )
-            .children(title)
+            .child(self.card_menu(cx))
+            .children(self.model_menu(cx))
+            .children(folder)
             .child(div().flex_1())
             .child(tabs)
             .child(
@@ -860,6 +956,108 @@ impl MainWindow {
             )
     }
 
+    fn card_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let recent = self.recent.clone();
+        let this = cx.entity().downgrade();
+        Button::new("open")
+            .small()
+            .outline()
+            .flex_none()
+            .icon(IconName::FolderOpen)
+            .label("Open card")
+            .dropdown_caret(true)
+            .loading(self.loading)
+            // Without this, a screen reader can't press the button.
+            .on_click(|_, _, _| {})
+            .dropdown_menu(move |menu, _, _| {
+                let browse = this.clone();
+                let mut menu =
+                    menu.max_w(px(520.))
+                        .item(PopupMenuItem::new("Choose a folder…").on_click(
+                            move |_, window, cx| {
+                                let _ = browse.update(cx, |this, cx| this.choose_card(window, cx));
+                            },
+                        ));
+                if recent.is_empty() {
+                    return menu;
+                }
+                menu = menu.separator().label("Recent");
+                for entry in &recent {
+                    let (this, folder) = (this.clone(), entry.folder.clone());
+                    let shown = entry.clone();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, cx| recent_line(&shown, cx))
+                            .accessibility_label(folder.display().to_string())
+                            .on_click(move |_, window, cx| {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.open_card(folder.clone(), window, cx);
+                                });
+                            }),
+                    );
+                }
+                let clear = this.clone();
+                menu.separator()
+                    .item(
+                        PopupMenuItem::new("Clear this list").on_click(move |_, _, cx| {
+                            let _ = clear.update(cx, |this, cx| {
+                                this.change_recent(recent::clear, cx);
+                            });
+                        }),
+                    )
+            })
+    }
+
+    /// The open model's name, with the card's other models to choose from.
+    fn model_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let open = self.open.as_ref()?;
+        let current = open.file(cx);
+        let name = (open.model.as_ref()).map_or_else(
+            |_| String::new(),
+            |model| model.document.read(cx).model().name(),
+        );
+        let label = match (&current, name.is_empty()) {
+            (_, false) => name,
+            (Some(file), true) => file.clone(),
+            (None, true) => "Choose a model".into(),
+        };
+        let models = open.models.clone();
+        let selected = open.selected.clone();
+        let this = cx.entity().downgrade();
+        Some(
+            div().flex_none().debug_selector(|| "models".into()).child(
+                Button::new("model")
+                    .small()
+                    .outline()
+                    .label(label)
+                    .accessibility_label("Choose a model")
+                    .dropdown_caret(true)
+                    .disabled(models.is_empty())
+                    .on_click(|_, _, _| {})
+                    .dropdown_menu(move |menu, _, _| {
+                        let mut menu = menu.min_w(px(280.)).scrollable(true);
+                        for entry in &models {
+                            let (this, file) = (this.clone(), entry.file.clone());
+                            let shown = entry.clone();
+                            let on_radio = selected.as_ref() == Some(&file);
+                            menu = menu.item(
+                                PopupMenuItem::element(move |_, cx| {
+                                    model_line(&shown, on_radio, cx)
+                                })
+                                .accessibility_label(format!("{} {}", entry.name, entry.file))
+                                .checked(current.as_ref() == Some(&file))
+                                .on_click(move |_, window, cx| {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.open_model(file.clone(), window, cx);
+                                    });
+                                }),
+                            );
+                        }
+                        menu
+                    }),
+            ),
+        )
+    }
+
     fn banner(&self, text: SharedString, cx: &App) -> impl IntoElement {
         h_flex()
             .flex_none()
@@ -902,7 +1100,96 @@ impl MainWindow {
                     .loading(self.loading)
                     .on_click(cx.listener(|this, _, window, cx| this.choose_card(window, cx))),
             )
+            .when(!self.recent.is_empty(), |welcome| {
+                let recent = self.recent.iter().enumerate().map(|(index, entry)| {
+                    let folder = entry.folder.clone();
+                    Button::new(("recent", index))
+                        .ghost()
+                        .accessibility_label(folder.display().to_string())
+                        .child(recent_line(entry, cx))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_card(folder.clone(), window, cx);
+                        }))
+                });
+                let recent: Vec<_> = recent.collect();
+                welcome.child(
+                    v_flex()
+                        .mt_4()
+                        .max_w(px(520.))
+                        .items_center()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Recent"),
+                        )
+                        .children(recent),
+                )
+            })
     }
+}
+
+impl Open {
+    /// The open model's file name, even if it can't be read.
+    fn file(&self, cx: &App) -> Option<String> {
+        match &self.model {
+            Ok(model) => {
+                let file = model.document.read(cx).model().path().file_name()?;
+                Some(file.to_string_lossy().into_owned())
+            }
+            Err(_) => self.chosen.clone().or(self.selected.clone()),
+        }
+    }
+}
+
+/// A recent card: its folder's name, and where that is.
+fn recent_line(entry: &Recent, cx: &App) -> impl IntoElement + use<> {
+    let muted = cx.theme().muted_foreground;
+    let folder = &entry.folder;
+    let name = folder.file_name().unwrap_or(folder.as_os_str());
+    let place = match (entry.found, folder.parent()) {
+        (false, _) => "Not found now".to_owned(),
+        (true, Some(parent)) => parent.display().to_string(),
+        (true, None) => String::new(),
+    };
+    h_flex()
+        .min_w_0()
+        .gap_2()
+        .child(
+            div()
+                .flex_none()
+                .when(!entry.found, |name| name.text_color(muted))
+                .child(name.to_string_lossy().into_owned()),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(muted)
+                .child(place),
+        )
+}
+
+fn model_line(entry: &ModelEntry, on_radio: bool, cx: &App) -> impl IntoElement + use<> {
+    let muted = cx.theme().muted_foreground;
+    let name = match entry.name.as_str() {
+        "" => "No name",
+        name => name,
+    };
+    h_flex()
+        .w_full()
+        .gap_2()
+        .child(name.to_owned())
+        .child(div().text_xs().text_color(muted).child(entry.file.clone()))
+        .when(on_radio, |line| {
+            line.child(div().flex_1()).child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("Selected on the radio"),
+            )
+        })
 }
 
 impl Render for MainWindow {
@@ -930,7 +1217,7 @@ impl Render for MainWindow {
                 Err(error) => v_flex()
                     .p_6()
                     .gap_1()
-                    .child("The selected model can't be shown.")
+                    .child("This model can't be shown.")
                     .child(
                         div()
                             .text_sm()
@@ -990,6 +1277,7 @@ pub(crate) mod tests {
                 cx.set_global(Places {
                     modules: "/no/such/folder".into(),
                     cache: "/no/such/folder".into(),
+                    recent: "/no/such/folder/recent.txt".into(),
                 });
             }
             crate::app::set_up(cx);
@@ -1082,6 +1370,122 @@ pub(crate) mod tests {
             main.update(cx, |main, cx| main.use_radio_mixes(radio, window, cx));
         });
         cx.run_until_parked();
+    }
+
+    pub fn open_model(main: &Entity<MainWindow>, file: &str, cx: &mut VisualTestContext) {
+        let file = file.to_owned();
+        cx.update(|window, cx| main.update(cx, |main, cx| main.open_model(file, window, cx)));
+        cx.run_until_parked();
+    }
+
+    fn open_file(main: &Entity<MainWindow>, cx: &mut VisualTestContext) -> String {
+        main.read_with(cx, |main, cx| main.open.as_ref().unwrap().file(cx).unwrap())
+    }
+
+    #[gpui::test]
+    async fn edits_a_model_that_is_not_selected_on_the_radio(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.add_model("model12.yml", "Other");
+        let radio = card.folder.join("RADIO/radio.yml");
+        let settings = std::fs::read(&radio).unwrap();
+        let first = card.read();
+        let (main, cx) = open(&card, cx);
+        assert_eq!(open_file(&main, cx), "model1.yml");
+        open_model(&main, "model12.yml", cx);
+        let name = |cx: &mut VisualTestContext| {
+            document(&main, cx).read_with(cx, |document, _| document.model().name())
+        };
+        assert_eq!(name(cx), "Other");
+        set_first_weight(&main, 40, cx);
+        cx.dispatch_action(crate::app::Save);
+        cx.run_until_parked();
+        let saved = std::fs::read_to_string(card.folder.join("MODELS/model12.yml")).unwrap();
+        assert_eq!(
+            saved,
+            first
+                .replace("Glider", "Other")
+                .replacen("weight: 100", "weight: 40", 1)
+        );
+        assert_eq!(card.read(), first);
+        assert_eq!(std::fs::read(&radio).unwrap(), settings);
+
+        // The list opens with a click, and choosing the first one goes back.
+        let button = cx.debug_bounds("models").expect("the list's button");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(open_file(&main, cx), "model1.yml");
+        open_model(&main, "model12.yml", cx);
+
+        // It stays open when the card is read again, and shows a change.
+        card.add_model("model12.yml", "Renamed");
+        look_for_changes(&main, cx);
+        assert_eq!(name(cx), "Renamed");
+        assert_eq!(open_file(&main, cx), "model12.yml");
+
+        // Unsaved changes are asked about first.
+        set_first_weight(&main, 30, cx);
+        open_model(&main, "model1.yml", cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(open_file(&main, cx), "model12.yml");
+        assert_eq!(weights(&main, cx)[0], "30%");
+        open_model(&main, "model1.yml", cx);
+        cx.simulate_prompt_answer("Don't save");
+        cx.run_until_parked();
+        assert_eq!(open_file(&main, cx), "model1.yml");
+
+        // So are changes made while the other model is loading.
+        cx.update(|window, cx| {
+            main.update(cx, |main, cx| {
+                main.open_model("model12.yml".into(), window, cx);
+                let document = main.model().unwrap().document.clone();
+                document.update(cx, |document, _| {
+                    let id = document.lines()[0].mix.id;
+                    let edit = MixEdit::Weight(Amount::Percent(20));
+                    document.edit(|model| model.edit_mix(id, edit)).unwrap();
+                });
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        assert_eq!(open_file(&main, cx), "model1.yml");
+        assert_eq!(weights(&main, cx)[0], "20%");
+    }
+
+    #[gpui::test]
+    async fn remembers_opened_cards(cx: &mut TestAppContext) {
+        let place = crate::session::tests::own_folder();
+        let list = place.join("recent.txt");
+        cx.update(|cx| {
+            cx.set_global(Places {
+                modules: place.join("modules"),
+                cache: place.join("cache"),
+                recent: list.clone(),
+            });
+        });
+        let gone = place.join("gone");
+        recent::add(&list, &gone).unwrap();
+        let card = TestCard::new();
+        let (main, cx) = open(&card, cx);
+        let shown = main.read_with(cx, |main, _| main.recent.clone());
+        let entry = |folder: &PathBuf, found| Recent {
+            folder: folder.clone(),
+            found,
+        };
+        assert_eq!(shown, [entry(&card.folder, true), entry(&gone, false)]);
+
+        // One that isn't there says so, and leaves the open card as it is.
+        cx.update(|window, cx| main.update(cx, |main, cx| main.open_card(gone, window, cx)));
+        cx.run_until_parked();
+        main.read_with(cx, |main, _| {
+            assert!(main.error.as_ref().unwrap().contains("isn't there"));
+            assert!(main.open.is_some());
+            assert_eq!(main.recent, shown);
+        });
+        let _ = std::fs::remove_dir_all(place);
     }
 
     #[gpui::test]

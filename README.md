@@ -8,7 +8,8 @@ TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and
 
 Development has just started. The app can already:
 
-- open the folder of a Jumper T15's SD card, and show the selected model's mixes
+- open the folder of a Jumper T15's SD card, or one of the last ten that you opened
+- show the mixes of any model on the card. Choosing one here doesn't change which one is selected on the radio
 - edit, add, move and delete mixes, and save them without touching any other setting in the file
 - ask which mixes to keep if the radio changed them too
 - show the radio's own settings, read-only

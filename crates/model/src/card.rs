@@ -5,11 +5,20 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Error;
 use crate::model::Model;
-use crate::radio::RadioSettings;
+use crate::radio::{self, RadioSettings};
 use crate::storage::read_settled;
 
 /// The radio's own index of models. It isn't a model.
 const INDEX: &str = "labels.yml";
+
+/// A model on the card, for choosing one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelEntry {
+    /// The file's name, such as `model1.yml`.
+    pub file: String,
+    /// The model's own name. Empty if it has none or can't be read.
+    pub name: String,
+}
 
 /// A radio's SD card, or a copy of one in a folder.
 #[derive(Clone, Debug)]
@@ -27,7 +36,14 @@ impl Card {
         match fs::metadata(&settings) {
             Ok(metadata) if metadata.is_file() => Ok(card),
             Ok(_) => Err(Error::NotACard(card.folder)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::NotACard(card.folder)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match fs::metadata(&card.folder) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        Err(Error::NoSuchFolder(card.folder))
+                    }
+                    _ => Err(Error::NotACard(card.folder)),
+                }
+            }
             Err(e) => Err(Error::io(&settings, e)),
         }
     }
@@ -68,7 +84,8 @@ impl Card {
         }
     }
 
-    /// The names of the files in `MODELS` that can be models, sorted.
+    /// The names of the files in `MODELS` that can be models, sorted by
+    /// number. The numbers can have gaps.
     pub fn model_files(&self) -> Result<Vec<String>, Error> {
         let folder = self.folder.join("MODELS");
         let mut names = Vec::new();
@@ -83,11 +100,51 @@ impl Card {
                 names.push(name);
             }
         }
-        names.sort();
+        names.sort_by_cached_key(|name| by_number(name));
         Ok(names)
+    }
+
+    /// The card's models with their names, in the order of
+    /// [`model_files`](Self::model_files). Doesn't wait for the files to settle.
+    pub fn models(&self) -> Result<Vec<ModelEntry>, Error> {
+        let files = self.model_files()?.into_iter();
+        Ok(files
+            .map(|file| {
+                let path = self.folder.join("MODELS").join(&file);
+                let name = fs::read(&path)
+                    .map(|bytes| Model::from_bytes(path, bytes).name())
+                    .unwrap_or_default();
+                ModelEntry { file, name }
+            })
+            .collect())
+    }
+
+    /// Makes `file` the selected model, for a simulated radio to run. Never do
+    /// this on a real card. The file loses its `checksum` line, and a real radio
+    /// would then replace all its settings with new ones.
+    pub fn select_for_simulator(&self, file: &str) -> Result<(), Error> {
+        let path = self.settings_path();
+        let bytes = fs::read(&path).map_err(|e| Error::io(&path, e))?;
+        if RadioSettings::from_bytes(&bytes).selected_model() == Some(file) {
+            return Ok(());
+        }
+        fs::write(&path, radio::with_selected_model(&bytes, file)).map_err(|e| Error::io(&path, e))
     }
 
     fn settings_path(&self) -> PathBuf {
         self.folder.join("RADIO").join("radio.yml")
     }
+}
+
+/// Puts `model2.yml` before `model10.yml`.
+fn by_number(name: &str) -> (String, u64, String) {
+    let digits = name
+        .find(|c: char| c.is_ascii_digit())
+        .unwrap_or(name.len());
+    let (letters, rest) = name.split_at(digits);
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let number = rest[..end].parse().unwrap_or(0);
+    (letters.to_ascii_lowercase(), number, name.to_owned())
 }
