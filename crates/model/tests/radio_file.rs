@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use tx_workshop_model::*;
 
 /// Has every setting that this library knows, whichever radio has it.
-/// Its checksum is wrong, but how this version makes it isn't known.
-const RADIO: &str = r#"checksum: 12345
+/// With this checksum, the radio doesn't check it.
+const RADIO: &str = r#"checksum: 0
 semver: 2.11.0
 board: t15
 # Kept as it is
@@ -157,6 +157,18 @@ fn contents(text: &str) -> Vec<u8> {
     text.replace('\n', "\r\n").into_bytes()
 }
 
+/// With the checksum that a radio gives it. The text has another one.
+fn with_checksum(text: &str) -> String {
+    let (_, rest) = text.split_once('\n').unwrap();
+    let checksum = contents(rest).iter().fold(0xFFFF, |crc: u16, byte| {
+        (0..8).fold(crc ^ (u16::from(*byte) << 8), |crc, _| match crc >> 15 {
+            0 => crc << 1,
+            _ => crc << 1 ^ 0x1021,
+        })
+    });
+    format!("checksum: {checksum}\n{rest}")
+}
+
 fn read(text: &str) -> RadioFile {
     RadioFile::from_bytes("radio.yml", contents(text))
 }
@@ -261,7 +273,7 @@ fn only_the_changed_line_changes() {
         .unwrap();
     assert!(file.has_changes());
     let expected = RADIO
-        .replace("checksum: 12345\n", "")
+        .replace("checksum: 0\n", "")
         .replace("dontPlayHello: 0", "dontPlayHello: 1")
         .replace("volumeSrc: \"NONE\"", "volumeSrc: \"SA\"")
         .replace("START_PREVIOUS", "START_ON")
@@ -752,14 +764,15 @@ fn saving_keeps_a_copy_and_what_the_radio_changed() {
     let outcome = file.save(Overwrite::Ask, &backups).unwrap();
     assert_eq!(outcome, RadioSaveOutcome::Saved);
     let first = RADIO
-        .replace("checksum: 12345\n", "")
+        .replace("checksum: 0\n", "")
         .replace("imperial: 0", "imperial: 1");
     assert_eq!(card.text(), first);
     assert_eq!(card.backed_up(), [RADIO]);
     assert!(!file.has_changes());
 
     // The radio adds a checksum, and counts on.
-    let later = format!("checksum: 777\n{first}").replace("globalTimer: 3725", "globalTimer: 4000");
+    let counted = first.replace("globalTimer: 3725", "globalTimer: 4000");
+    let later = with_checksum(&format!("checksum: 0\n{counted}"));
     card.write(&later);
     file.set(&["ppmunit"], &choice("2")).unwrap();
     file.set(&["switchConfig", "SA", "name"], &name("Gr"))
@@ -767,8 +780,7 @@ fn saving_keeps_a_copy_and_what_the_radio_changed() {
     assert_eq!(file.check_disk().unwrap(), RadioDiskState::Changed);
     let outcome = file.save(Overwrite::Ask, &backups).unwrap();
     assert_eq!(outcome, RadioSaveOutcome::Saved);
-    let second = later
-        .replace("checksum: 777\n", "")
+    let second = counted
         .replace("ppmunit: 0", "ppmunit: 2")
         .replace("\"Flp\"", "\"Gr\"");
     assert_eq!(card.text(), second);
@@ -819,9 +831,10 @@ fn a_damaged_file_stays_until_a_copy_is_put_back() {
 
     // The radio loses power while it writes: inside a line, and after one.
     let path = card.0.join("RADIO/radio.yml");
+    let whole = with_checksum(RADIO);
     for end in ["2.11.0\n", "board: t1", "pwrOnSp", "pwrOnSpeed: 0\n"] {
-        let end = RADIO.find(end).unwrap() + end.len();
-        fs::write(&path, contents(&RADIO[..end])).unwrap();
+        let end = whole.find(end).unwrap() + end.len();
+        fs::write(&path, contents(&whole[..end])).unwrap();
         file.set(&["ppmunit"], &choice("1")).unwrap();
         let error = file.check_disk().unwrap_err();
         assert!(matches!(error, Error::Damaged(_)), "{error:?}");
@@ -829,7 +842,7 @@ fn a_damaged_file_stays_until_a_copy_is_put_back() {
             let error = file.save(overwrite, &backups).unwrap_err();
             assert!(matches!(error, Error::Damaged(_)), "{error:?}");
         }
-        assert_eq!(card.text(), RADIO[..end]);
+        assert_eq!(card.text(), whole[..end]);
         assert!(file.has_changes());
     }
     // This one is whole, but of another card.
@@ -861,7 +874,7 @@ fn a_damaged_file_stays_until_a_copy_is_put_back() {
         ..good.clone()
     };
     for end in ["wrOnSp", "pwrOnSpeed"] {
-        fs::write(&bad.path, &RADIO[..RADIO.find(end).unwrap()]).unwrap();
+        fs::write(&bad.path, contents(&whole[..whole.find(end).unwrap()])).unwrap();
         let error = file.restore(&bad, &backups).unwrap_err();
         assert!(matches!(error, Error::Damaged(_)), "{error:?}");
     }
@@ -872,26 +885,25 @@ fn a_damaged_file_stays_until_a_copy_is_put_back() {
 
 #[test]
 fn the_checksum_shows_what_is_missing() {
-    let whole = |version: &str, checksum: u16| {
-        format!("checksum: {checksum}\nsemver: {version}\nboard: t15\nstickMode: 1\nimperial: 0\n")
-    };
+    let whole = "checksum: 17030\nsemver: 3.1.0\nboard: t15\nstickMode: 1\nimperial: 0\n";
+    assert_eq!(with_checksum(whole), whole);
     let is_damaged = |text: &str| read(text).is_damaged();
-    let (new, old) = (whole("3.1.0", 17030), whole("2.11.0", 14936));
-    assert!(!is_damaged(&new) && !is_damaged(&old));
-    let cut = |text: &str| text.replace("imperial: 0\n", "");
-    assert!(is_damaged(&cut(&new)) && !is_damaged(&cut(&old)));
-    assert!(control(&read(&cut(&new)), "stickMode").is_none());
+    assert!(!is_damaged(whole));
+    let cut = whole.replace("imperial: 0\n", "");
+    assert!(is_damaged(&cut));
+    assert!(control(&read(&cut), "stickMode").is_none());
     // The radio accepts these.
-    assert!(!is_damaged(&cut(&new).replace("checksum: 17030\n", "")));
-    let by_hand = cut(&new).replace("board", "manuallyEdited: 1\nboard");
-    assert!(!is_damaged(&by_hand));
+    assert!(!is_damaged(&cut.replace("checksum: 17030\n", "")));
+    assert!(!is_damaged(&cut.replace("17030", "0")));
+    assert!(!is_damaged(
+        &cut.replace("board", "manuallyEdited: 1\nboard")
+    ));
 
-    // A file that was right before shows how this version does it.
     let card = TestCard::new("radio-checksum");
-    card.write(&old);
+    card.write(whole);
     let mut file = card.open();
     file.set(&["stickMode"], &choice("0")).unwrap();
-    card.write(&old.replace("imperial: 0", "imperial: ?"));
+    card.write(&whole.replace("imperial: 0", "imperial: ?"));
     let error = file.save(Overwrite::Ask, &card.backups()).unwrap_err();
     assert!(matches!(error, Error::Damaged(_)), "{error:?}");
 }
@@ -988,7 +1000,7 @@ fn merging_keeps_what_belongs_together() {
             }
             outcome => {
                 assert_eq!(outcome, RadioSaveOutcome::Saved);
-                let expected = lua("AUX1", &later).replace("checksum: 12345\n", "");
+                let expected = lua("AUX1", &later).replace("checksum: 0\n", "");
                 assert_eq!(card.text(), expected);
             }
         }
@@ -1074,7 +1086,9 @@ fn labels_of_keys(file: &RadioFile) -> Vec<String> {
 #[test]
 fn a_cut_simulated_file_changes_nothing() {
     let (sent, mut file) = (read(RADIO), read(RADIO));
-    let cut = read(&RADIO[..RADIO.find("wrOnSp").unwrap()]);
+    let whole = with_checksum(RADIO);
+    assert!(!read(&whole).is_damaged());
+    let cut = read(&whole[..whole.find("pwrOnSp").unwrap()]);
     assert_eq!(file.changes_in_simulator(&sent, &cut), []);
     let changes =
         file.changes_in_simulator(&sent, &read(&RADIO.replace("ppmunit: 0", "ppmunit: 1")));
@@ -1100,7 +1114,7 @@ fn merging_leaves_other_bytes_alone() {
     let outcome = file.save(Overwrite::Ask, &card.backups()).unwrap();
     assert_eq!(outcome, RadioSaveOutcome::Saved);
     let expected = later
-        .replace("checksum: 12345\n", "")
+        .replace("checksum: 0\n", "")
         .replace("type: 3POS", "type: 2POS");
     assert_eq!(fs::read(&path).unwrap(), with_name(&expected));
 
@@ -1128,10 +1142,7 @@ fn merging_leaves_other_bytes_alone() {
     assert_eq!((changes.len(), differences.len()), (1, 1));
     file.take_over(&changes, &simulated).unwrap();
     let expected = given(&RADIO.replace("type: 3POS", "type: 2POS"));
-    assert_eq!(
-        text(&file),
-        text(&expected).replace("checksum: 12345\n", "")
-    );
+    assert_eq!(text(&file), text(&expected).replace("checksum: 0\n", ""));
 }
 
 #[test]
@@ -1157,7 +1168,7 @@ fn a_copy_can_be_put_back() {
     card.write(&RADIO.replace("model1.yml", "model2.yml"));
     file.restore(&backup, &backups).unwrap();
     let expected = RADIO
-        .replace("checksum: 12345\n", "")
+        .replace("checksum: 0\n", "")
         .replace("model1.yml", "model2.yml");
     assert_eq!(card.text(), expected);
     // The card's file no longer says which it was, but it was read before.
@@ -1179,12 +1190,12 @@ fn takes_over_what_the_simulated_radio_changed() {
     let sent = temporary.use_settings_for_simulator(&file).unwrap();
     // The card's own selected model stays.
     let expected = RADIO
-        .replace("checksum: 12345\n", "")
+        .replace("checksum: 0\n", "")
         .replace("imperial: 0", "imperial: 1");
     assert_eq!(card.text(), expected);
 
     // What a radio writes without anyone having changed a setting.
-    let own = format!("checksum: 9\n{expected}")
+    let own = format!("checksum: 0\n{expected}")
         .replace("globalTimer: 3725", "globalTimer: 3730")
         .replace(
             "statusLedError: LED_COLOR_DEFAULT",
@@ -1227,7 +1238,7 @@ fn takes_over_what_the_simulated_radio_changed() {
     changes.retain(|change| !change.is_conflict);
     file.take_over(&changes, &simulated).unwrap();
     let expected = RADIO
-        .replace("checksum: 12345\n", "")
+        .replace("checksum: 0\n", "")
         .replace("model1.yml", "model7.yml")
         .replace("imperial: 0", "imperial: 1")
         .replace("ppmunit: 0", "ppmunit: 2")

@@ -458,16 +458,6 @@ impl RadioFile {
         if board.is_some() && copy.board() != board {
             return Err(Error::BadValue("this copy is of another radio"));
         }
-        // What this library saved has no checksum, and is whole. Another version
-        // of the radio's software can have fewer settings.
-        let is_from_radio = checksum::fits(&copy.disk).is_some();
-        let is_cut = [&there, self].into_iter().any(|other| {
-            let is_alike = copy.board() == other.board() && copy.version() == other.version();
-            is_alike && copy.has_lost_its_end(other)
-        });
-        if is_from_radio && is_cut {
-            return Err(Error::Damaged(copy.path));
-        }
         let old = RadioSettings::from_bytes(&bytes);
         let models = self.path.ancestors().nth(2).map(|card| card.join("MODELS"));
         let is_there = |model: &str| {
@@ -645,19 +635,10 @@ impl RadioFile {
     /// radio reject the file.
     /// [`restore`](Self::restore) puts a copy back.
     pub fn is_damaged(&self) -> bool {
-        // Seen with this version of the radio's software only. Others may make
-        // their checksum in another way.
-        let is_known = || self.version().is_some_and(|v| v.starts_with("3.1."));
-        self.disk.contains(&0)
-            || (self.has_wrong_checksum() && (!self.disk.ends_with(b"\n") || is_known()))
-    }
-
-    /// Whether a radio of the known version would reject the file.
-    fn has_wrong_checksum(&self) -> bool {
-        // With this, the radio accepts any.
-        let is_accepted =
+        // With this, the radio accepts any checksum.
+        let is_edited =
             || self.with_file(|file| file.get("manuallyEdited")).as_deref() == Some("1");
-        checksum::fits(&self.disk) == Some(false) && !is_accepted()
+        self.disk.contains(&0) || (checksum::fits(&self.disk) == Some(false) && !is_edited())
     }
 
     /// Whether this can be what the radio made of `before`.
@@ -678,29 +659,21 @@ impl RadioFile {
         }
     }
 
-    /// Whether it was cut short at the end of a line, seen from another file of
-    /// the same radio.
-    fn has_lost_its_end(&self, other: &RadioFile) -> bool {
+    /// Whether it was cut short, without a checksum that shows it, seen from what
+    /// it was before.
+    fn has_lost_its_end(&self, before: &RadioFile) -> bool {
         if checksum::fits(&self.disk) == Some(true) {
             return false;
         }
-        // This shows that the radio makes its checksum in the known way.
-        if checksum::fits(&other.disk) == Some(true) && self.has_wrong_checksum() {
-            return true;
-        }
-        let other = other.on_disk();
-        let (nodes, theirs) = (parse(&self.lines), parse(&other.lines));
+        let before = before.on_disk();
+        let (nodes, old) = (parse(&self.lines), parse(&before.lines));
         // The radio leaves out lists that are empty, but its keys usually have
         // pages.
         let is_setting =
             |key: &&str| *key == "keyShortcuts" || (list_kind(key).is_none() && *key != "checksum");
-        let mut keys = theirs.iter().rev().filter_map(|node| node.key.as_deref());
+        let mut keys = old.iter().rev().filter_map(|node| node.key.as_deref());
         let last = keys.find(is_setting);
         last.is_some_and(|last| find(&nodes, last).is_none())
-    }
-
-    fn version(&self) -> Option<String> {
-        self.with_file(|file| file.get("semver"))
     }
 
     /// Whether it is clear what belongs to what, and what the radio has.
