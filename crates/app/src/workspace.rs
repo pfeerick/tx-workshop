@@ -24,7 +24,7 @@ use gpui_component::{
 };
 use tx_workshop_model::{
     Card, DiskState, Error, Model, ModelEntry, Overwrite, Part, RadioSettings, RadioType,
-    SaveOutcome,
+    SaveOutcome, SetupEdit,
 };
 
 use crate::app::{APP_NAME, Settings, open_window};
@@ -32,6 +32,7 @@ use crate::describe;
 use crate::document::Document;
 use crate::entry_table::EntryTable;
 use crate::input_table::InputTable;
+use crate::labels::{self, LabelForm};
 use crate::mix_table::MixTable;
 use crate::model_picker::ModelList;
 use crate::models::{self, Action, CardChange, CardModels, ModelForm};
@@ -293,6 +294,10 @@ pub struct MainWindow {
     transmitter_form: Option<Subscription>,
     /// The form for a new model, while it is open.
     model_form: Option<Subscription>,
+    /// The form for the name of a label, while it is open.
+    label_form: Option<Subscription>,
+    /// The labels that are ticked on the Models screen.
+    ticked_labels: Vec<String>,
     /// Something changed on the card that will matter when saving.
     notice: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -339,6 +344,8 @@ impl MainWindow {
             transmitters: Vec::new(),
             transmitter_form: None,
             model_form: None,
+            label_form: None,
+            ticked_labels: Vec::new(),
             notice: None,
             _subscriptions: subscriptions,
         };
@@ -492,7 +499,9 @@ impl MainWindow {
     /// Like [`may_leave`](Self::may_leave), for changes that were made on the
     /// simulated radio and are nowhere else.
     fn may_leave_radio(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.simulator.read(cx).has_radio_changes() {
+        // Changing labels leaves the radio and its changes as they are.
+        let keeps_radio = matches!(&next, Next::Change(change) if change.is_about_labels());
+        if keeps_radio || !self.simulator.read(cx).has_radio_changes() {
             return true;
         }
         let answer = window.prompt(
@@ -557,6 +566,26 @@ impl MainWindow {
             Action::Copy(entry) => self.make_model(Some(entry), window, cx),
             Action::Open(file) => self.open_model(file, window, cx),
             Action::Restore(file) => self.change_card(CardChange::Restore(file), window, cx),
+            Action::ClickLabel(label) => {
+                let Some(open) = &self.open else { return };
+                self.ticked_labels =
+                    (open.models.label_match).after_click(&self.ticked_labels, &label);
+                cx.notify();
+            }
+            Action::NewLabel => self.name_label(None, window, cx),
+            Action::RenameLabel(label) => self.name_label(Some(label), window, cx),
+            Action::DeleteLabel(label) => {
+                let Some(open) = &self.open else { return };
+                let question = labels::delete_question(&label, &open.models);
+                self.ask_to_change(
+                    "Delete",
+                    question,
+                    CardChange::DeleteLabel(label),
+                    window,
+                    cx,
+                );
+            }
+            Action::Change(change) => self.change_labels(change, window, cx),
             Action::Delete(entry) => {
                 let Some(open) = &self.open else { return };
                 let is_open = open.file(cx).as_ref() == Some(&entry.file);
@@ -575,6 +604,74 @@ impl MainWindow {
                 })
                 .detach_and_log_err(cx);
             }
+        }
+    }
+
+    /// Shows the form for a new label, or for another name of `label`.
+    fn name_label(&mut self, label: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let all = open.models.list.labels.clone();
+        let form = cx.new(|cx| LabelForm::new(label, all.clone(), window, cx));
+        let title = SharedString::from(form.read(cx).title());
+        let done = move |this: &mut MainWindow,
+                         _: &Entity<LabelForm>,
+                         event: &models::FormEvent,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            window.close_dialog(cx);
+            this.label_form = None;
+            let models::FormEvent::Done(change) = event else {
+                return;
+            };
+            match change {
+                CardChange::RenameLabel(label, new) if all.contains(new) => {
+                    let question = labels::merge_question(label, new);
+                    this.ask_to_change("Put together", question, change.clone(), window, cx);
+                }
+                _ => this.change_labels(change.clone(), window, cx),
+            }
+        };
+        self.label_form = Some(cx.subscribe_in(&form, window, done));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog.title(title.clone()).w(px(360.)).child(form.clone())
+        });
+    }
+
+    /// Changes labels on the card once the person agrees.
+    fn ask_to_change(
+        &mut self,
+        yes: &'static str,
+        (title, detail): (String, String),
+        change: CardChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let buttons = [PromptButton::new(yes), PromptButton::cancel("Cancel")];
+        let level = PromptLevel::Warning;
+        let answer = window.prompt(level, &title, Some(&detail), &buttons, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            this.update_in(cx, |this, window, cx| {
+                if answer == Ok(0) {
+                    this.change_labels(change, window, cx);
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Changes labels on the card. The open model has to be saved first if that
+    /// changes its file.
+    fn change_labels(&mut self, change: CardChange, window: &mut Window, cx: &mut Context<Self>) {
+        let open_file = self.open.as_ref().and_then(|open| open.file(cx));
+        let changes_open_model = match &change {
+            CardChange::Label(file, ..) => open_file.as_ref() == Some(file),
+            CardChange::RenameLabel(..) | CardChange::DeleteLabel(_) => true,
+            _ => false,
+        };
+        let next = Next::Change(change.clone());
+        if !changes_open_model || self.may_leave(next, window, cx) {
+            self.change_card(change, window, cx);
         }
     }
 
@@ -620,34 +717,69 @@ impl MainWindow {
         }
         let Some(open) = &self.open else { return };
         let (card, open_file) = (open.card.clone(), open.file(cx));
+        // The person chose not to save these.
+        let has_edits = self.has_changes(cx);
+        let edited = open_file.clone().filter(|_| has_edits);
+        let drops_edits = move |file: &str| edited.as_deref() == Some(file);
         // Nothing else touches the card's files until this is done.
         self.saving = true;
         self.changes += 1;
         cx.notify();
         let folder = card.folder().to_owned();
+        let renamed = match &change {
+            CardChange::RenameLabel(label, new) => Some((label.clone(), new.clone())),
+            _ => None,
+        };
+        let is_about_labels = change.is_about_labels();
         let work = cx.background_spawn(async move {
             // The model to open, or `None` to keep the open one.
-            Ok(match change {
-                CardChange::Create(new) => Some(Some(card.create_model(&new)?)),
-                CardChange::Copy(file, changes) => Some(Some(card.copy_model(&file, &changes)?)),
+            let mut next = None;
+            match change {
+                CardChange::Create(new) => next = Some(Some(card.create_model(&new)?)),
+                CardChange::Copy(file, changes) => {
+                    next = Some(Some(card.copy_model(&file, &changes)?));
+                }
                 CardChange::Delete(file) => {
                     card.delete_model(&file)?;
-                    (open_file == Some(file)).then_some(None)
+                    next = (open_file == Some(file)).then_some(None);
                 }
                 CardChange::Restore(file) => {
                     card.restore_model(&file)?;
-                    None
                 }
-            })
+                CardChange::Label(file, label, on) => {
+                    card.label_model(&file, &label, on)?;
+                    next = drops_edits(&file).then(|| open_file.clone());
+                }
+                CardChange::RenameLabel(label, new) => {
+                    card.rename_label(&label, &new)?;
+                    next = has_edits.then(|| open_file.clone());
+                }
+                CardChange::DeleteLabel(label) => {
+                    card.delete_label(&label)?;
+                    next = has_edits.then(|| open_file.clone());
+                }
+                CardChange::AddLabel(name) => card.add_label(&name)?,
+                CardChange::MoveLabel(label, place) => card.move_label(&label, place)?,
+                CardChange::Sort(order) => card.set_model_order(order)?,
+            }
+            Ok(next)
         });
         cx.spawn_in(window, async move |this, cx| {
             let done: Result<_, Error> = work.await;
             this.update_in(cx, |this, window, cx| {
                 this.saving = false;
                 cx.notify();
+                if let (Ok(_), Some((old, new))) = (&done, renamed) {
+                    let ticked = &mut this.ticked_labels;
+                    if ticked.contains(&new) {
+                        ticked.retain(|label| *label != old);
+                    } else if let Some(label) = ticked.iter_mut().find(|label| **label == old) {
+                        *label = new;
+                    }
+                }
                 match done {
                     Ok(Some(model)) => {
-                        if model.is_some() {
+                        if model.is_some() && !is_about_labels {
                             this.screen = Screen::Setup;
                         }
                         this.load(folder, model, None, window, cx);
@@ -808,6 +940,12 @@ impl MainWindow {
 
     fn show(&mut self, contents: Contents, window: &mut Window, cx: &mut Context<Self>) {
         self.notice = None;
+        let was_there = |open: &Open| open.card.folder() == contents.card.folder();
+        if !self.open.as_ref().is_some_and(was_there) {
+            self.ticked_labels.clear();
+        }
+        labels::still_there(&mut self.ticked_labels, &contents.models);
+        let card_labels = contents.models.list.labels.clone();
         let settings = contents.settings.clone();
         let model = contents.model.map_err(|error| sentence(&error));
         self.open = Some(Open {
@@ -819,7 +957,11 @@ impl MainWindow {
             settings_page: cx.new(|cx| SectionPage::of_radio(&contents.settings, cx)),
             settings: contents.settings,
             model: model.map(|model| {
-                let document = cx.new(|_| Document::new(model, &settings));
+                let document = cx.new(|_| {
+                    let mut document = Document::new(model, &settings);
+                    document.set_card_labels(card_labels);
+                    document
+                });
                 let setup = setup_page(&document, window, cx);
                 OpenModel {
                     screens: screens(&document, &setup, cx),
@@ -894,6 +1036,12 @@ impl MainWindow {
         let Some(open) = &mut self.open else { return };
         open.models = contents.models.clone();
         open.selected = contents.settings.selected_model().map(str::to_owned);
+        labels::still_there(&mut self.ticked_labels, &open.models);
+        if let Ok(model) = &open.model {
+            // The form shows them the next time it opens.
+            let labels = open.models.list.labels.clone();
+            (model.document).update(cx, |document, _| document.set_card_labels(labels));
+        }
         let same_model = match (&open.model, &contents.model) {
             (Ok(open), Ok(new)) => open.document.read(cx).model().path() == new.path(),
             _ => false,
@@ -1303,9 +1451,21 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The radio still has the labels from when it started. If they weren't
+        // changed there, the ones on the card now are the right ones.
+        let radio_labels = changes.model.labels();
+        let has_old_labels = self.simulator.read(cx).sent_labels() == Some(radio_labels);
         let mut result = Ok(());
         self.change_document(window, cx, |document| {
-            result = document.edit(|model| parts::take(model, &changes.parts, &changes.model));
+            let labels = document.model().labels();
+            let radio = document.hardware().radio;
+            result = document.edit(|model| {
+                parts::take(model, &changes.parts, &changes.model)?;
+                match has_old_labels {
+                    true => model.edit_setup(SetupEdit::Labels(labels), radio),
+                    false => Ok(()),
+                }
+            });
         });
         match result {
             Ok(()) => (self.simulator).update(cx, |simulator, cx| {
@@ -1664,7 +1824,7 @@ impl MainWindow {
                             .label(label)
                             .accessibility_label("Choose a model")
                             .dropdown_caret(true)
-                            .disabled(open.models.models.is_empty())
+                            .disabled(open.models.list.models.is_empty())
                             .on_click(|_, _, _| {}),
                     )
                     .content(move |_, _, _| {
@@ -1681,7 +1841,7 @@ impl MainWindow {
     fn show_picker(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.picker = (self.open.as_ref()).filter(|_| shown).map(|open| {
             let list = ModelList::new(
-                open.models.models.clone(),
+                open.models.shown(&[]).into_iter().cloned().collect(),
                 open.file(cx),
                 open.selected.clone(),
                 cx.entity().downgrade(),
@@ -1926,8 +2086,14 @@ impl Render for MainWindow {
             (Some(open), Screen::Settings) => open.settings_page.clone().into_any_element(),
             (Some(open), Screen::Models) => {
                 let file = open.file(cx);
-                models::screen(&open.models, file.as_deref(), open.selected.as_deref(), cx)
-                    .into_any_element()
+                models::screen(
+                    &open.models,
+                    file.as_deref(),
+                    open.selected.as_deref(),
+                    &self.ticked_labels,
+                    cx,
+                )
+                .into_any_element()
             }
             (Some(open), screen) => match &open.model {
                 Ok(model) => match model.table(screen) {
@@ -2056,7 +2222,9 @@ pub fn sentence(error: &Error) -> SharedString {
 #[cfg(test)]
 pub(crate) mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
-    use tx_workshop_model::{Amount, Limit, MixEdit, OutputEdit, SetupEdit};
+    use tx_workshop_model::{
+        Amount, Limit, MixEdit, ModelOrder, OutputEdit, SetupEdit, T15, TrimStep,
+    };
 
     use super::*;
     use crate::session::Places;
@@ -2317,7 +2485,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
         let files = |cx: &mut VisualTestContext| {
             main.read_with(cx, |main, _| {
-                let models = main.open.as_ref().unwrap().models.models.iter();
+                let models = main.open.as_ref().unwrap().models.list.models.iter();
                 models.map(|entry| entry.file.clone()).collect::<Vec<_>>()
             })
         };
@@ -2326,6 +2494,142 @@ pub(crate) mod tests {
         assert_eq!(files(cx), ["model1.yml", "model3.yml"]);
         assert_eq!(open_file(&main, cx), "model1.yml");
         assert_eq!(card.read(), first);
+    }
+
+    fn change_labels(main: &Entity<MainWindow>, change: CardChange, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            main.update(cx, |main, cx| {
+                main.model_action(Action::Change(change), window, cx);
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn sorts_and_filters_models_by_label(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.add_model("model2.yml", "Big Wing");
+        card.add_model("model3.yml", "Acro");
+        let (main, cx) = open(&card, cx);
+        show(&main, Screen::Models, cx);
+        let shown = |cx: &mut VisualTestContext| -> Vec<String> {
+            main.read_with(cx, |main, _| {
+                let models = &main.open.as_ref().unwrap().models;
+                let shown = models.shown(&main.ticked_labels).into_iter();
+                shown.map(|entry| entry.name.clone()).collect()
+            })
+        };
+        assert_eq!(shown(cx), ["Acro", "Big Wing", "Glider"]);
+
+        // A new label, with a name that the radio can't keep at first.
+        click("new-label", cx);
+        type_in("label-name", "a-b", cx);
+        click("save-label", cx);
+        assert!(has_dialog(cx));
+        type_in("label-name", "Planes", cx);
+        click("save-label", cx);
+        assert!(!has_dialog(cx));
+        let label = |file: &str, name: &str| CardChange::Label(file.into(), name.into(), true);
+        change_labels(&main, label("model2.yml", "Planes"), cx);
+        change_labels(&main, CardChange::Sort(ModelOrder::NameDown), cx);
+        assert_eq!(shown(cx), ["Glider", "Big Wing", "Acro"]);
+        click("label-Planes", cx);
+        assert_eq!(shown(cx), ["Big Wing"]);
+        click("label-Unlabeled", cx);
+        assert_eq!(shown(cx), ["Glider", "Acro"]);
+        click("label-Unlabeled", cx);
+        assert_eq!(shown(cx).len(), 3);
+
+        // Renaming keeps the tick.
+        click("label-Planes", cx);
+        change_labels(
+            &main,
+            CardChange::RenameLabel("Planes".into(), "Wings".into()),
+            cx,
+        );
+        assert_eq!(shown(cx), ["Big Wing"]);
+        let index = std::fs::read_to_string(card.folder.join("MODELS/labels.yml")).unwrap();
+        assert!(
+            index.contains("Wings") && !index.contains("Planes"),
+            "{index}"
+        );
+        change_labels(&main, CardChange::DeleteLabel("Wings".into()), cx);
+        assert_eq!(shown(cx).len(), 3);
+        assert_eq!(open_file(&main, cx), "model1.yml");
+    }
+
+    #[gpui::test]
+    async fn labels_of_the_open_model_are_saved_first(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (main, cx) = open(&card, cx);
+        show(&main, Screen::Setup, cx);
+        type_in("field-New label", "Planes", cx);
+        click("add-New label", cx);
+        let labels = |cx: &mut VisualTestContext| {
+            document(&main, cx).read_with(cx, |document, _| document.model().labels())
+        };
+        assert_eq!(labels(cx), ["Planes"]);
+        click("tick-Planes", cx);
+        assert_eq!(labels(cx), [""; 0]);
+        cx.dispatch_action(crate::app::Undo);
+        cx.run_until_parked();
+        assert_eq!(labels(cx), ["Planes"]);
+
+        let rename = |old: &str, new: &str| CardChange::RenameLabel(old.into(), new.into());
+        change_labels(&main, rename("Planes", "Wings"), cx);
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(labels(cx), ["Planes"]);
+        change_labels(&main, rename("Planes", "Wings"), cx);
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+        assert_eq!(labels(cx), ["Wings"]);
+        assert!(card.read().contains("Wings"));
+        document(&main, cx).read_with(cx, |document, _| {
+            assert_eq!(document.card_labels(), ["Wings"]);
+        });
+
+        // Without saving, the other edits are gone and the label is renamed.
+        set_first_weight(&main, 40, cx);
+        change_labels(&main, rename("Wings", "Gliders"), cx);
+        cx.simulate_prompt_answer("Don't save");
+        cx.run_until_parked();
+        assert_eq!(labels(cx), ["Gliders"]);
+        assert_eq!(weights(&main, cx)[0], "100%");
+        document(&main, cx).read_with(cx, |document, _| {
+            assert!(!document.model().has_changes());
+        });
+    }
+
+    #[gpui::test]
+    async fn the_radios_changes_do_not_bring_back_an_old_label(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.write(
+            &card
+                .read()
+                .replace("\"Glider\"", "\"Glider\"\n   labels: \"Old\""),
+        );
+        let (main, cx) = open(&card, cx);
+        let sent = document(&main, cx).read_with(cx, |document, _| document.model().clone());
+        simulator(&main, cx).update(cx, |panel, _| panel.prepare(&card.folder, &sent));
+        change_labels(
+            &main,
+            CardChange::RenameLabel("Old".into(), "New".into()),
+            cx,
+        );
+        let mut on_radio = sent;
+        let step = SetupEdit::TrimStep(TrimStep::Coarse);
+        on_radio.edit_setup(step, &T15).unwrap();
+        let changes = RadioChanges {
+            model: Box::new(on_radio),
+            parts: vec![Part::Setup],
+        };
+        use_radio_changes(&main, changes, cx);
+        document(&main, cx).read_with(cx, |document, _| {
+            let setup = &document.described().setup;
+            assert_eq!(setup.labels, ["New"]);
+            assert_eq!(setup.trim_step, Some(TrimStep::Coarse));
+        });
     }
 
     #[gpui::test]

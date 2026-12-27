@@ -51,6 +51,8 @@ pub struct Document {
     hardware: Hardware,
     /// The pages that the radio hides for models that leave it to the radio.
     hidden_pages: Vec<Page>,
+    /// All labels on the card, in the radio's order.
+    card_labels: Vec<String>,
     described: Described,
     undo: Vec<Model>,
     redo: Vec<Model>,
@@ -71,10 +73,19 @@ impl Document {
             radio_names: settings.names().clone(),
             hardware: settings.hardware().clone(),
             hidden_pages: hidden_pages(settings),
+            card_labels: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             typing: None,
         }
+    }
+
+    pub fn card_labels(&self) -> &[String] {
+        &self.card_labels
+    }
+
+    pub fn set_card_labels(&mut self, labels: Vec<String>) {
+        self.card_labels = labels;
     }
 
     pub fn model(&self) -> &Model {

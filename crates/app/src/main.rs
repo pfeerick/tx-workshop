@@ -23,6 +23,7 @@ mod global_variables;
 mod heli;
 mod input_editor;
 mod input_table;
+mod labels;
 mod logical_switches;
 mod mix_editor;
 mod mix_table;
@@ -101,6 +102,7 @@ mod tests {
             "picture-in-picture-2",
             "square-arrow-out-up-right",
             "plus",
+            "ellipsis",
         ] {
             let icon = Icons.load(&format!("icons/{icon}.svg")).unwrap();
             assert!(icon.is_some());
