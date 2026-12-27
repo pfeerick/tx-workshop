@@ -20,6 +20,7 @@ image = { version = "0.25", default-features = false }
 dirs = "6"
 jiff = "1"
 tx-workshop-simulator = { version = "0.1.0", path = "crates/simulator" }
+tx-workshop-sound = { version = "0.1.0", path = "crates/sound" }
 tx-workshop-model = { version = "0.1.0", path = "crates/model" }
 
 [profile.dev]
