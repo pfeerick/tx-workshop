@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Creating, copying, deleting and restoring the models on a card.
+//!
+//! The radio finds out about them when it starts, so do this while it is off or
+//! connected as a USB drive. While it runs, it keeps its own list.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::amount::Amount;
+use crate::card::{Card, ModelEntry, yml_files};
+use crate::curve::Curve;
+use crate::error::Error;
+use crate::input::InputEdit;
+use crate::item::check_name;
+use crate::model::Model;
+use crate::module_setup::{ModuleEdit, ModuleSetup};
+use crate::names::{Position, SourceKind, Stick};
+use crate::preflight::{CheckEdit, CheckedSwitch};
+use crate::radio::{RadioSettings, order_of_channels};
+use crate::radios::{Hardware, RadioType};
+use crate::setup::SetupEdit;
+use crate::special_function::Module;
+use crate::storage::{read_settled, replace};
+
+/// Where the radio itself puts the models that it deletes.
+const DELETED: &str = "DELETED";
+
+/// What a new model starts with, besides its inputs, mixes and checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewModel {
+    pub name: String,
+    /// Whether the model uses the radio's internal transmitter module, so that
+    /// it transmits as soon as someone selects it. Its receiver number is one
+    /// that no other model uses. See [`Hardware::internal_module`].
+    pub has_internal_module: bool,
+}
+
+/// What to change in a copy of a model. Everything else stays the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelCopy {
+    pub name: String,
+    /// Whether each transmitter module gets a receiver number that no other
+    /// model uses. With the same number, a receiver obeys both models.
+    pub has_new_receivers: bool,
+    /// Whether the stored values of timers and telemetry sensors start at 0.
+    pub resets_values: bool,
+}
+
+impl Card {
+    /// The name that the radio would give to a new model, such as `MODEL02`.
+    pub fn next_model_name(&self) -> Result<String, Error> {
+        Ok(format!("MODEL{:02}", self.free_number()?))
+    }
+
+    /// Creates a model as the radio does: with an input for each stick, in the
+    /// channel order of the radio's settings, and a mix from each to a channel.
+    /// All switches are checked before a flight. Returns the file's name.
+    ///
+    /// This doesn't select the model.
+    pub fn create_model(&self, new: &NewModel) -> Result<String, Error> {
+        let settings = self.settings_with_files()?;
+        let radio = settings.radio().ok_or(Error::BadValue(
+            "this program can't create models for this radio yet",
+        ))?;
+        let hardware = settings.hardware();
+        check_model_name(&new.name, radio)?;
+        let version = settings.version().unwrap_or("3.1.0");
+        let start = format!("semver: {version}\r\nheader: \r\n   name: \"\"\r\n");
+        let (file, path) = self.new_file()?;
+        let mut model = Model::from_bytes(&path, start.into_bytes());
+        model.edit_setup(SetupEdit::Name(new.name.clone()), radio)?;
+        let sticks = sticks_in_order(settings.channel_order().unwrap_or(0), radio);
+        for (number, stick) in (0_u8..).zip(sticks) {
+            let channel = u32::from(number);
+            let source = SourceKind::Stick(stick);
+            model.set_input_name(channel, &source.to_string())?;
+            let line = model.add_input_line(channel, 0, source.into())?;
+            model.edit_input_line(line, InputEdit::Curve(Curve::Expo(Amount::Percent(0))))?;
+            model.add_mix(channel, 0, SourceKind::Input(number).into())?;
+        }
+        for (switch, _) in model.checks(hardware).switches {
+            // Of the buttons, a new model has only the first one on.
+            let position = match switch {
+                CheckedSwitch::Button(1) => Position::Down,
+                _ => Position::Up,
+            };
+            model.edit_check(CheckEdit::Switch(switch, Some(position)), hardware)?;
+        }
+        if new.has_internal_module {
+            let kind = hardware.internal_module(None).ok_or(Error::BadValue(
+                "the radio's settings have no internal transmitter",
+            ))?;
+            let place = Module::Internal;
+            model.edit_module(place, ModuleEdit::Type(Some(kind)), hardware)?;
+            give_new_receiver(&mut model, place, &self.receivers(None)?, hardware)?;
+        }
+        replace(&path, &model.to_bytes(), None)?;
+        Ok(file)
+    }
+
+    /// Copies a model with its checklist, and returns the new file's name.
+    pub fn copy_model(&self, file: &str, changes: &ModelCopy) -> Result<String, Error> {
+        let settings = self.settings_with_files()?;
+        let hardware = settings.hardware();
+        check_model_name(&changes.name, hardware.radio)?;
+        let source = self.model_path(file)?;
+        let bytes = read_settled(&source)?;
+        let (new_file, path) = self.new_file()?;
+        let mut model = Model::from_bytes(&path, bytes);
+        let old_name = model.name();
+        model.edit_setup(SetupEdit::Name(changes.name.clone()), hardware.radio)?;
+        if changes.has_new_receivers {
+            let mut used = self.receivers(None)?;
+            for place in [Module::Internal, Module::External] {
+                give_new_receiver(&mut model, place, &used, hardware)?;
+                used.push(model.module(place));
+            }
+        }
+        if changes.resets_values {
+            model.reset_stored_values()?;
+        }
+        let checklists = [checklist(&source), source.with_file_name(old_name + ".txt")];
+        let checklist_text = checklists.iter().find_map(|path| fs::read(path).ok());
+        replace(&path, &model.to_bytes(), None)?;
+        if let Some(text) = checklist_text {
+            replace(&checklist(&path), &text, None)?;
+        }
+        Ok(new_file)
+    }
+
+    /// Moves a model to `MODELS/DELETED`, with the checklist that belongs to its
+    /// file. [`restore_model`](Card::restore_model) brings it back. Refuses the
+    /// model that is selected on the radio.
+    ///
+    /// Unlike the radio, this never replaces a model that was deleted before.
+    pub fn delete_model(&self, file: &str) -> Result<(), Error> {
+        let path = self.model_path(file)?;
+        let settings = self.settings_with_files()?;
+        if (settings.selected_model()).is_some_and(|other| other.eq_ignore_ascii_case(file)) {
+            return Err(Error::BadValue(
+                "this model is selected on the radio. Select another one there first",
+            ));
+        }
+        let folder = self.deleted_folder();
+        fs::create_dir_all(&folder).map_err(|e| Error::io(&folder, e))?;
+        let used = names_in(&folder)?;
+        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        let others = (2..).map(|n| format!("{stem}-{n}"));
+        let is_free = |stem: &String| {
+            [".yml", ".txt"].iter().all(|ending| {
+                let name = format!("{stem}{ending}");
+                !used.contains(&name.to_ascii_lowercase())
+            })
+        };
+        let mut names = [stem.to_owned()].into_iter().chain(others);
+        let stem = names.find(is_free).unwrap_or_default();
+        move_model(&path, &folder.join(format!("{stem}.yml")))
+    }
+
+    /// The models in `MODELS/DELETED`, by the number that they had.
+    pub fn deleted_models(&self) -> Result<Vec<ModelEntry>, Error> {
+        let folder = self.deleted_folder();
+        if !folder.exists() {
+            return Ok(Vec::new());
+        }
+        let files = yml_files(&folder)?;
+        Ok(ModelEntry::read_all(&folder, files))
+    }
+
+    /// Brings back one of [`deleted_models`](Card::deleted_models). It gets its
+    /// old number if that is still free. Returns the file's name.
+    pub fn restore_model(&self, deleted: &str) -> Result<String, Error> {
+        self.settings_with_files()?;
+        // Checks the name too.
+        let name = self.model_path(deleted)?;
+        let name = name.file_name().unwrap_or_default();
+        let used = self.used_numbers()?;
+        let stem = deleted.rsplit_once('.').map_or(deleted, |(stem, _)| stem);
+        let stem = stem.split_once('-').map_or(stem, |(stem, _)| stem);
+        let number = match model_number(stem).filter(|number| !used.contains(number)) {
+            Some(number) => number,
+            None => self.free_number()?,
+        };
+        let file = format!("model{number}.yml");
+        move_model(&self.deleted_folder().join(name), &self.model_path(&file)?)?;
+        Ok(file)
+    }
+
+    /// The other models whose receivers could also obey this module, because
+    /// they have the same type of module and the same receiver number. `file` is
+    /// the model that the module belongs to.
+    pub fn models_with_same_receiver(
+        &self,
+        file: &str,
+        setup: &ModuleSetup,
+    ) -> Result<Vec<ModelEntry>, Error> {
+        let mut models = self.models()?;
+        if setup.receivers().is_none() {
+            return Ok(Vec::new());
+        }
+        models.retain(|entry| {
+            !entry.file.eq_ignore_ascii_case(file)
+                && self.modules_of(&entry.file).iter().any(|other| {
+                    other.receiver == setup.receiver && other.shares_receivers_with(setup)
+                })
+        });
+        Ok(models)
+    }
+
+    /// The lowest receiver number for a module that no other model uses with the
+    /// same type of module. `None` if all are used.
+    pub fn free_receiver(&self, file: &str, setup: &ModuleSetup) -> Result<Option<i32>, Error> {
+        Ok(free_receiver(setup, &self.receivers(Some(file))?))
+    }
+
+    /// The modules of all models but one.
+    fn receivers(&self, except: Option<&str>) -> Result<Vec<ModuleSetup>, Error> {
+        let mut files = self.model_files()?;
+        files.retain(|file| !except.is_some_and(|except| except.eq_ignore_ascii_case(file)));
+        Ok(files
+            .iter()
+            .flat_map(|file| self.modules_of(file))
+            .collect())
+    }
+
+    /// Nothing for a file that can't be read.
+    fn modules_of(&self, file: &str) -> Vec<ModuleSetup> {
+        let read = || {
+            let path = self.model_path(file).ok()?;
+            let model = Model::from_bytes(&path, fs::read(&path).ok()?);
+            Some([Module::Internal, Module::External].map(|place| model.module(place)))
+        };
+        read().into_iter().flatten().collect()
+    }
+
+    /// The radio's settings, if it is one that names its selected model by its
+    /// file. Others number their models in another way.
+    fn settings_with_files(&self) -> Result<RadioSettings, Error> {
+        let settings = self.radio_settings()?;
+        match settings.selected_model() {
+            Some(_) => Ok(settings),
+            None => Err(Error::NoSelectedModel),
+        }
+    }
+
+    fn deleted_folder(&self) -> PathBuf {
+        self.models_folder().join(DELETED)
+    }
+
+    fn new_file(&self) -> Result<(String, PathBuf), Error> {
+        let file = format!("model{}.yml", self.free_number()?);
+        let path = self.model_path(&file)?;
+        Ok((file, path))
+    }
+
+    /// The radio takes the lowest one too.
+    fn free_number(&self) -> Result<u32, Error> {
+        let used = self.used_numbers()?;
+        let free = (1..).find(|number| !used.contains(number));
+        free.ok_or(Error::BadValue("the card has no room for another model"))
+    }
+
+    /// The numbers of the models. One of a checklist without its model counts as
+    /// well, or a new model would show it.
+    fn used_numbers(&self) -> Result<BTreeSet<u32>, Error> {
+        let names = names_in(&self.models_folder())?.into_iter();
+        let number = |name: String| {
+            let stem = name.strip_suffix(".yml").or(name.strip_suffix(".txt"))?;
+            model_number(stem)
+        };
+        Ok(names.filter_map(number).collect())
+    }
+}
+
+/// The number in `model7`.
+fn model_number(stem: &str) -> Option<u32> {
+    let stem = stem.to_ascii_lowercase();
+    let digits = stem.strip_prefix("model")?;
+    let is_number = digits.bytes().all(|b| b.is_ascii_digit());
+    digits.parse().ok().filter(|_| is_number)
+}
+
+/// The names of everything in a folder, in small letters, as SD cards don't tell
+/// them apart from capitals.
+fn names_in(folder: &Path) -> Result<BTreeSet<String>, Error> {
+    let entries = fs::read_dir(folder).and_then(Iterator::collect::<io::Result<Vec<_>>>);
+    let entries = entries.map_err(|e| Error::io(folder, e))?.into_iter();
+    let names = entries.map(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase());
+    Ok(names.collect())
+}
+
+/// The checklist that belongs to a model's file.
+fn checklist(model: &Path) -> PathBuf {
+    model.with_extension("txt")
+}
+
+/// Moves a model and its checklist, or neither.
+fn move_model(from: &Path, to: &Path) -> Result<(), Error> {
+    if !from.is_file() {
+        let source = io::Error::new(io::ErrorKind::NotFound, "there is no such model");
+        return Err(Error::io(from, source));
+    }
+    let checklists = (checklist(from), checklist(to));
+    let has_checklist = checklists.0.is_file();
+    if has_checklist {
+        fs::rename(&checklists.0, &checklists.1).map_err(|e| Error::io(&checklists.0, e))?;
+    }
+    fs::rename(from, to).map_err(|e| {
+        if has_checklist {
+            let _ = fs::rename(&checklists.1, &checklists.0);
+        }
+        Error::io(from, e)
+    })
+}
+
+fn check_model_name(name: &str, radio: &RadioType) -> Result<(), Error> {
+    if name.is_empty() {
+        return Err(Error::BadValue("a model needs a name"));
+    }
+    check_name(
+        name,
+        radio.model_name_bytes,
+        "a model's name is too long for the radio, or has something else than unaccented letters, \
+         digits and symbols",
+    )
+}
+
+/// The sticks for the first channels.
+fn sticks_in_order(order: u8, radio: &RadioType) -> Vec<Stick> {
+    let Some(order) = order_of_channels(order, radio) else {
+        return radio.sticks.to_vec();
+    };
+    if radio.is_for_cars() {
+        return match order.starts_with("TH") {
+            true => vec![Stick::Trigger, Stick::Steering],
+            false => vec![Stick::Steering, Stick::Trigger],
+        };
+    }
+    (order.chars())
+        .filter_map(|letter| match letter {
+            'R' => Some(Stick::Rudder),
+            'E' => Some(Stick::Elevator),
+            'T' => Some(Stick::Throttle),
+            'A' => Some(Stick::Aileron),
+            _ => None,
+        })
+        .collect()
+}
+
+fn free_receiver(setup: &ModuleSetup, others: &[ModuleSetup]) -> Option<i32> {
+    let mut others = others.to_vec();
+    others.retain(|other| other.shares_receivers_with(setup));
+    setup
+        .receivers()?
+        .find(|number| !others.iter().any(|other| other.receiver == *number))
+}
+
+/// Gives a module a receiver number that `others` don't use, if it has any.
+fn give_new_receiver(
+    model: &mut Model,
+    place: Module,
+    others: &[ModuleSetup],
+    hardware: &Hardware,
+) -> Result<(), Error> {
+    let setup = model.module(place);
+    if setup.receivers().is_none() {
+        return Ok(());
+    }
+    let number = free_receiver(&setup, others).ok_or(Error::BadValue(
+        "every receiver number is used by another model",
+    ))?;
+    model.edit_module(place, ModuleEdit::Receiver(number), hardware)
+}
