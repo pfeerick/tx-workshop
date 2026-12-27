@@ -30,6 +30,7 @@ mod input;
 mod item;
 mod labels;
 mod logical_switch;
+mod lua_text;
 mod mix;
 mod model;
 mod model_list;
@@ -46,6 +47,7 @@ mod preflight;
 mod radio;
 mod radio_list;
 mod radios;
+mod script_file;
 mod section;
 mod setup;
 mod special_function;
@@ -115,6 +117,10 @@ pub use preflight::{
 };
 pub use radio::{RadioSettings, STICK_MODES, Setting, SettingGroup};
 pub use radios::{GX12, Hardware, KnobPlace, KnobType, RadioType, SwitchType, T15, TX16S_MK3};
+pub use script_file::{
+    MAX_SCRIPT_FILE_BYTES, SCRIPT_INPUTS, SCRIPT_OUTPUTS, ScriptField, ScriptFieldKind, ScriptFile,
+    ScriptForm,
+};
 pub use setup::{
     ModelSetup, SetupEdit, StickFilter, TrimDisplay, TrimStep, throttle_source_choices,
 };

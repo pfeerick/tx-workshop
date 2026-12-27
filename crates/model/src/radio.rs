@@ -3,12 +3,14 @@
 //! The radio's own settings as readable text. They can't be changed.
 
 use std::fmt;
+use std::sync::Arc;
 
 use crate::model_list::LabelMatch;
 use crate::module_type::ModuleType;
 use crate::names::{Source, SourceKind, SourceNames};
 use crate::page::Page;
 use crate::radios::{Hardware, OtherSettings, RadioType, T15};
+use crate::script_file::ScriptFile;
 use crate::text::{Line, Node, encode, find, in_each, join_lines, parse, split_lines};
 
 /// Settings that can identify a person.
@@ -208,6 +210,10 @@ impl RadioSettings {
                 },
             ),
         }
+    }
+
+    pub(crate) fn set_script_files(&mut self, files: Option<Vec<ScriptFile>>) {
+        self.hardware.script_files = files.map(Arc::from);
     }
 
     /// The settings in the file, in the groups and order of the radio's menus.
