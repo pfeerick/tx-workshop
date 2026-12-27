@@ -12,9 +12,10 @@ You can work from:
 
 If you need a fact that those don't give you, open an issue and ask. Don't look it up in the source code.
 
-Two more things must stay out of the repository:
+More things must stay out of the repository:
 
 - **EdgeTX's simulator module.** Don't add it to the repository or to builds.
+- **EdgeTX's SD card and sound packs**, or anything taken from them. TX Workshop's licence doesn't cover them, and the scripts in them are source code, so don't open those. The names and sizes of the files are fine.
 - **Files from someone's radio**, or anything taken from them. They can identify a person. Write your own test files, and say in the pull request where each one came from.
 
 ## Set up
@@ -88,6 +89,21 @@ It saves the radio's screen as `screen.ppm`. If you change `crates/simulator`, a
 cargo test --release -p tx-workshop-simulator --test real_module -- --ignored
 ```
 
+The tests of `crates/packs` make their own small packs, and download nothing. To see what EdgeTX's real packs would change on a card, run the example in that folder. It downloads them to `target/packs`, and changes the card only if you add `write` at the end:
+
+```sh
+cargo run -p tx-workshop-packs --example try_packs -- path/to/card t15 2.12.3 en_gb-libby
+```
+
+A card has another file system than your computer. If you change how `crates/packs` writes, also run its tests on a card or an image of one. The tests make their folders in the one that `TMPDIR` names, or `TMP` on Windows. On macOS, for example:
+
+```sh
+hdiutil create -size 200m -fs FAT32 -volname TESTCARD testcard.dmg
+hdiutil attach testcard.dmg
+TMPDIR=/Volumes/TESTCARD cargo test -p tx-workshop-packs
+hdiutil detach /Volumes/TESTCARD
+```
+
 To make the same ready-to-run app that GitHub Actions builds, run `scripts/package.sh`. It puts the app for your computer in `dist/`, with the licences of the libraries inside it. It needs Python 3. On Windows, run it from Git Bash.
 
 ## Before you open a pull request
@@ -120,6 +136,7 @@ cargo deny check licenses bans sources
 | `crates/app` | The app itself, package `tx-workshop` |
 | `crates/model` | Reads and edits model files, and reads the radio's settings. No user interface. |
 | `crates/download` | Downloads a file, for the other library crates |
+| `crates/packs` | Gets EdgeTX's SD card and sound packs, and puts them on a card, without a user interface |
 | `crates/simulator` | Loads and runs the simulator module, without a user interface |
 | `packaging` | Files that go into the ready-to-run apps |
 | `scripts` | Scripts to pack the app, collect its libraries' licences and check that it starts |

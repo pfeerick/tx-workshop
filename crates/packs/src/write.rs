@@ -1,0 +1,1068 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Changes a card so that it can stop at any moment, even if someone pulls the
+//! card out. First all new files go into a folder of their own on the card. Then
+//! a list of what is to happen is written there. Only then do files change
+//! places, which is quick, and can be finished or undone later with that list.
+
+use std::fs;
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+use jiff::ZonedDateTime;
+use serde::{Deserialize, Serialize};
+
+use crate::error::{AtPath, Error, Result};
+use crate::lookup::{Contents, Lookup};
+use crate::path::CardPath;
+use crate::plan::{OnStep, Plan, Steps};
+
+/// The folder on the card for files that are on their way in or out.
+const WORK: &str = ".tx-workshop";
+const JOURNAL: &str = "journal.json";
+
+/// What [`Plan::write`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Written {
+    /// The folder on the computer with the files that the person chose to
+    /// replace, if there were any.
+    pub backup: Option<PathBuf>,
+}
+
+/// How [`recover`] put a card right.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Recovered {
+    /// Nothing was left to put right. The card has either all of its old files or
+    /// all of the new ones. A new plan tells which.
+    NothingToDo,
+    /// The change is now complete.
+    Finished,
+    /// The card has its old files again, because some new ones were damaged, or
+    /// someone changed files of the card meanwhile. Those changes are still
+    /// there.
+    Undone {
+        /// The folder on the computer with new files that weren't as expected.
+        backup: Option<PathBuf>,
+    },
+}
+
+/// Whether a change to this card was interrupted, or is going on now. Ask this
+/// when a card is opened, and offer to [`recover`]. It is `false` for a card that
+/// isn't there.
+pub fn needs_recovery(card: &Path) -> bool {
+    card.join(WORK).symlink_metadata().is_ok()
+}
+
+/// Finishes a change that was interrupted, or undoes it if that isn't possible.
+/// Reads all new files, so call it away from the user interface thread. `backups`
+/// is the same folder on the computer as for [`Plan::write`].
+pub fn recover(card: &Path, backups: &Path) -> Result<Recovered> {
+    let work = Work::open(card)?;
+    let recovered = match work.journal()? {
+        None => Recovered::NothingToDo,
+        Some(journal) if work.can_finish(&journal) => {
+            work.switch(&journal)?;
+            work.finish(&journal)?;
+            Recovered::Finished
+        }
+        Some(journal) => {
+            let mut backup = Backup::new(backups);
+            work.undo(&journal, &mut backup)?;
+            Recovered::Undone {
+                backup: backup.used,
+            }
+        }
+    };
+    let removed = work.remove();
+    if recovered == Recovered::NothingToDo {
+        // Otherwise the person would be asked again and again.
+        removed.at(card.join(WORK))?;
+    }
+    Ok(recovered)
+}
+
+impl Plan {
+    /// Does what the plan says, away from the user interface thread. `backups`
+    /// is a folder on the computer. Files that the person chose to replace are
+    /// copied there first.
+    ///
+    /// `progress` can cancel it until all new files are on the card. They still
+    /// have to change places then, which takes a moment. After any error but one,
+    /// the card is as it was. [`Error::Interrupted`] means that it isn't, for
+    /// example because someone pulled it out: [`recover`] it when it is back.
+    pub fn write(&self, backups: &Path, progress: OnStep) -> Result<Written> {
+        let work = Work::open(&self.card)?;
+        if work.has_journal() {
+            return Err(Error::Interrupted);
+        }
+        let result = self.write_with(&work, backups, progress);
+        if !work.has_journal() {
+            // The next change removes what is left if this fails.
+            let _ = work.remove();
+        }
+        result
+    }
+
+    fn write_with(&self, work: &Work, backups: &Path, progress: OnStep) -> Result<Written> {
+        work.clear()?;
+        let (needed, free) = self.space()?;
+        if needed > free {
+            return Err(Error::NoSpace { needed, free });
+        }
+        let journal = self.stage(work, progress)?;
+        // Unpacking can take minutes, so only now is the time to look whether
+        // the card is still as the plan says.
+        for change in &journal.changes {
+            work.expect(change)?;
+        }
+        let mut backup = Backup::new(backups);
+        for decision in self.decisions.iter().filter(|decision| decision.replace) {
+            backup.copy(&self.card, &decision.file.path)?;
+        }
+        let result = (work.start(&journal)).and_then(|()| work.switch(&journal));
+        if let Err(error) = result {
+            let undone = work.undo(&journal, &mut backup);
+            return Err(undone.map_or(Error::Interrupted, |()| error));
+        }
+        // All files are in place, but the list is still there.
+        (work.finish(&journal)).map_err(|_| Error::Interrupted)?;
+        Ok(Written {
+            backup: backup.used,
+        })
+    }
+
+    /// Unpacks all new files into the work folder.
+    fn stage(&self, work: &Work, progress: OnStep) -> Result<Journal> {
+        let files = self.new_files();
+        let mut changes: Vec<Change> = Vec::new();
+        let total = files.iter().map(|file| file.bytes).sum();
+        let mut done = 0;
+        for file in files {
+            if progress(Steps { done, total }).is_break() {
+                return Err(Error::Cancelled);
+            }
+            let bytes = self.packs[file.pack].contents(&file.file)?;
+            let new = work.new.join(changes.len().to_string());
+            let written = write_file(&new, &bytes).at(new)?;
+            if let Some(changed) = file.file.changed {
+                // Not every file system lets us. With today's date, a radio
+                // compiles the script again, which is fine too.
+                let _ = written.set_modified(changed);
+            }
+            changes.push(Change {
+                path: file.path.clone(),
+                new: Some(file.file.contents()),
+                old: file.old,
+            });
+            changes.extend((file.compiled.iter()).map(|path| Change::removal(path, None)));
+            done += file.bytes;
+        }
+        for file in self.leftovers.iter().filter(|file| file.remove) {
+            changes.push(Change::removal(&file.path, Some(file.contents)));
+            changes.extend((file.compiled.iter()).map(|path| Change::removal(path, None)));
+        }
+        if progress(Steps { done, total }).is_break() {
+            return Err(Error::Cancelled);
+        }
+        let mut folders = Vec::new();
+        for change in &changes {
+            let path = change.path.as_str();
+            for (end, _) in path.match_indices('/') {
+                let folder = &path[..end];
+                let is_new = !folders
+                    .iter()
+                    .any(|known: &CardPath| known.as_str() == folder);
+                if is_new && !self.card.join(folder).exists() {
+                    folders.extend(CardPath::parse(folder));
+                }
+            }
+        }
+        Ok(Journal { changes, folders })
+    }
+}
+
+/// The list of what is to happen.
+#[derive(Debug, Serialize, Deserialize)]
+struct Journal {
+    /// In this order. The number of each is the name of its files in the work
+    /// folder.
+    changes: Vec<Change>,
+    /// The folders that the change adds, with outer ones first.
+    folders: Vec<CardPath>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Change {
+    path: CardPath,
+    /// `None` if the file only goes away.
+    new: Option<Contents>,
+    /// What the card had there. `None` if there was nothing, and for compiled
+    /// scripts, which the radio can make again at any time.
+    old: Option<Contents>,
+}
+
+impl Change {
+    fn removal(path: &CardPath, old: Option<Contents>) -> Change {
+        Change {
+            path: path.clone(),
+            new: None,
+            old,
+        }
+    }
+}
+
+/// The work folder on a card.
+struct Work {
+    card: PathBuf,
+    folder: PathBuf,
+    /// New files that aren't at their place yet.
+    new: PathBuf,
+    /// Old files that aren't at their place any more.
+    old: PathBuf,
+    /// Keeps other windows and copies of the app away until it is dropped.
+    lock: fs::File,
+}
+
+/// Where one change is, was and goes.
+struct Places {
+    target: PathBuf,
+    new: PathBuf,
+    old: PathBuf,
+}
+
+impl Places {
+    /// Whether the old file is out of the way. If the card was pulled out during
+    /// a move, the file can be in both places. Then it has to move again.
+    fn has_moved(&self) -> bool {
+        exists(&self.old)
+            && !(Contents::of(&self.old).ok())
+                .is_some_and(|old| Contents::of(&self.target).is_ok_and(|found| found == old))
+    }
+}
+
+impl Work {
+    fn open(card: &Path) -> Result<Work> {
+        let folder = card.join(WORK);
+        let [new, old] = ["new", "old"].map(|name| folder.join(name));
+        for path in [&folder, &new, &old] {
+            match path.symlink_metadata() {
+                Ok(found) if found.is_dir() => {}
+                Ok(_) => return Err(Error::InTheWay(WORK.into())),
+                Err(_) => create_folder(path).at(path)?,
+            }
+        }
+        let path = folder.join("lock");
+        let mut options = fs::File::options();
+        // If it is a link, the file that it leads to stays as it is.
+        options.write(true).create(true).truncate(false);
+        let lock = options.open(&path).at(&path)?;
+        // Not every file system can lock. Then this protection is missing.
+        if let Err(fs::TryLockError::WouldBlock) = lock.try_lock() {
+            return Err(Error::Busy);
+        }
+        Ok(Work {
+            card: card.to_owned(),
+            folder,
+            new,
+            old,
+            lock,
+        })
+    }
+
+    fn has_journal(&self) -> bool {
+        exists(&self.folder.join(JOURNAL))
+    }
+
+    /// Reads the list, or returns `None` if nothing on the card depends on it.
+    fn journal(&self) -> Result<Option<Journal>> {
+        let path = self.folder.join(JOURNAL);
+        let bytes = match fs::read(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            bytes => bytes.at(&path)?,
+        };
+        let journal: Journal = match serde_json::from_slice(&bytes) {
+            // Files change places only once the list is whole. So if it is only
+            // half there, none have.
+            Err(error) if !error.is_data() && is_empty(&self.old) => return Ok(None),
+            journal => journal
+                .map_err(|error| Error::BadList(path.display().to_string(), error.to_string()))?,
+        };
+        // Someone could have made this list, so its paths mustn't lead out of
+        // the card through a link.
+        let mut lookup = Lookup::new(&self.card);
+        let folders = journal.folders.iter().map(|folder| format!("{folder}/x"));
+        let paths = journal.changes.iter().map(|change| change.path.to_string());
+        for path in paths
+            .chain(folders)
+            .filter_map(|path| CardPath::parse(&path))
+        {
+            lookup.find(&path)?;
+        }
+        Ok(Some(journal))
+    }
+
+    /// Fails if a file isn't as it was when the plan was made.
+    fn expect(&self, change: &Change) -> Result<()> {
+        let target = self.card.join(change.path.as_str());
+        let now = if exists(&target) {
+            Some(Contents::of(&target).at(&target)?)
+        } else {
+            None
+        };
+        let is_compiled = change.new.is_none() && change.old.is_none();
+        if is_compiled || now == change.old {
+            Ok(())
+        } else {
+            Err(Error::Changed(change.path.to_string()))
+        }
+    }
+
+    /// Writes the list. From here on, the change can be finished.
+    fn start(&self, journal: &Journal) -> Result<()> {
+        let text = serde_json::to_vec(journal).expect("a plain structure");
+        let half = self.new.join("list");
+        let path = self.folder.join(JOURNAL);
+        let written = write_file(&half, &text).and_then(|file| file.sync_all());
+        written.at(&half)?;
+        self.flush()?;
+        rename(&half, &path).at(&path)?;
+        // The list has to be there under its name before any file moves.
+        let list = fs::File::options().write(true).open(&path);
+        list.and_then(|file| file.sync_all()).at(&path)?;
+        self.flush()
+    }
+
+    fn places<'a>(
+        &self,
+        journal: &'a Journal,
+    ) -> impl DoubleEndedIterator<Item = (&'a Change, Places)> {
+        (journal.changes.iter().enumerate()).map(|(number, change)| {
+            let places = Places {
+                target: self.card.join(change.path.as_str()),
+                new: self.new.join(number.to_string()),
+                old: self.old.join(number.to_string()),
+            };
+            (change, places)
+        })
+    }
+
+    /// Whether all new files are whole, wherever they are, and the files that
+    /// they replace are as expected. A card that was pulled out can have files
+    /// that were never completely written, and people can use it before it is
+    /// put right.
+    fn can_finish(&self, journal: &Journal) -> bool {
+        self.places(journal).all(|(change, at)| {
+            let is_waiting = change.new.is_none() || exists(&at.new);
+            let place = if exists(&at.new) { &at.new } else { &at.target };
+            let is_new = |new| Contents::of(place).is_ok_and(|found| found == new);
+            let is_old = |old| Contents::of(&at.target).is_ok_and(|found| found == old);
+            let is_done = !is_waiting || at.has_moved() || !exists(&at.target);
+            change.new.is_none_or(is_new) && (is_done || change.old.is_none_or(is_old))
+        })
+    }
+
+    /// Puts all files in their places. Goes on where an earlier try stopped.
+    fn switch(&self, journal: &Journal) -> Result<()> {
+        for (change, at) in self.places(journal) {
+            let is_waiting = change.new.is_none() || exists(&at.new);
+            let had_file = change.new.is_none() || change.old.is_some();
+            if had_file && is_waiting && exists(&at.target) && !at.has_moved() {
+                rename(&at.target, &at.old).at(&at.target)?;
+            }
+            // If there is a file again, someone else put it there since.
+            if change.new.is_some() && !exists(&at.target) {
+                rename(&at.new, &at.target).at(&at.target)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends a change whose files are all in their places.
+    fn finish(&self, journal: &Journal) -> Result<()> {
+        self.end()?;
+        for change in journal.changes.iter().filter(|change| change.new.is_none()) {
+            // Folders at the top of the card stay, also if they are empty.
+            let mut folder = change.path.folder();
+            while let Some((outer, _)) = folder.and_then(|folder| folder.rsplit_once('/')) {
+                // This fails if anything is in it.
+                if fs::remove_dir(self.card.join(folder.unwrap_or_default())).is_err() {
+                    break;
+                }
+                folder = Some(outer);
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts all old files back. Goes on where an earlier try stopped.
+    fn undo(&self, journal: &Journal, backup: &mut Backup) -> Result<()> {
+        for (change, at) in self.places(journal).rev() {
+            let has_old = exists(&at.old);
+            let was_added = change.old.is_none() && !exists(&at.new);
+            if let Some(new) = change.new
+                && (has_old || was_added)
+                && exists(&at.target)
+            {
+                // It should be the new file. If it isn't, it may be someone's. If
+                // it can't be read, it is damaged, and can't be copied either.
+                if Contents::of(&at.target).is_ok_and(|found| found != new) {
+                    backup.copy(&self.card, &change.path)?;
+                }
+                remove_file(&at.target).at(&at.target)?;
+            }
+            if has_old && !exists(&at.target) {
+                rename(&at.old, &at.target).at(&at.target)?;
+            }
+        }
+        for folder in journal.folders.iter().rev() {
+            // This fails if anything else is in it by now.
+            let _ = fs::remove_dir(self.card.join(folder.as_str()));
+        }
+        self.end()
+    }
+
+    /// Removes the list, once all files are in their places.
+    fn end(&self) -> Result<()> {
+        self.flush()?;
+        let path = self.folder.join(JOURNAL);
+        match remove_file(&path) {
+            // There was none yet. If the folder is gone too, so is the card.
+            Err(error) if error.kind() == ErrorKind::NotFound && exists(&self.folder) => {}
+            result => result.at(path)?,
+        }
+        // The old files go next. They mustn't be gone while the list is still
+        // there, or it would seem that there is something to put back.
+        let _ = self.flush();
+        Ok(())
+    }
+
+    /// Removes files that no list needs.
+    fn clear(&self) -> Result<()> {
+        for folder in [&self.new, &self.old] {
+            #[cfg(windows)]
+            allow_removal(folder);
+            fs::remove_dir_all(folder).at(folder)?;
+            create_folder(folder).at(folder)?;
+        }
+        Ok(())
+    }
+
+    fn remove(self) -> io::Result<()> {
+        // Most of it goes while no other window can come in between.
+        let _ = self.clear();
+        let Work { folder, lock, .. } = self;
+        // Windows doesn't remove a file that is open.
+        drop(lock);
+        fs::remove_dir_all(folder)
+    }
+
+    /// Asks the system to write everything to the card now, and to say if that
+    /// failed. Only Linux does both. Windows writes to cards right away, unless
+    /// the person chose otherwise for this drive.
+    fn flush(&self) -> Result<()> {
+        // Any file on the card will do.
+        #[cfg(target_os = "linux")]
+        rustix::fs::syncfs(&self.lock)
+            .map_err(io::Error::from)
+            .at(&self.card)?;
+        #[cfg(all(unix, not(target_os = "linux")))]
+        rustix::fs::sync();
+        Ok(())
+    }
+}
+
+/// Copies of a person's files on their computer.
+struct Backup<'a> {
+    folder: &'a Path,
+    used: Option<PathBuf>,
+}
+
+impl Backup<'_> {
+    fn new(folder: &Path) -> Backup<'_> {
+        Backup { folder, used: None }
+    }
+
+    /// Copies a file to a folder that is named by the time.
+    fn copy(&mut self, card: &Path, path: &CardPath) -> Result<()> {
+        touch_card().at(card)?;
+        let folder = match &self.used {
+            Some(folder) => folder,
+            None => {
+                let name = ZonedDateTime::now()
+                    .strftime("%Y-%m-%d %H.%M.%S")
+                    .to_string();
+                let names = (2..).map(|number| format!("{name} ({number})"));
+                let mut folders = std::iter::once(name.clone()).chain(names);
+                let folder = folders
+                    .find_map(|name| Some(self.folder.join(name)).filter(|folder| !exists(folder)));
+                self.used
+                    .insert(folder.expect("one of all numbers is free"))
+            }
+        };
+        let target = folder.join(path.as_str());
+        let parent = target.parent().unwrap_or(folder);
+        fs::create_dir_all(parent).at(parent)?;
+        fs::copy(card.join(path.as_str()), &target).at(target)?;
+        Ok(())
+    }
+}
+
+fn exists(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+fn is_empty(folder: &Path) -> bool {
+    fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+/// Windows doesn't remove files that are marked as read-only.
+#[cfg(windows)]
+fn allow_removal(folder: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if let Ok(found) = entry.metadata() {
+            let mut permissions = found.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            let _ = fs::set_permissions(entry.path(), permissions);
+        }
+    }
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> io::Result<fs::File> {
+    touch_card()?;
+    let mut file = fs::File::create(path)?;
+    file.write_all(bytes)?;
+    Ok(file)
+}
+
+fn create_folder(path: &Path) -> io::Result<()> {
+    touch_card()?;
+    fs::create_dir(path)
+}
+
+/// Moves a file, also if its new folder isn't there, or no longer.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    touch_card()?;
+    // If the card is gone, no folders should appear in its place.
+    if exists(from) {
+        fs::create_dir_all(to.parent().unwrap_or(to))?;
+    }
+    fs::rename(from, to)
+}
+
+fn remove_file(path: &Path) -> io::Result<()> {
+    touch_card()?;
+    fs::remove_file(path)
+}
+
+/// Tests can pull the card out before any change to it.
+fn touch_card() -> io::Result<()> {
+    #[cfg(test)]
+    tests::count_down()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+    use std::ops::ControlFlow;
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::known::Known;
+    use crate::test_files::{DATE, card, link, link_file, no_steps, pack};
+
+    thread_local! {
+        /// How many more changes the card takes before it is pulled out.
+        static LEFT: Cell<Option<u32>> = const { Cell::new(None) };
+        /// Whether only one change fails, and the card isn't gone after that.
+        static ONCE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub fn count_down() -> io::Result<()> {
+        match LEFT.get() {
+            Some(0) => {
+                LEFT.set((!ONCE.get()).then_some(0));
+                Err(io::Error::other("the card is gone"))
+            }
+            left => {
+                LEFT.set(left.map(|left| left - 1));
+                Ok(())
+            }
+        }
+    }
+
+    /// All files and empty folders below a folder.
+    fn all(folder: &Path) -> BTreeMap<String, String> {
+        let mut found = BTreeMap::new();
+        let mut folders = vec![folder.to_owned()];
+        while let Some(inside) = folders.pop() {
+            for entry in fs::read_dir(inside).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path
+                    .strip_prefix(folder)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .replace('\\', "/");
+                if path.is_dir() {
+                    if fs::read_dir(&path).unwrap().next().is_none() {
+                        found.insert(name + "/", String::new());
+                    }
+                    folders.push(path);
+                } else {
+                    found.insert(name, fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        found
+    }
+
+    const BEFORE: [(&str, &str); 9] = [
+        ("RADIO/radio.yml", "settings"),
+        ("MODELS/model00.yml", "model"),
+        ("SCRIPTS/old.lua", "old"),
+        ("SCRIPTS/old.luac", "compiled"),
+        ("SCRIPTS/mine.lua", "changed by me"),
+        ("SCRIPTS/own.lua", "own"),
+        ("WIDGETS/Gone/main.lua", "old"),
+        ("WIDGETS/Gone/main.luac", "compiled"),
+        ("edgetx.sdcard.version", "2.11.5"),
+    ];
+    const AFTER: [(&str, &str); 8] = [
+        ("RADIO/radio.yml", "settings"),
+        ("MODELS/model00.yml", "model"),
+        ("SCRIPTS/old.lua", "new"),
+        ("SCRIPTS/mine.lua", "new"),
+        ("SCRIPTS/own.lua", "own"),
+        ("WIDGETS/New/main.lua", "new"),
+        ("THEMES/New/theme.yml", "new"),
+        ("edgetx.sdcard.version", "2.12.3"),
+    ];
+
+    fn plan(card: &Path) -> Plan {
+        let mut known = Known::default();
+        known.add(&pack(&[
+            ("SCRIPTS/old.lua", "old"),
+            ("SCRIPTS/mine.lua", "old"),
+            ("WIDGETS/Gone/main.lua", "old"),
+        ]));
+        let new = pack(&[
+            ("SCRIPTS/old.lua", "new"),
+            ("SCRIPTS/mine.lua", "new"),
+            ("WIDGETS/New/main.lua", "new"),
+            ("THEMES/New/theme.yml", "new"),
+            ("edgetx.sdcard.version", "2.12.3"),
+        ]);
+        let mut plan = Plan::new(card, vec![new], &known, no_steps()).unwrap();
+        plan.leftovers[0].remove = true;
+        plan.decisions[0].replace = true;
+        plan
+    }
+
+    fn state(files: &[(&str, &str)]) -> BTreeMap<String, String> {
+        files
+            .iter()
+            .map(|(path, text)| (path.to_string(), text.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn writes_a_plan_and_keeps_what_the_person_changed() {
+        let (card, backups) = (card(&BEFORE), tempfile::tempdir().unwrap());
+        let mut steps = Vec::new();
+        let mut progress = |step| {
+            steps.push(step);
+            ControlFlow::Continue(())
+        };
+        let written = plan(card.path())
+            .write(backups.path(), &mut progress)
+            .unwrap();
+        assert_eq!(all(card.path()), state(&AFTER));
+        assert!(!needs_recovery(card.path()));
+        assert_eq!(
+            (steps[0].done, steps.last().unwrap().done, steps[0].total),
+            (0, 18, 18)
+        );
+        let backup = all(&written.backup.unwrap());
+        assert_eq!(backup, state(&[("SCRIPTS/mine.lua", "changed by me")]));
+
+        let new = card.path().join("SCRIPTS/old.lua");
+        let changed: jiff::Timestamp = new
+            .metadata()
+            .unwrap()
+            .modified()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(jiff::tz::TimeZone::system().to_datetime(changed), DATE);
+
+        // There is nothing left to do.
+        let again = plan_without_choices(card.path());
+        assert_eq!((again.new_files().len(), again.decisions.len()), (0, 0));
+        again.write(backups.path(), no_steps()).unwrap();
+        assert_eq!(all(card.path()), state(&AFTER));
+        assert_eq!(fs::read_dir(backups.path()).unwrap().count(), 1);
+    }
+
+    fn plan_without_choices(card: &Path) -> Plan {
+        let new = pack(&[("SCRIPTS/old.lua", "new"), ("SCRIPTS/mine.lua", "new")]);
+        Plan::new(card, vec![new], &Known::default(), no_steps()).unwrap()
+    }
+
+    #[test]
+    fn leaves_the_persons_files_unless_told_otherwise() {
+        let (card, backups) = (card(&BEFORE), tempfile::tempdir().unwrap());
+        let mut plan = plan(card.path());
+        plan.leftovers[0].remove = false;
+        plan.decisions[0].replace = false;
+        assert_eq!(plan.write(backups.path(), no_steps()).unwrap().backup, None);
+        let after = all(card.path());
+        assert_eq!(after["SCRIPTS/mine.lua"], "changed by me");
+        assert_eq!(after["WIDGETS/Gone/main.lua"], "old");
+        assert_eq!(after["WIDGETS/Gone/main.luac"], "compiled");
+        assert_eq!(after["SCRIPTS/old.lua"], "new");
+        assert!(!after.contains_key("SCRIPTS/old.luac"));
+    }
+
+    /// Writes the plan, and pulls the card out as soon as `is_time`. All of the
+    /// old files are out of the way at some time, but never together.
+    fn pull_out_when(is_time: impl Fn(&Path) -> bool) -> (TempDir, TempDir) {
+        for left in 0.. {
+            let (card, backups) = (card(&BEFORE), tempfile::tempdir().unwrap());
+            let plan = plan(card.path());
+            LEFT.set(Some(left));
+            let result = plan.write(backups.path(), no_steps());
+            LEFT.set(None);
+            if has_list(card.path()) && is_time(card.path()) {
+                assert!(matches!(result, Err(Error::Interrupted)));
+                return (card, backups);
+            }
+            assert!(result.is_err(), "it was never time");
+        }
+        unreachable!()
+    }
+
+    fn has_list(card: &Path) -> bool {
+        card.join(WORK).join(JOURNAL).exists()
+    }
+
+    fn read(folder: &Path, path: &str) -> Option<String> {
+        fs::read_to_string(folder.join(path)).ok()
+    }
+
+    /// When the first of the files that are replaced has its new contents. The
+    /// others still have to change.
+    fn is_halfway(card: &Path) -> bool {
+        read(card, "SCRIPTS/old.lua").as_deref() == Some("new")
+    }
+
+    /// Pulls the card out before each change to it, and puts it back.
+    #[test]
+    fn a_card_that_was_pulled_out_is_whole_again() {
+        let mut outcomes = Vec::new();
+        for left in 0.. {
+            let (card, backups) = (card(&BEFORE), tempfile::tempdir().unwrap());
+            let plan = plan(card.path());
+            LEFT.set(Some(left));
+            let result = plan.write(backups.path(), no_steps());
+            LEFT.set(None);
+            // Whatever happened, nothing is lost.
+            let settings = fs::read_to_string(card.path().join("RADIO/radio.yml"));
+            assert_eq!(settings.unwrap(), "settings");
+            let mine = |folder: &Path| all(folder).values().any(|text| text == "changed by me");
+            assert!(mine(card.path()) || mine(backups.path()), "{left}");
+            if result.is_ok() {
+                break;
+            }
+            let is_interrupted = matches!(result, Err(Error::Interrupted));
+            if !needs_recovery(card.path()) {
+                assert_eq!(all(card.path()), state(&BEFORE), "{left}");
+                continue;
+            }
+            let recovered = recover(card.path(), backups.path()).unwrap();
+            let expected = match recovered {
+                Recovered::Finished => state(&AFTER),
+                _ => state(&BEFORE),
+            };
+            assert_eq!(all(card.path()), expected, "{left}");
+            // Any other error promises that the card is as before.
+            assert!(is_interrupted || recovered == Recovered::NothingToDo);
+            outcomes.push(recovered);
+        }
+        assert!(outcomes.contains(&Recovered::NothingToDo));
+        assert!(outcomes.contains(&Recovered::Finished));
+    }
+
+    #[test]
+    fn one_failure_leaves_everything_as_it_was() {
+        for left in 0.. {
+            let (card, backups) = (card(&BEFORE), tempfile::tempdir().unwrap());
+            let plan = plan(card.path());
+            LEFT.set(Some(left));
+            ONCE.set(true);
+            let result = plan.write(backups.path(), no_steps());
+            LEFT.set(None);
+            if needs_recovery(card.path()) {
+                // The work folder couldn't be made, or the list not removed.
+                let expected = match recover(card.path(), backups.path()).unwrap() {
+                    Recovered::Finished => state(&AFTER),
+                    _ => state(&BEFORE),
+                };
+                assert_eq!(all(card.path()), expected, "{left}");
+                continue;
+            }
+            let expected = if result.is_ok() {
+                state(&AFTER)
+            } else {
+                state(&BEFORE)
+            };
+            assert_eq!(all(card.path()), expected, "{left}");
+            if result.is_ok() {
+                break;
+            }
+        }
+        ONCE.set(false);
+    }
+
+    /// The card is pulled out, and again while it is put right.
+    #[test]
+    fn a_card_can_be_pulled_out_twice() {
+        for damage in [false, true] {
+            for left in 0.. {
+                let (card, backups) = pull_out_when(is_halfway);
+                if damage {
+                    let staged = fs::read_dir(card.path().join(".tx-workshop/new"));
+                    let staged = staged.unwrap().next().unwrap().unwrap();
+                    fs::write(staged.path(), "ha").unwrap();
+                }
+                LEFT.set(Some(left));
+                let first = recover(card.path(), backups.path());
+                LEFT.set(None);
+                if needs_recovery(card.path()) {
+                    recover(card.path(), backups.path()).unwrap();
+                }
+                let expected = if damage {
+                    state(&BEFORE)
+                } else {
+                    state(&AFTER)
+                };
+                assert_eq!(all(card.path()), expected, "{damage} {left}");
+                if let Ok(recovered) = first {
+                    let undone = matches!(recovered, Recovered::Undone { .. });
+                    assert_eq!(undone, damage);
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_that_was_used_before_it_is_put_right_keeps_the_changes() {
+        // A file that was replaced already can't be told from a damaged one.
+        let (card, backups) = pull_out_when(is_halfway);
+        fs::write(card.path().join("SCRIPTS/old.lua"), "my change").unwrap();
+        let Recovered::Undone { backup } = recover(card.path(), backups.path()).unwrap() else {
+            panic!("this isn't the new file");
+        };
+        let copy = all(&backup.unwrap());
+        assert_eq!(copy, state(&[("SCRIPTS/old.lua", "my change")]));
+        assert_eq!(all(card.path()), state(&BEFORE));
+
+        // One that still had to be replaced or removed just stays.
+        for path in ["SCRIPTS/old.lua", "WIDGETS/Gone/main.lua"] {
+            let (card, backups) = pull_out_when(|_| true);
+            fs::write(card.path().join(path), "my change").unwrap();
+            let recovered = recover(card.path(), backups.path()).unwrap();
+            assert_eq!(recovered, Recovered::Undone { backup: None });
+            let mut expected = state(&BEFORE);
+            expected.insert(path.into(), "my change".into());
+            assert_eq!(all(card.path()), expected);
+        }
+
+        // Someone put a file where one was on its way.
+        let is_missing = |card: &Path| !card.join("SCRIPTS/old.lua").exists();
+        let (card, backups) = pull_out_when(is_missing);
+        fs::write(card.path().join("SCRIPTS/old.lua"), "mine").unwrap();
+        // The radio compiled another one.
+        fs::write(card.path().join("WIDGETS/Gone/main.luac"), "again").unwrap();
+        let recovered = recover(card.path(), backups.path()).unwrap();
+        assert_eq!(recovered, Recovered::Finished);
+        let mut expected = state(&AFTER);
+        expected.insert("SCRIPTS/old.lua".into(), "mine".into());
+        assert_eq!(all(card.path()), expected);
+
+        // Someone removed a folder, before and after a file in it was replaced.
+        for (is_time, text) in [(has_list as fn(&Path) -> bool, "new"), (is_halfway, "old")] {
+            let (card, backups) = pull_out_when(is_time);
+            fs::remove_dir_all(card.path().join("SCRIPTS")).unwrap();
+            recover(card.path(), backups.path()).unwrap();
+            assert!(!needs_recovery(card.path()));
+            let found = read(card.path(), "SCRIPTS/old.lua");
+            assert_eq!(found.as_deref(), Some(text));
+        }
+    }
+
+    #[test]
+    fn a_card_with_damage_can_be_put_right() {
+        // A list that isn't whole. No file had moved yet.
+        for damage in ["", "\0\0\0", "{\"changes\": [{\"pa"] {
+            let (card, backups) = pull_out_when(|_| true);
+            fs::write(card.path().join(WORK).join(JOURNAL), damage).unwrap();
+            let plan = plan(card.path());
+            let refused = plan.write(backups.path(), no_steps());
+            assert!(matches!(refused, Err(Error::Interrupted)));
+            let recovered = recover(card.path(), backups.path()).unwrap();
+            assert_eq!(recovered, Recovered::NothingToDo);
+            assert_eq!(all(card.path()), state(&BEFORE));
+            plan.write(backups.path(), no_steps()).unwrap();
+        }
+
+        // Moving a file changes two folders. If only one of them was written,
+        // the file is in both.
+        let (card, backups) = pull_out_when(is_halfway);
+        fs::write(card.path().join("SCRIPTS/old.lua"), "old").unwrap();
+        fs::write(card.path().join(".tx-workshop/new/2"), "new").unwrap();
+        recover(card.path(), backups.path()).unwrap();
+        assert_eq!(all(card.path()), state(&AFTER));
+    }
+
+    #[test]
+    fn a_new_file_that_disappears_is_noticed() {
+        let (card, backups) = (card(&BEFORE), tempfile::tempdir().unwrap());
+        let plan = plan(card.path());
+        let mut lose = |step: Steps| {
+            if step.done == step.total {
+                fs::remove_file(card.path().join(".tx-workshop/new/0")).unwrap();
+            }
+            ControlFlow::Continue(())
+        };
+        assert!(plan.write(backups.path(), &mut lose).is_err());
+        assert_eq!(all(card.path()), state(&BEFORE));
+    }
+
+    /// Windows treats them differently.
+    #[test]
+    fn replaces_files_that_are_marked_as_read_only() {
+        let (card, backups) = (card(&BEFORE), tempfile::tempdir().unwrap());
+        for path in ["SCRIPTS/old.lua", "SCRIPTS/old.luac"] {
+            let path = card.path().join(path);
+            let mut permissions = path.metadata().unwrap().permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(path, permissions).unwrap();
+        }
+        plan(card.path()).write(backups.path(), no_steps()).unwrap();
+        assert_eq!(all(card.path()), state(&AFTER));
+        assert!(!needs_recovery(card.path()));
+    }
+
+    #[test]
+    fn a_full_card_is_noticed_before_anything_changes() {
+        let (card, backups) = (card(&BEFORE), tempfile::tempdir().unwrap());
+        let mut plan = plan(card.path());
+        plan.added[0].bytes = 1 << 50;
+        let result = plan.write(backups.path(), no_steps());
+        assert!(matches!(result, Err(Error::NoSpace { .. })));
+        assert_eq!(all(card.path()), state(&BEFORE));
+    }
+
+    #[test]
+    fn cancelling_or_a_changed_card_leaves_everything() {
+        let (card, backups) = (card(&BEFORE), tempfile::tempdir().unwrap());
+        let plan = plan(card.path());
+        let mut stop = |step: Steps| match step.done {
+            18 => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        };
+        assert!(matches!(
+            plan.write(backups.path(), &mut stop),
+            Err(Error::Cancelled)
+        ));
+        assert_eq!(all(card.path()), state(&BEFORE));
+        assert!(all(backups.path()).is_empty());
+
+        for (path, text) in [
+            ("SCRIPTS/mine.lua", "again"),
+            ("WIDGETS/Gone/main.lua", "again"),
+            ("THEMES/New/theme.yml", "own"),
+        ] {
+            let path = card.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let before = fs::read(&path).ok();
+            // It changes while the new files are unpacked.
+            let mut change = |step: Steps| {
+                if step.done == step.total {
+                    fs::write(&path, text).unwrap();
+                }
+                ControlFlow::Continue(())
+            };
+            let result = plan.write(backups.path(), &mut change);
+            assert!(matches!(result, Err(Error::Changed(_))));
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            assert!(!needs_recovery(card.path()));
+            match before {
+                Some(before) => fs::write(&path, before).unwrap(),
+                None => fs::remove_file(&path).unwrap(),
+            }
+        }
+    }
+
+    #[test]
+    fn only_one_window_changes_a_card() {
+        let (card, backups) = (card(&BEFORE), tempfile::tempdir().unwrap());
+        let plan = plan(card.path());
+        let other = Work::open(card.path()).unwrap();
+        assert!(matches!(
+            plan.write(backups.path(), no_steps()),
+            Err(Error::Busy)
+        ));
+        assert!(matches!(
+            recover(card.path(), backups.path()),
+            Err(Error::Busy)
+        ));
+        drop(other);
+        // What the other one left behind is in nobody's way.
+        for number in 0..4 {
+            for folder in ["new", "old"] {
+                let path = format!(".tx-workshop/{folder}/{number}");
+                fs::write(card.path().join(path), "half").unwrap();
+            }
+        }
+        plan.write(backups.path(), no_steps()).unwrap();
+        assert_eq!(all(card.path()), state(&AFTER));
+    }
+
+    #[test]
+    fn a_card_from_someone_else_changes_nothing_outside() {
+        let backups = tempfile::tempdir().unwrap();
+        for path in ["../evil", "/evil", "LINK/evil"] {
+            let journal = format!(
+                r#"{{"changes": [{{"path": "{path}", "new": {{"size": 1, "crc": 3904355907}},
+                    "old": null}}], "folders": []}}"#
+            );
+            let card = card(&[
+                (".tx-workshop/journal.json", journal.as_str()),
+                (".tx-workshop/new/0", "a"),
+            ]);
+            if path.starts_with("LINK") && !link(backups.path(), &card.path().join("LINK")) {
+                continue;
+            }
+            assert!(recover(card.path(), backups.path()).is_err(), "{path}");
+            assert!(!card.path().join("../evil").exists());
+            assert!(all(backups.path()).is_empty());
+        }
+
+        let card = card(&BEFORE);
+        fs::create_dir(card.path().join(WORK)).unwrap();
+        let own = backups.path().join("own");
+        fs::write(&own, "own").unwrap();
+        if link_file(&own, &card.path().join(WORK).join("lock")) {
+            let plan = plan(card.path());
+            plan.write(&backups.path().join("backups"), no_steps())
+                .unwrap();
+            assert_eq!(fs::read_to_string(own).unwrap(), "own");
+        }
+    }
+}
