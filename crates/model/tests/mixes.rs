@@ -311,20 +311,20 @@ fn allows_64_mixes() {
 #[test]
 fn does_not_edit_a_list_it_cannot_read() {
     for (bytes, problem) in [
-        ("mixData:\n  0:\n    destCh: 0\n", MixListProblem::NotAList),
-        ("mixData: []\n", MixListProblem::NotAList),
+        ("mixData:\n  0:\n    destCh: 0\n", ProblemKind::BadLayout),
+        ("mixData: []\n", ProblemKind::BadLayout),
         (
             "mixData:\n  - destCh: 0\n - destCh: 1\n",
-            MixListProblem::NotAList,
+            ProblemKind::BadLayout,
         ),
-        ("mixData:\n - \n\tdestCh: 0\n", MixListProblem::Tabs),
+        ("mixData:\n - \n\tdestCh: 0\n", ProblemKind::Tabs),
         (
             "mixData:\n -\n   destCh: 0\nmixData:\n",
-            MixListProblem::Repeated,
+            ProblemKind::Repeated,
         ),
     ] {
         let mut model = model(bytes);
-        assert_eq!(model.mix_list_problem(), Some(problem));
+        assert_eq!(model.mix_list_problem().map(|p| p.kind), Some(problem));
         assert!(model.add_mix(0, 0, Source::NONE).is_err());
         assert_eq!(model.to_bytes(), bytes.as_bytes());
     }
@@ -381,7 +381,7 @@ mixData:
 added: 1
 ";
     write(&path, rewritten);
-    assert_eq!(model.check_disk().unwrap(), DiskState::OtherSettingsChanged);
+    assert_eq!(model.check_disk().unwrap(), DiskState::Changed);
     assert!(matches!(model.save(Overwrite::Ask), Ok(SaveOutcome::Saved)));
     let expected = "semver: 3.1.0
 mixData:
@@ -414,9 +414,12 @@ fn asks_before_overwriting_mixes_that_changed_on_disk() {
         .replace("weight: -50", "weight: -60")
         .replace("Made up", "Theirs");
     write(&path, &theirs);
-    assert_eq!(model.check_disk().unwrap(), DiskState::MixesChanged);
+    assert_eq!(
+        model.check_disk().unwrap(),
+        DiskState::Conflict(vec![Part::Mixes])
+    );
     let outcome = model.save(Overwrite::Ask).unwrap();
-    let SaveOutcome::MixesChangedOnDisk(on_disk) = outcome else {
+    let SaveOutcome::ChangedOnDisk { on_disk, .. } = outcome else {
         panic!("{outcome:?}");
     };
     assert_eq!(on_disk.mixes()[2].weight, Amount::Percent(-60));
@@ -426,7 +429,7 @@ fn asks_before_overwriting_mixes_that_changed_on_disk() {
     );
     assert!(model.has_changes());
 
-    let outcome = model.save(Overwrite::ChangedMixes);
+    let outcome = model.save(Overwrite::ChangedParts);
     assert!(matches!(outcome, Ok(SaveOutcome::Saved)));
     let expected = RADIO
         .replace("\"first\"", "\"mine\"")
@@ -446,7 +449,7 @@ fn a_deleted_file_is_only_recreated_on_request() {
     fs::remove_file(&path).unwrap();
     assert!(model.save(Overwrite::Ask).is_err());
     assert!(model.has_changes());
-    let outcome = model.save(Overwrite::ChangedMixes);
+    let outcome = model.save(Overwrite::ChangedParts);
     assert!(matches!(outcome, Ok(SaveOutcome::Saved)));
     assert_eq!(fs::read(&path).unwrap(), model.to_bytes());
 }

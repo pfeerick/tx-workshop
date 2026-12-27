@@ -4,7 +4,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::model::MixListProblem;
+use crate::part::PartProblem;
 
 /// Why something could not be read, edited or saved.
 #[derive(Debug)]
@@ -22,10 +22,14 @@ pub enum Error {
     BadModelName(String),
     /// The file was empty or still being written when the wait ran out.
     StillChanging(PathBuf),
-    /// The file's mixes are written in a way this library can't edit safely.
-    MixList(MixListProblem),
+    /// A part of the file is written in a way this library can't edit safely.
+    NotEditable(PartProblem),
     /// The model already has as many mixes as the radio allows.
     TooManyMixes,
+    /// The model already has as many input lines as the radio allows.
+    TooManyInputLines,
+    /// The input line is not in this model, for example because it was deleted.
+    NoSuchInputLine,
     /// The mix is not in this model, for example because it was deleted.
     NoSuchMix,
     /// The new value is outside what the radio accepts.
@@ -62,8 +66,10 @@ impl fmt::Display for Error {
             Error::StillChanging(path) => {
                 write!(f, "{} is empty or still being written", path.display())
             }
-            Error::MixList(problem) => problem.fmt(f),
+            Error::NotEditable(problem) => problem.fmt(f),
             Error::TooManyMixes => f.write_str("the model already has 64 mixes"),
+            Error::TooManyInputLines => f.write_str("the model already has 64 input lines"),
+            Error::NoSuchInputLine => f.write_str("the input line is no longer in the model"),
             Error::NoSuchMix => f.write_str("the mix is no longer in the model"),
             Error::BadValue(what) => f.write_str(what),
         }

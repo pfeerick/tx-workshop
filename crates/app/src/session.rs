@@ -306,7 +306,7 @@ impl Session {
     fn write(&mut self, table: &Model) -> Result<()> {
         let mut model = Model::open(self.model_path()).map_err(text)?;
         model.replace_mixes(table).map_err(text)?;
-        let _ = model.save(Overwrite::ChangedMixes).map_err(text)?;
+        let _ = model.save(Overwrite::ChangedParts).map_err(text)?;
         self.sent = Some(model);
         Ok(())
     }

@@ -511,9 +511,9 @@ impl SimulatorPanel {
     }
 
     /// The table has taken over these mixes from the radio.
-    pub fn mixes_used(&mut self, model: Box<Model>, cx: &mut Context<Self>) {
+    pub fn mixes_used(&mut self, model: Model, cx: &mut Context<Self>) {
         if let Some(session) = &mut self.session {
-            session.sent = Some(*model);
+            session.sent = Some(model);
         }
         // A look at the radio's files that has started compares with the old
         // mixes.
