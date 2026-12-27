@@ -223,9 +223,34 @@ fn deletes_a_model_so_that_it_can_come_back() {
 }
 
 #[test]
-fn leaves_cards_of_other_radios_alone() {
-    let (card, folder) = Folder::new("other");
+fn some_radios_number_their_models() {
+    let (card, folder) = Folder::new("numbered");
     let settings = RADIO.replace("currModelFilename: \"model1.yml\"", "currModel: 0");
+    folder.write("../RADIO/radio.yml", &settings);
+    for number in ["1", "2", "5"] {
+        fs::remove_file(folder.path(&format!("model{number}.yml"))).unwrap();
+    }
+    folder.write("model00.yml", GLIDER);
+    // As a simulated GX12 names its second model (2026-12-27).
+    assert_eq!(card.next_model_name().unwrap(), "MODEL02");
+    assert_eq!(card.create_model(&new("New")).unwrap(), "model01.yml");
+    let copied = card.copy_model("model00.yml", &copy("Copy")).unwrap();
+    assert_eq!(copied, "model02.yml");
+    // This one is selected.
+    assert!(card.delete_model("model00.yml").is_err());
+    card.delete_model("model01.yml").unwrap();
+    assert_eq!(card.restore_model("model01.yml").unwrap(), "model01.yml");
+    for number in 3..60 {
+        folder.write(&format!("model{number:02}.yml"), GLIDER);
+    }
+    assert!(card.create_model(&new("One too many")).is_err());
+    assert!(card.next_model_name().is_err());
+}
+
+#[test]
+fn leaves_cards_of_unknown_radios_alone() {
+    let (card, folder) = Folder::new("other");
+    let settings = RADIO.replace("currModelFilename: \"model1.yml\"\n", "");
     folder.write("../RADIO/radio.yml", &settings);
     assert!(card.create_model(&new("New")).is_err());
     assert!(card.delete_model("model2.yml").is_err());
