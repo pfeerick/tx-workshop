@@ -161,6 +161,7 @@ fn a_value_that_means_the_same_is_not_rewritten() {
     for edit in [
         MixEdit::Weight(now.weight),
         MixEdit::Offset(Amount::Percent(0)),
+        MixEdit::Curve(Curve::NONE),
         MixEdit::DelayUp(0),
         MixEdit::IncludesTrim(true),
         MixEdit::FlightModes(now.flight_modes),
@@ -190,6 +191,7 @@ fn every_edit_reads_back() {
         MixEdit::Source(Source::parse("!P2")),
         MixEdit::Weight(Amount::Source(Source::parse("!gv(3)"))),
         MixEdit::Offset(Amount::Percent(12)),
+        MixEdit::Curve(Curve::Custom(-3)),
         MixEdit::Multiplex(Multiplex::Replace),
         MixEdit::Switch(Switch::parse("L12")),
         MixEdit::FlightModes(modes),
@@ -214,6 +216,7 @@ fn every_edit_reads_back() {
     assert_eq!((mix.delay_up, mix.delay_down), (1, 2));
     assert_eq!((mix.speed_up, mix.speed_down), (3, 4));
     assert!(!mix.includes_trim);
+    assert_eq!(mix.curve, Curve::Custom(-3));
 }
 
 #[test]
@@ -595,6 +598,18 @@ fn a_changed_control_is_not_taken_for_a_dropped_one() {
     let mut saved = model(RADIO.replace("srcRaw: ch(4)", "srcRaw: NONE"));
     saved.restore_lost_settings(&sent, &T15);
     assert!(!saved.has_same_mixes(&sent));
+
+    // The same for a curve.
+    let sent = RADIO.replace("type: TYPE_DIFF", "type: 1");
+    let radio = model(sent.replace("value: 20", "value: NONE"));
+    let restored = |sent: &str| {
+        let sent = model(sent);
+        let mut saved = radio.clone();
+        saved.restore_lost_settings(&sent, &T15);
+        saved.has_same_mixes(&sent)
+    };
+    assert!(!restored(&sent));
+    assert!(restored(&sent.replace("value: 20", "value: SL1")));
 }
 
 #[test]

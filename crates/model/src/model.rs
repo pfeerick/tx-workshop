@@ -5,6 +5,7 @@ use std::io;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+use crate::custom_curve::{CURVE_DATA, CURVE_NUMBERS, CustomCurve, CustomCurveEdit};
 use crate::error::Error;
 use crate::flight_mode::{
     EXTENDED_TRIMS, FLIGHT_MODE_DATA, FlightMode, FlightModeEdit, MAX_EXTENDED_TRIM, MAX_TRIM,
@@ -34,7 +35,10 @@ use crate::special_function::{
 };
 use crate::storage::{read_settled, replace};
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
-use crate::{flight_mode, global_variable, input, logical_switch, mix, output, special_function};
+use crate::{
+    custom_curve, flight_mode, global_variable, input, logical_switch, mix, output,
+    special_function,
+};
 
 pub const CHANNELS: u32 = 32;
 pub const MAX_MIXES: usize = 64;
@@ -151,12 +155,14 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 10] = [
+static KINDS: [(Part, Kind); 12] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
     (Part::Outputs, Kind::Section(&OUTPUTS)),
     (Part::Outputs, Kind::Section(&EXTENDED_LIMITS)),
+    (Part::Curves, Kind::Section(&CURVE_DATA)),
+    (Part::Curves, Kind::Section(&CURVE_NUMBERS)),
     (Part::FlightModes, Kind::Section(&FLIGHT_MODE_DATA)),
     (Part::FlightModes, Kind::Section(&EXTENDED_TRIMS)),
     (Part::GlobalVariables, Kind::Section(&GLOBAL_VARIABLE_DATA)),
@@ -167,8 +173,8 @@ static KINDS: [(Part, Kind); 10] = [
     ),
 ];
 
-/// A model file, with its mixes, inputs, outputs, flight modes, global
-/// variables, logical switches and special functions ready to edit.
+/// A model file, with its mixes, inputs, outputs, curves, flight modes,
+/// global variables, logical switches and special functions ready to edit.
 ///
 /// Mixes are always in channel order and input lines in the order of their
 /// inputs, as the radio writes them. That doesn't change what they do. The file
@@ -551,6 +557,36 @@ impl Model {
         Ok(())
     }
 
+    /// All of the model's own curves, CV1 first. Unused ones are included.
+    pub fn custom_curves(&self) -> Vec<CustomCurve> {
+        custom_curve::read(self.section(&CURVE_DATA), self.section(&CURVE_NUMBERS))
+    }
+
+    /// Changes one setting of a curve, counted from 1.
+    pub fn edit_custom_curve(&mut self, number: u8, edit: CustomCurveEdit) -> Result<(), Error> {
+        self.change_curves(|curves, numbers| custom_curve::edit(curves, numbers, number, &edit))
+    }
+
+    /// Removes everything about a curve, counted from 1. The others keep their
+    /// numbers. What uses the curve then gets 0.
+    pub fn clear_custom_curve(&mut self, number: u8) -> Result<(), Error> {
+        self.change_curves(|curves, numbers| custom_curve::clear(curves, numbers, number))
+    }
+
+    /// Changes both sections that curves are in, or neither.
+    fn change_curves(
+        &mut self,
+        change: impl FnOnce(&mut Section, &mut Section) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::Curves)?;
+        let mut curves = self.section(&CURVE_DATA).clone();
+        let mut numbers = self.section(&CURVE_NUMBERS).clone();
+        change(&mut curves, &mut numbers)?;
+        *self.section_mut(&CURVE_DATA) = curves;
+        *self.section_mut(&CURVE_NUMBERS) = numbers;
+        Ok(())
+    }
+
     /// All flight modes, FM0 first.
     pub fn flight_modes(&self) -> Vec<FlightMode> {
         let reader = self.section(&FLIGHT_MODE_DATA).reader();
@@ -786,7 +822,7 @@ impl Model {
     /// Undoes what the radio does to every model that it saves. It replaces
     /// controls that it doesn't have with `NONE`, shortens names and drops
     /// settings that it doesn't know. `sent` is the model that the radio was
-    /// given. Mixes, input lines, outputs, flight modes, global variables,
+    /// given. Mixes, input lines, outputs, curves, flight modes, global variables,
     /// logical switches and special functions that differ from it only in
     /// that way become what they were; those that a person changed on the radio
     /// stay changed.
@@ -1045,6 +1081,8 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &R
         let mut name = sent.get(&[entry, "val"]);
         shorten(&mut name, MAX_INPUT_NAME_BYTES);
         name == saved.get(&[entry, "val"])
+    } else if sent.kind.key == CURVE_DATA.key {
+        custom_curve::is_after_saving(sent, saved, entry)
     } else if sent.kind.key == FLIGHT_MODE_DATA.key {
         u8::try_from(number).is_ok_and(|n| flight_mode::is_after_saving(sent, saved, n, radio))
     } else if sent.kind.key == GLOBAL_VARIABLE_DATA.key {
@@ -1092,6 +1130,11 @@ fn find_problem(lines: &[Line], nodes: &[Node], kind: &Kind) -> Option<ProblemKi
     }
     match kind {
         Kind::List(kind) => List::problem(kind, node),
+        Kind::Section(kind)
+            if kind.key == CURVE_DATA.key && !custom_curve::has_known_shapes(node, lines) =>
+        {
+            Some(ProblemKind::UnknownCurve)
+        }
         Kind::Section(kind) => Section::problem(kind, node),
     }
 }
