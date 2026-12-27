@@ -151,6 +151,7 @@ fn titles(setting: ModuleSetting, setup: &ModuleSetup) -> (&'static str, &'stati
         S::Transmission => ("Transmission", ""),
         S::Region => ("Region", ""),
         S::SendsAetr => ("Enable AETR", "Sends Ail, Ele, Thr, Rud"),
+        S::Antenna => ("Antenna", ""),
     }
 }
 
@@ -476,6 +477,14 @@ fn module_form(setup: &ModuleSetup, document: &Document) -> Layout {
                     checks.push(arming_control(&setup.arming_switch, document, set.clone()));
                 }
                 notes.push("Arming with a switch needs ExpressLRS 4.0 or later.".into());
+            }
+            (ModuleSetting::Antenna, _) => {
+                lists.push(control);
+                notes.push(
+                    "Connect an antenna before you choose External. Transmitting without one can \
+                     damage the module."
+                        .into(),
+                );
             }
             (_, SettingValues::OnOff) => checks.push(control),
             _ => lists.push(control),
