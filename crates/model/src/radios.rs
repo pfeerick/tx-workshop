@@ -14,6 +14,7 @@ pub use crate::plain_radio_list::GX12;
 use crate::radio_list;
 pub use crate::radio_list::{T15, TX16S_MK3};
 use crate::script_file::ScriptFile;
+use crate::source_number::OtherSources;
 use crate::special_function::{Action, PlainAction};
 
 /// How a switch is built.
@@ -111,6 +112,8 @@ pub struct RadioType {
     pub(crate) switches: &'static [SwitchType],
     /// Letters that it leaves out. The simulator module doesn't number them.
     pub(crate) missing_switches: &'static [SwitchLetter],
+    /// Sources that it knows and this library doesn't offer.
+    pub(crate) other_sources: OtherSources,
     /// How many buttons the model can set up, from SW1 on. Some radios have none.
     pub buttons: u8,
     /// Switches that the model can set up as buttons too. They come after the
@@ -211,6 +214,11 @@ impl RadioType {
     /// they save.
     pub fn has_labels(&self) -> bool {
         self.has_colour_screen
+    }
+
+    /// How many mixer scripts a model can run.
+    pub fn mixer_scripts(&self) -> u8 {
+        if self.has_colour_screen { 9 } else { 7 }
     }
 
     /// Whether it has a wheel and a trigger instead of sticks.

@@ -6,8 +6,11 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
+use crate::mixer_script::MOST_SCRIPTS;
 use crate::radios::{RadioType, T15};
+use crate::script_file::{SCRIPT_OUTPUTS, ScriptFile};
 
 /// What is known about a name on one type of radio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,7 +18,8 @@ pub enum Support {
     Available,
     /// Belongs to something that the radio doesn't have. The radio replaces it
     /// when it next saves the model, so warn about it. A control becomes
-    /// `NONE`, but a global variable becomes some other source.
+    /// `NONE`, but a global variable or a script's output becomes some other
+    /// source.
     Missing,
     /// Not a name this library knows. Show it as it is.
     Unknown,
@@ -200,7 +204,7 @@ pub struct Source {
 }
 
 /// Numbers are as in the file: inputs, channels, global variables, trainer
-/// channels and sensors count from 0, everything else from 1.
+/// channels, sensors and scripts count from 0, everything else from 1.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SourceKind {
     None,
@@ -232,6 +236,12 @@ pub enum SourceKind {
     Telemetry {
         sensor: u8,
         reading: Reading,
+    },
+    /// What a mixer script gives. Both count from 0. See
+    /// [`MixerScript::sources`](crate::MixerScript::sources).
+    ScriptOutput {
+        script: u8,
+        output: u8,
     },
     Unknown(String),
 }
@@ -313,6 +323,7 @@ impl Source {
             SourceKind::Trim(number) if *number > radio.trims => return Support::Unknown,
             SourceKind::GlobalVariable(number) => *number < radio.global_variables,
             SourceKind::Telemetry { sensor, .. } => *sensor < radio.sensors,
+            SourceKind::ScriptOutput { script, .. } => *script < radio.mixer_scripts(),
             SourceKind::Unknown(name) => {
                 let missing = missing_switch(name).is_some_and(str::is_empty)
                     || ["SL", "P", "SW"]
@@ -358,6 +369,10 @@ impl Source {
             SourceKind::Telemetry { sensor, reading } => {
                 format!("Sensor {}{}", sensor + 1, reading.sign())
             }
+            // As on radios without colour, for a script that isn't there.
+            SourceKind::ScriptOutput { script, output } => {
+                format!("LUA{}{}", script + 1, char::from(b'a' + output))
+            }
             SourceKind::Min
             | SourceKind::Max
             | SourceKind::Switch(_)
@@ -394,8 +409,11 @@ pub(crate) const MOST_SENSORS: u8 = 99;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceNames {
     /// It decides what the radio's own names are.
-    radio: &'static RadioType,
+    pub(crate) radio: &'static RadioType,
     given: HashMap<SourceKind, String>,
+    /// Those on the card, for the names of their outputs. `None` if they aren't
+    /// known.
+    pub(crate) script_files: Option<Arc<[ScriptFile]>>,
 }
 
 /// No names, on a T15.
@@ -413,6 +431,7 @@ impl SourceNames {
         let mut all = SourceNames {
             radio,
             given: HashMap::new(),
+            script_files: None,
         };
         all.extend(names);
         all
@@ -536,6 +555,13 @@ impl SourceKind {
                     Some(SourceKind::Telemetry { sensor, reading })
                 })
             })
+            .or_else(|| {
+                let (script, output) = name.strip_prefix("lua(")?.split_once(',')?;
+                Some(SourceKind::ScriptOutput {
+                    script: number(script, 0, MOST_SCRIPTS - 1)?,
+                    output: number(output.strip_suffix(')')?, 0, SCRIPT_OUTPUTS - 1)?,
+                })
+            })
             .unwrap_or_else(|| SourceKind::Unknown(name.to_owned()))
     }
 }
@@ -575,6 +601,7 @@ impl fmt::Display for SourceKind {
             SourceKind::Telemetry { sensor, reading } => {
                 write!(f, "tele({}{sensor})", reading.sign())
             }
+            SourceKind::ScriptOutput { script, output } => write!(f, "lua({script},{output})"),
             SourceKind::Unknown(name) => f.write_str(name),
         }
     }
