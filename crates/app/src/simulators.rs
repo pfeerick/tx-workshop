@@ -15,10 +15,14 @@ use gpui_component::{
     spinner::Spinner,
     v_flex,
 };
-use tx_workshop_model::RadioType;
+use tx_workshop_model::{RadioType, TX16S_MK3};
 use tx_workshop_simulator::{Firmware, ModuleStore};
 
 use crate::session::{Installed, Places};
+
+/// The radios that the app was tried with a real card of. The others were only
+/// tried with cards that their simulator made.
+const TRIED_WITH_REAL_CARDS: [&RadioType; 1] = [&TX16S_MK3];
 
 /// What is known about one radio's module.
 struct Entry {
@@ -203,12 +207,18 @@ impl Simulators {
 /// The list of radios with what can be done about each one's module.
 pub struct SimulatorsView {
     simulators: Entity<Simulators>,
+    /// Those with a module first. They stay where they are while the list is
+    /// open.
+    radios: Vec<&'static RadioType>,
     _observer: Subscription,
 }
 
 impl SimulatorsView {
     pub fn new(simulators: Entity<Simulators>, cx: &mut Context<Self>) -> SimulatorsView {
+        let mut radios = RadioType::ALL.to_vec();
+        radios.sort_by_key(|radio| !simulators.read(cx).has(radio));
         SimulatorsView {
+            radios,
             _observer: cx.observe(&simulators, |_, _, cx| cx.notify()),
             simulators,
         }
@@ -223,6 +233,7 @@ impl SimulatorsView {
             (None, Some(installed)) => installed.to_string(),
             (None, None) => "Not installed".into(),
         };
+        let is_tested = TRIED_WITH_REAL_CARDS.contains(&radio);
         let button = |action: &'static str, label: &'static str| {
             Button::new(SharedString::from(format!("{action}-{}", radio.board)))
                 .small()
@@ -279,7 +290,15 @@ impl SimulatorsView {
                                     .text_color(theme.muted_foreground)
                                     .when(is_busy, |status| status.child(Spinner::new().xsmall()))
                                     .child(status),
-                            ),
+                            )
+                            .when(!is_tested, |names| {
+                                names.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Only tested with the simulator"),
+                                )
+                            }),
                     )
                     .children(buttons),
             )
@@ -295,8 +314,9 @@ impl SimulatorsView {
 
 impl Render for SimulatorsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let entries = &self.simulators.read(cx).entries;
-        let rows: Vec<_> = entries.iter().map(|entry| self.row(entry, cx)).collect();
+        let simulators = self.simulators.read(cx);
+        let entries = self.radios.iter().map(|radio| simulators.entry(radio));
+        let rows: Vec<_> = entries.map(|entry| self.row(entry, cx)).collect();
         v_flex()
             .gap_3()
             .text_sm()

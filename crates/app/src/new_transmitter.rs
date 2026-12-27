@@ -17,7 +17,7 @@ use gpui_component::{
     select::Select,
     v_flex,
 };
-use tx_workshop_model::{ModuleType, NewCard, RadioType, STICK_MODES};
+use tx_workshop_model::{ModuleType, NewCard, RadioType, STICK_MODES, T15};
 
 use crate::form::{self, Choice, Choices, hint, labelled};
 use crate::session::{self, Places};
@@ -117,7 +117,10 @@ impl NewTransmitterForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> NewTransmitterForm {
-        let radio = RadioType::ALL[0];
+        // Most likely one that the person has a simulator for.
+        let mut radios = RadioType::ALL.iter().copied();
+        let radio = radios.find(|radio| simulators.read(cx).has(radio));
+        let radio = radio.unwrap_or(&T15);
         let choices = NewCard::usual(radio);
         let name = cx.new(|cx| InputState::new(window, cx).placeholder(radio.name));
         let radios = RadioType::ALL.iter();

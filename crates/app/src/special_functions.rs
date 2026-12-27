@@ -7,7 +7,7 @@ use std::rc::Rc;
 use tx_workshop_model::{
     Action, Adjustment, CHANNELS, MAX_FILE_NAME_BYTES, MAX_HAPTIC_PATTERN, Model, Module, Part,
     PlainAction, Reading, Repeat, ResetTarget, Sound, Source, SourceKind, SpecialFunction,
-    SpecialFunctionEdit, Stick, TrainerControl,
+    SpecialFunctionEdit, TrainerControl,
 };
 
 use crate::describe::{self, Described};
@@ -631,7 +631,13 @@ fn settings(document: &Document, now: &Action, set: Set) -> Vec<Control> {
             ]
         }
         Action::Trainer(control) => {
-            let sticks = Stick::ALL.into_iter().map(TrainerControl::Stick);
+            let sticks = document
+                .hardware()
+                .radio
+                .sticks
+                .iter()
+                .copied()
+                .map(TrainerControl::Stick);
             let controls = std::iter::once(TrainerControl::AllSticks)
                 .chain(sticks)
                 .chain([TrainerControl::Channels]);

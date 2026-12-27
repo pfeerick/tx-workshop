@@ -37,7 +37,20 @@ const TRIM_TITLES: [(&str, &str); TRIMS] = [
     ("Trim Ail", "Trim Ail value"),
     ("Trim T5", "Trim T5 value"),
     ("Trim T6", "Trim T6 value"),
+    ("Trim T7", "Trim T7 value"),
+    ("Trim T8", "Trim T8 value"),
 ];
+/// The same on a radio with a wheel and a trigger.
+const CAR_TRIM_TITLES: [(&str, &str); 2] =
+    [("Trim ST", "Trim ST value"), ("Trim TH", "Trim TH value")];
+
+fn trim_titles(radio: &tx_workshop_model::RadioType) -> &'static [(&'static str, &'static str)] {
+    if radio.is_for_cars() {
+        &CAR_TRIM_TITLES
+    } else {
+        &TRIM_TITLES[..usize::from(radio.trims).min(TRIMS)]
+    }
+}
 
 /// Both names of a flight mode, such as `FM1 Landing`.
 pub fn label(modes: &[FlightMode], number: u8) -> String {
@@ -68,8 +81,7 @@ fn is_plain(mode: u8, trim: &FlightModeTrim) -> bool {
 
 /// The trims that aren't as in a new model.
 fn trims(mode: &FlightMode, model: &Described) -> Vec<String> {
-    let used = usize::from(model.radio.trims).min(TRIMS);
-    (mode.trims[..used].iter().zip(TRIM_TITLES))
+    (mode.trims.iter().zip(trim_titles(model.radio)))
         .filter(|(trim, _)| !is_plain(mode.number, trim))
         .map(|(trim, (title, _))| {
             let text = match trim.uses {
@@ -192,10 +204,9 @@ fn form(document: &Document, number: u8) -> Layout {
     first.push(fade("Fade out", mode.fade_out, FlightModeEdit::FadeOut));
 
     let label = |mode| label(&model.flight_modes, mode);
-    let used = usize::from(radio.trims).min(TRIMS);
     let mut trims = Vec::new();
-    for (index, trim) in mode.trims[..used].iter().enumerate() {
-        let (title, value_title) = TRIM_TITLES[index];
+    let titles = trim_titles(radio).iter().copied();
+    for ((index, trim), (title, value_title)) in mode.trims.iter().enumerate().zip(titles) {
         let choices = TrimUse::choices(number).into_iter();
         let choices = choices.map(|uses| Choice::new(trim_use(uses, label), uses));
         let choices =

@@ -209,7 +209,7 @@ mod tests {
     use crate::radios::OtherSettings;
 
     fn hardware(board: &str, internal: Option<&str>, on_aux_port: bool) -> Hardware {
-        let mut radios = RadioType::DESCRIBED.iter();
+        let mut radios = RadioType::ALL.iter();
         let radio = radios.find(|radio| radio.board == board).unwrap();
         let others = OtherSettings {
             internal_module: internal.map(str::to_owned),

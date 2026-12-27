@@ -35,6 +35,11 @@ pub fn fixed_position(position: u8) -> i16 {
     (2 * position + 1) * 1024 / 6 - 1024
 }
 
+/// Which of its six positions such a knob is at.
+pub fn position_of(turned: i16) -> u8 {
+    ((i32::from(turned.clamp(-1024, 1024)) + 1024) * 6 / 2048).min(5) as u8
+}
+
 /// A key next to the screen, by the module's number for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Key(pub u8);
@@ -81,6 +86,13 @@ impl Controls {
             analogs: vec![0; sticks.len() + knobs],
             switches: vec![Position::Up; switches],
         }
+    }
+
+    /// The sticks and then the knobs.
+    pub fn inputs(&self) -> impl Iterator<Item = Analog> + use<> {
+        let knobs = self.analogs.len() - self.sticks.len();
+        let knobs = (0..knobs).map(|number| Analog::Knob(number as u8));
+        self.sticks.iter().copied().chain(knobs)
     }
 
     fn index(&self, input: Analog) -> Option<usize> {
@@ -162,6 +174,7 @@ mod tests {
         for (position, raw) in (0..).zip(raw) {
             assert_eq!(raw / 683, position);
             assert!((300..=383).contains(&(raw % 683)), "{raw}");
+            assert_eq!(position_of(fixed_position(position as u8)), position as u8);
         }
     }
 }

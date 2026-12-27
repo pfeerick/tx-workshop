@@ -1016,7 +1016,7 @@ mod tests {
 
     #[test]
     fn every_radio_has_its_own_controls() {
-        for radio in RadioType::DESCRIBED {
+        for radio in RadioType::ALL {
             // With everything turned on that a radio can have.
             let set = |list: &str, name: &str, _: &str| {
                 let value = match (list, name) {
@@ -1048,7 +1048,7 @@ mod tests {
     #[test]
     fn names_of_other_radios() {
         let find = |board| {
-            let mut all = RadioType::DESCRIBED.iter();
+            let mut all = RadioType::ALL.iter();
             *all.find(|radio| radio.board == board).unwrap()
         };
         for (board, missing) in [
@@ -1089,7 +1089,7 @@ mod tests {
     #[test]
     fn labels_follow_the_radio() {
         let find = |board| {
-            let mut all = RadioType::DESCRIBED.iter();
+            let mut all = RadioType::ALL.iter();
             SourceNames::new(all.find(|radio| radio.board == board).unwrap(), [])
         };
         let car = find("nb4p");
