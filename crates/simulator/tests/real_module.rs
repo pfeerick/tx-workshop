@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Checks a real Jumper T15 module, which isn't part of this repository. To run
+//! these, set `TX_WORKSHOP_MODULE` to the full path of the module's file:
+//!
+//!     cargo test --release -p tx-workshop-simulator --test real_module -- --ignored
+//!
+//! The model comes from the module itself: a new radio's default one.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
+
+use tx_workshop_simulator::{
+    Analog, Controls, Event, Firmware, Key, Position, Screen, Simulator, StartOptions, Switch,
+    WorkingCard,
+};
+
+static FIRMWARE: LazyLock<Firmware> = LazyLock::new(|| {
+    let path = std::env::var_os("TX_WORKSHOP_MODULE").expect("set TX_WORKSHOP_MODULE");
+    Firmware::load_file(&PathBuf::from(path), None).unwrap()
+});
+
+fn start(card: &WorkingCard, controls: Controls) -> (Simulator, Receiver<Event>) {
+    let options = StartOptions {
+        card: card.path().to_owned(),
+        startup_warnings: false,
+        utc_offset_seconds: 0,
+        controls,
+    };
+    Simulator::start(&FIRMWARE, options).unwrap()
+}
+
+fn model(card: &WorkingCard) -> PathBuf {
+    card.path().join("MODELS/model1.yml")
+}
+
+/// A card on which the radio has created its defaults.
+fn new_card() -> WorkingCard {
+    let card = WorkingCard::empty().unwrap();
+    let (radio, _events) = start(&card, Controls::default());
+    wait_until("the first screen", || {
+        assert!(radio.is_running(), "the module stopped working");
+        radio.screen().is_some()
+    });
+    radio.stop().unwrap();
+    assert!(card.path().join("RADIO/radio.yml").is_file());
+    assert!(model(&card).is_file());
+    card
+}
+
+fn wait_until(what: &str, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Waits until the screen stops changing, and returns it.
+fn settled(radio: &Simulator) -> Arc<Screen> {
+    let mut last = None;
+    let mut since = Instant::now();
+    let deadline = since + Duration::from_secs(20);
+    while last.is_none() || since.elapsed() < Duration::from_millis(500) {
+        assert!(Instant::now() < deadline, "the screen never settled");
+        let screen = radio.screen();
+        if screen != last {
+            last = screen;
+            since = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    last.unwrap()
+}
+
+#[test]
+#[ignore = "needs a real module"]
+fn sticks_reach_the_channels_and_the_screen_has_the_right_size() {
+    let card = new_card();
+    let (radio, _events) = start(&card, Controls::default());
+    radio.set_analog(Analog::LeftStickAcross, 1024);
+    radio.set_analog(Analog::LeftStickUp, 512);
+    radio.set_analog(Analog::RightStickUp, -512);
+    radio.set_analog(Analog::RightStickAcross, -1024);
+    wait_until("the channels", || {
+        let channels = radio.channels();
+        channels.len() == 32 && channels[..4] == [1024, 512, -512, -1024]
+    });
+    let screen = settled(&radio);
+    assert_eq!((screen.width, screen.height, screen.depth), (480, 320, 16));
+    radio.stop().unwrap();
+}
+
+#[test]
+#[ignore = "needs a real module"]
+fn edited_mixes_arrive_after_a_stop_and_a_start() {
+    let card = new_card();
+    let mut controls = Controls::default();
+    controls.set_analog(Analog::LeftStickAcross, 1024);
+    controls.set_switch(Switch::SA, Position::Down);
+    let (radio, _events) = start(&card, controls);
+    wait_until("the first mix", || radio.channels().first() == Some(&1024));
+
+    let controls = radio.controls();
+    radio.stop().unwrap();
+    let mixes = "mixData: \r\n";
+    let text = fs::read_to_string(model(&card)).unwrap();
+    assert!(text.contains(mixes) && text.contains("weight: 100"));
+    let added = " -\r\n   destCh: 7\r\n   srcRaw: \"SA\"\r\n   mltpx: ADD\r\n   weight: 100\r\n";
+    let button = " -\r\n   destCh: 8\r\n   srcRaw: \"SW2\"\r\n   mltpx: ADD\r\n   weight: 100\r\n";
+    let edited = text.replacen("weight: 100", "weight: 50", 1).replacen(
+        mixes,
+        &format!("{mixes}{added}{button}"),
+        1,
+    );
+    fs::write(model(&card), edited).unwrap();
+
+    let (radio, _events) = start(&card, controls);
+    wait_until("the edited mixes", || {
+        let channels = radio.channels();
+        channels.len() == 32 && (channels[0], channels[7], channels[8]) == (512, 1024, -1024)
+    });
+    radio.set_switch(Switch::SA, Position::Up).unwrap();
+    wait_until("the switch", || radio.channels()[7] == -1024);
+    radio.set_button(1, true).unwrap();
+    wait_until("the button", || radio.channels()[8] == 1024);
+    radio.set_button(1, false).unwrap();
+    radio.stop().unwrap();
+}
+
+#[test]
+#[ignore = "needs a real module"]
+fn keys_touch_and_the_wheel_change_the_screen() {
+    let card = new_card();
+    let (radio, _events) = start(&card, Controls::default());
+    let home = settled(&radio);
+    let press = |key| {
+        radio.set_key(key, true).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        radio.set_key(key, false).unwrap();
+    };
+    press(Key::System);
+    let system = settled(&radio);
+    assert!(home != system, "the SYS key did nothing");
+    radio.scroll(1).unwrap();
+    let scrolled = settled(&radio);
+    assert!(system != scrolled, "the wheel did nothing");
+    radio.touch(20, 20).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    radio.release_touch().unwrap();
+    assert!(scrolled != settled(&radio), "touching did nothing");
+    radio.stop().unwrap();
+}
+
+#[test]
+#[ignore = "needs a real module"]
+fn it_can_start_and_stop_many_times() {
+    let card = new_card();
+    for round in 0..20 {
+        let (radio, _events) = start(&card, Controls::default());
+        // Different moments, some before the radio has finished starting.
+        std::thread::sleep(Duration::from_millis(round * 23));
+        radio.stop().unwrap();
+    }
+}
