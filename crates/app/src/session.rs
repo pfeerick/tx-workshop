@@ -53,8 +53,8 @@ pub struct Places {
     pub modules: PathBuf,
     /// Compiled modules. The system may delete them.
     pub cache: PathBuf,
-    /// The list of cards that were opened last.
-    pub recent: PathBuf,
+    /// The list of the person's transmitters.
+    pub transmitters: PathBuf,
     /// The places of the app's windows.
     pub windows: PathBuf,
 }
@@ -69,7 +69,7 @@ impl Places {
         Places {
             modules: data.join("simulator"),
             cache: folder(dirs::cache_dir()).join("simulator/compiled"),
-            recent: data.join("recent-cards.txt"),
+            transmitters: data.join("transmitters.txt"),
             windows: data.join("windows.txt"),
         }
     }
@@ -587,7 +587,7 @@ pub mod tests {
         let places = Places {
             modules: folder.join("modules"),
             cache: folder.join("cache"),
-            recent: folder.join("recent.txt"),
+            transmitters: folder.join("transmitters.txt"),
             windows: folder.join("windows.txt"),
         };
         let chosen = folder.join("chosen.wasm");
@@ -611,7 +611,7 @@ pub mod tests {
         let places = Places {
             modules: folder.join("modules"),
             cache: folder.join("cache"),
-            recent: folder.join("recent.txt"),
+            transmitters: folder.join("transmitters.txt"),
             windows: folder.join("windows.txt"),
         };
         // Where the app kept the T15's before it knew other radios.

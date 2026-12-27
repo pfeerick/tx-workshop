@@ -28,7 +28,6 @@ mod output_editor;
 mod output_table;
 mod parts;
 mod percent;
-mod recent;
 mod session;
 mod settings_view;
 mod simulator_panel;
@@ -39,6 +38,8 @@ mod special_functions;
 #[cfg(test)]
 mod test_card;
 mod times;
+mod transmitter_form;
+mod transmitters;
 mod window_place;
 mod workspace;
 
