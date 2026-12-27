@@ -27,6 +27,9 @@ use crate::logical_switch::{
     Comparison, LOGICAL_SWITCH_DATA, LOGICAL_SWITCHES, LogicalSwitch, LogicalSwitchEdit,
     NumberLimits, entry, number_range, split_values,
 };
+use crate::main_screen::{
+    MainScreen, SCREEN_DATA, ScreenEdit, TOP_BAR_DATA, TOP_BAR_SIZES, TopBarEdit, TopBarPlace,
+};
 use crate::mix::{FLIGHT_MODES, MIXES, Mix, MixEdit, MixId, new_mix, shorten};
 use crate::mixer_script::{MixerScript, MixerScriptEdit, SCRIPT_DATA, ScriptState, ScriptValue};
 use crate::module_setup::{
@@ -46,8 +49,9 @@ use crate::preflight::{
     SWITCH_CHECKS,
 };
 use crate::radios::{Hardware, RadioType};
+use crate::screen_layout::ScreenLayout;
 use crate::script_file::ScriptFile;
-use crate::section::{Section, SectionKind};
+use crate::section::{Section, SectionKind, is_even};
 use crate::setup::{HEADER, ModelSetup, SetupEdit, THROTTLE_SOURCE};
 use crate::special_function::{
     Action, Limits, Module, ResetTarget, SPECIAL_FUNCTION_DATA, SPECIAL_FUNCTIONS, SpecialFunction,
@@ -61,10 +65,11 @@ use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lin
 use crate::timer::{TIMER_DATA, TIMERS, Timer, TimerEdit};
 use crate::trainer::{TRAINER_DATA, Trainer, TrainerEdit, TrainerMode};
 use crate::usb_joystick::{UsbEdit, UsbSetup};
+use crate::widget::WidgetTypes;
 use crate::{
-    button, custom_curve, flight_mode, global_variable, helicopter, input, logical_switch, mix,
-    mixer_script, module_setup, output, page, preflight, setup, special_function, telemetry, timer,
-    trainer, usb_joystick,
+    button, custom_curve, flight_mode, global_variable, helicopter, input, logical_switch,
+    main_screen, mix, mixer_script, module_setup, output, page, preflight, setup, special_function,
+    telemetry, timer, trainer, usb_joystick,
 };
 
 pub const CHANNELS: u32 = 32;
@@ -200,7 +205,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 60] = [
+static KINDS: [(Part, Kind); 63] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -264,6 +269,9 @@ static KINDS: [(Part, Kind); 60] = [
     (Part::Pages, Kind::Section(&page::THEMES)),
     (Part::Pages, Kind::Section(&page::GLOBAL_FUNCTIONS)),
     (Part::Pages, Kind::Section(&page::TRAINER)),
+    (Part::MainScreens, Kind::Section(&SCREEN_DATA)),
+    (Part::MainScreens, Kind::Section(&TOP_BAR_DATA)),
+    (Part::MainScreens, Kind::Section(&TOP_BAR_SIZES)),
 ];
 
 /// A model file, with its mixes, inputs, outputs, curves, flight modes,
@@ -1171,7 +1179,7 @@ impl Model {
             .flat_map(Block::settings);
         settings.any(|(key, value)| match key.as_str() {
             "swtch" | "crsfArmingTrigger" => is_switch(&Switch::parse(&value)),
-            "name" => false,
+            "name" | "widgetName" | "stringValue" => false,
             _ => (split_values(&value).iter()).any(|name| is_source(&Source::parse(name.trim()))),
         })
     }
@@ -1423,6 +1431,78 @@ impl Model {
         Ok(())
     }
 
+    /// The main screens of a colour radio, in order. A model without any gets one
+    /// from the radio, which is given here too.
+    pub fn main_screens(&self) -> Vec<MainScreen> {
+        main_screen::read(self.section(&SCREEN_DATA))
+    }
+
+    /// Adds a main screen after the others, and returns its place among them.
+    pub fn add_main_screen(&mut self, layout: ScreenLayout) -> Result<usize, Error> {
+        self.change_section(Part::MainScreens, &SCREEN_DATA, |screens| {
+            main_screen::add(screens, layout)
+        })
+    }
+
+    /// Removes a main screen, counted from 0. The last one has to stay.
+    pub fn remove_main_screen(&mut self, screen: usize) -> Result<(), Error> {
+        self.change_section(Part::MainScreens, &SCREEN_DATA, |screens| {
+            main_screen::remove(screens, screen)
+        })
+    }
+
+    /// Moves a main screen to another place, both counted from 0.
+    pub fn move_main_screen(&mut self, from: usize, to: usize) -> Result<(), Error> {
+        self.change_section(Part::MainScreens, &SCREEN_DATA, |screens| {
+            main_screen::move_to(screens, from, to)
+        })
+    }
+
+    /// Changes one thing about a main screen, counted from 0. `types` are the
+    /// widgets that the radio has.
+    pub fn edit_main_screen(
+        &mut self,
+        screen: usize,
+        edit: &ScreenEdit,
+        types: &WidgetTypes,
+    ) -> Result<(), Error> {
+        self.change_section(Part::MainScreens, &SCREEN_DATA, |screens| {
+            main_screen::edit(screens, screen, edit, types)
+        })
+    }
+
+    /// The places of a colour radio's top bar, from the left.
+    pub fn top_bar(&self, radio: &RadioType) -> Vec<TopBarPlace> {
+        let (widgets, sizes) = (self.section(&TOP_BAR_DATA), self.section(&TOP_BAR_SIZES));
+        main_screen::read_top_bar(widgets, sizes, radio)
+    }
+
+    /// Changes one thing about the top bar. `types` are the widgets that the
+    /// radio has.
+    pub fn edit_top_bar(&mut self, edit: &TopBarEdit, types: &WidgetTypes) -> Result<(), Error> {
+        self.check_editable(Part::MainScreens)?;
+        let mut widgets = self.section(&TOP_BAR_DATA).clone();
+        let mut sizes = self.section(&TOP_BAR_SIZES).clone();
+        main_screen::edit_top_bar(&mut widgets, &mut sizes, edit, types)?;
+        *self.section_mut(&TOP_BAR_DATA) = widgets;
+        *self.section_mut(&TOP_BAR_SIZES) = sizes;
+        Ok(())
+    }
+
+    /// Changes a section, or leaves it as it was if that fails.
+    fn change_section<T>(
+        &mut self,
+        part: Part,
+        kind: &SectionKind,
+        change: impl FnOnce(&mut Section) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.check_editable(part)?;
+        let mut section = self.section(kind).clone();
+        let result = change(&mut section)?;
+        *self.section_mut(kind) = section;
+        Ok(result)
+    }
+
     /// Sets the values of timers and sensors that the radio has stored in the
     /// model to 0.
     pub(crate) fn reset_stored_values(&mut self) -> Result<(), Error> {
@@ -1499,6 +1579,11 @@ impl Model {
                 }
                 (Block::Section(section), Some(Block::Section(sent)))
                     if usb_joystick::is_value_after_saving(sent, section) =>
+                {
+                    section.replace(sent);
+                }
+                (Block::Section(section), Some(Block::Section(sent)))
+                    if main_screen::is_added_by_radio(sent, section) =>
                 {
                     section.replace(sent);
                 }
@@ -1760,6 +1845,11 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &R
         return trainer::is_after_saving(sent, saved, entry);
     } else if sent.kind.key == HELICOPTER_DATA.key {
         return helicopter::is_after_saving(sent, saved, entry, radio);
+    } else if [&SCREEN_DATA, &TOP_BAR_DATA, &TOP_BAR_SIZES]
+        .iter()
+        .any(|own| own.key == sent.kind.key)
+    {
+        return main_screen::is_after_saving(sent, saved, entry, radio);
     }
     let Ok(number) = entry.parse::<u32>() else {
         return false;
@@ -1844,6 +1934,14 @@ fn find_problem(lines: &[Line], nodes: &[Node], kind: &Kind) -> Option<ProblemKi
             if kind.key == CURVE_DATA.key && !custom_curve::has_known_shapes(node, lines) =>
         {
             Some(ProblemKind::UnknownCurve)
+        }
+        Kind::Section(kind)
+            if [&SCREEN_DATA, &TOP_BAR_DATA]
+                .iter()
+                .any(|own| own.key == kind.key)
+                && !is_even(node) =>
+        {
+            Some(ProblemKind::BadLayout)
         }
         Kind::Section(kind) => Section::problem(kind, node),
     }

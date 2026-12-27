@@ -3,12 +3,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::colour::ThemeColours;
 use crate::error::Error;
 use crate::model::Model;
 use crate::model_list::Index;
 use crate::radio::{self, RadioSettings};
+use crate::radios::RadioType;
 use crate::script_file::ScriptFile;
 use crate::storage::read_settled;
+use crate::widget::WidgetTypes;
 
 /// The radio's own index of models. It isn't a model.
 pub(crate) const INDEX: &str = "labels.yml";
@@ -136,6 +139,31 @@ impl Card {
         let changed = radio::with_selected_model(&bytes, file)
             .ok_or_else(|| Error::BadModelName(file.to_owned()))?;
         fs::write(&path, changed).map_err(|e| Error::io(&path, e))
+    }
+
+    /// The widgets of a radio with this card: its own, and those of the scripts
+    /// in `WIDGETS`. This reads the scripts, but doesn't run them.
+    pub fn widget_types(&self, radio: &'static RadioType) -> WidgetTypes {
+        let mut types = WidgetTypes::built_in(radio);
+        types.add_scripts(&self.folder);
+        types
+    }
+
+    /// The colours of the theme that the radio's settings name. They are those
+    /// of the radio's own theme if the card doesn't have that one.
+    pub fn theme_colours(&self, settings: &RadioSettings) -> ThemeColours {
+        let folders = fs::read_dir(self.folder.join("THEMES"))
+            .into_iter()
+            .flatten()
+            .flatten();
+        let mut themes = folders
+            .filter(|folder| !folder.file_name().to_string_lossy().starts_with('.'))
+            .filter_map(|folder| fs::read(folder.path().join("theme.yml")).ok())
+            .map(|bytes| ThemeColours::read(&bytes));
+        let mut settings = settings.groups().iter().flat_map(|group| &group.settings);
+        let name = settings.find(|setting| setting.key == "selectedTheme");
+        let own = name.and_then(|name| themes.find(|(own, _)| *own == name.value));
+        own.map_or_else(ThemeColours::default, |(_, colours)| colours)
     }
 
     pub(crate) fn models_folder(&self) -> PathBuf {

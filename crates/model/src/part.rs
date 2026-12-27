@@ -42,10 +42,12 @@ pub enum Part {
     Scripts,
     /// Which pages the radio shows for the model.
     Pages,
+    /// The main screens and the top bar of a colour radio, with their widgets.
+    MainScreens,
 }
 
 impl Part {
-    pub const ALL: [Part; 18] = [
+    pub const ALL: [Part; 19] = [
         Part::Mixes,
         Part::Inputs,
         Part::Outputs,
@@ -64,6 +66,7 @@ impl Part {
         Part::Usb,
         Part::Scripts,
         Part::Pages,
+        Part::MainScreens,
     ];
 }
 
@@ -89,6 +92,7 @@ impl fmt::Display for Part {
             Part::Usb => "USB settings",
             Part::Scripts => "mixer scripts",
             Part::Pages => "choice of pages",
+            Part::MainScreens => "main screens",
         })
     }
 }
