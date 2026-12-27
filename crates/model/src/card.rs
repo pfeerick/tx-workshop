@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::Error;
+use crate::labels::LabelLanguage;
 use crate::model::Model;
 use crate::model_list::Index;
 use crate::radio::{self, RadioSettings};
@@ -27,14 +28,20 @@ pub struct ModelEntry {
 }
 
 impl ModelEntry {
-    pub(crate) fn read_all(folder: &Path, files: Vec<String>) -> Vec<ModelEntry> {
+    pub(crate) fn read_all(
+        folder: &Path,
+        files: Vec<String>,
+        language: LabelLanguage,
+    ) -> Vec<ModelEntry> {
         let index = Index::open(folder).unwrap_or_default();
         let read = |file: String| {
             let path = folder.join(&file);
             let model = Model::from_bytes(&path, fs::read(&path).unwrap_or_default());
+            let mut labels = model.labels();
+            labels.retain(|label| label != language.unlabeled);
             ModelEntry {
                 name: model.name(),
-                labels: model.labels(),
+                labels,
                 selected_at: index.selected_at(&file),
                 file,
             }
@@ -119,7 +126,15 @@ impl Card {
         Ok(ModelEntry::read_all(
             &self.models_folder(),
             self.model_files()?,
+            self.label_language(),
         ))
+    }
+
+    /// English if the settings can't be read. Doesn't wait for the file to
+    /// settle.
+    pub(crate) fn label_language(&self) -> LabelLanguage {
+        let settings = fs::read(self.settings_path()).unwrap_or_default();
+        RadioSettings::from_bytes(&settings).label_match().language
     }
 
     /// Makes `file` the selected model, for a simulated radio to run. Never do

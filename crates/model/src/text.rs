@@ -49,6 +49,13 @@ impl Node {
         decode(self.raw(lines))
     }
 
+    /// The key as it is in the file, also if it isn't text.
+    pub fn key_bytes(&self, lines: &[Line]) -> Vec<u8> {
+        let rest = &lines[self.line].text[self.col..];
+        let colon = rest.iter().position(|&b| b == b':');
+        decode(trim_end(&rest[..colon.unwrap_or_default()]))
+    }
+
     pub fn text(&self, lines: &[Line]) -> String {
         String::from_utf8_lossy(&self.bytes(lines)).into_owned()
     }

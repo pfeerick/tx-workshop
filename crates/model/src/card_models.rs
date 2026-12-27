@@ -171,7 +171,7 @@ impl Card {
             return Ok(Vec::new());
         }
         let files = yml_files(&folder)?;
-        Ok(ModelEntry::read_all(&folder, files))
+        Ok(ModelEntry::read_all(&folder, files, self.label_language()))
     }
 
     /// Brings back one of [`deleted_models`](Card::deleted_models). It gets its
