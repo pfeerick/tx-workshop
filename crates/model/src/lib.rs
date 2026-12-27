@@ -6,8 +6,8 @@
 //!   creates, copies, deletes and restores models.
 //! - [`Model`] reads a model's mixes, inputs, outputs, curves, flight modes,
 //!   global variables, logical switches, special functions, timers, main
-//!   settings, telemetry, transmitter modules and trainer, edits them, and
-//!   saves them without touching any other setting in the file.
+//!   settings, telemetry, transmitter modules, trainer and helicopter mix, edits
+//!   them, and saves them without touching any other setting in the file.
 //! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text. Only
 //!   [`Card::select_for_simulator`] writes that file, on a temporary copy.
 //!
@@ -24,6 +24,7 @@ mod custom_curve;
 mod error;
 mod flight_mode;
 mod global_variable;
+mod helicopter;
 mod input;
 mod item;
 mod logical_switch;
@@ -69,6 +70,9 @@ pub use flight_mode::{
 pub use global_variable::{
     GlobalValue, GlobalVariable, GlobalVariableEdit, MAX_GLOBAL_VALUE,
     MAX_GLOBAL_VARIABLE_NAME_BYTES,
+};
+pub use helicopter::{
+    Helicopter, HelicopterEdit, SWASH_RINGS, SWASH_WEIGHTS, SwashControl, SwashInput, Swashplate,
 };
 pub use input::{
     INPUTS, InputEdit, InputLine, InputLineId, InputTrim, MAX_INPUT_LINES, MAX_INPUT_NAME_BYTES,
