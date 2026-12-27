@@ -153,7 +153,12 @@ impl RadioSettings {
                         },
                     )),
             ),
-            hardware: Hardware::new(radio, set("switchConfig"), set("potsConfig")),
+            hardware: Hardware::new(
+                radio,
+                set("switchConfig"),
+                set("potsConfig"),
+                text("keyLockEnabled").as_deref() == Some("1"),
+            ),
         }
     }
 
