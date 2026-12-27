@@ -15,8 +15,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use tx_workshop_simulator::{
-    Analog, Controls, Event, Firmware, Key, Position, Screen, Simulator, StartOptions, Switch,
-    WorkingCard,
+    Analog, Controls, Event, Firmware, Key, Position, Screen, Simulator, Sound, StartOptions,
+    Switch, WorkingCard,
 };
 
 const SA: Switch = Switch(0);
@@ -206,4 +206,61 @@ fn another_model_can_be_selected_without_a_checksum() {
     let text = fs::read_to_string(&settings).unwrap();
     assert!(text.contains("model12.yml"));
     assert!(!card.path().join("RADIO/radio_error.yml").exists());
+}
+
+/// A second of a tone in the format that the radio's sound files have.
+fn sound_file() -> Vec<u8> {
+    let samples: Vec<u8> = (0..Sound::RATE)
+        .map(|n| n as f32 / Sound::RATE as f32 * 400. * std::f32::consts::TAU)
+        .flat_map(|turn| ((turn.sin() * 12_000.) as i16).to_le_bytes())
+        .collect();
+    let mut file = b"RIFF".to_vec();
+    file.extend((36 + samples.len() as u32).to_le_bytes());
+    file.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    file.extend(Sound::RATE.to_le_bytes());
+    file.extend((2 * Sound::RATE).to_le_bytes());
+    file.extend(b"\x02\0\x10\0data");
+    file.extend((samples.len() as u32).to_le_bytes());
+    file.extend(samples);
+    file
+}
+
+/// Music has no end, and the radio makes it much faster than it is played.
+#[test]
+#[ignore = "needs a real module"]
+fn music_plays_without_gaps_and_the_radio_works_as_usual() {
+    let card = new_card();
+    let folder = card.path().join("SOUNDS/en");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("music.wav"), sound_file()).unwrap();
+    let text = fs::read_to_string(model(&card)).unwrap();
+    let music = "customFn: \r\n   0:\r\n      swtch: \"SA2\"\r\n      func: BACKGND_MUSIC\r\n      def: \"music,1\"\r\n";
+    assert!(!text.contains("customFn"));
+    fs::write(model(&card), text + music).unwrap();
+    let (radio, _events) = start(&card, Controls::new(6, 10));
+    let sound = radio.sound();
+    radio.set_switch(SA, Position::Down).unwrap();
+    wait_until("the music", || sound.waiting() >= 1000);
+
+    let mut samples = [0; 320];
+    let mut loud = 0;
+    let started = Instant::now();
+    for block in 1..=300 {
+        let due = started + Duration::from_millis(10 * block);
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        assert_eq!(sound.take(&mut samples), samples.len(), "block {block}");
+        loud += u32::from(samples.iter().any(|sample| sample.abs() > 1000));
+        // Little is ready, so that nothing else is heard late.
+        assert!(sound.waiting() <= 1600);
+        // The channels follow the stick within the usual time.
+        let position = if block / 25 % 2 == 0 { 512 } else { -512 };
+        if block % 25 == 24 {
+            assert_eq!(radio.channels()[0], position, "block {block}");
+        }
+        radio.set_analog(Analog::LeftStickAcross, position);
+    }
+    assert!(loud > 280, "{loud}");
+    let started = Instant::now();
+    radio.stop().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(2));
 }

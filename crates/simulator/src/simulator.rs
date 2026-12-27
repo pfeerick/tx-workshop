@@ -16,6 +16,7 @@ use crate::firmware::Firmware;
 use crate::host::{self, Shared, ThreadState};
 use crate::memory::GuestMemory;
 use crate::screen::Screen;
+use crate::sound::Sound;
 use crate::wasi::{self, Wasi};
 
 /// Where the module sees the card.
@@ -34,8 +35,6 @@ pub enum Event {
     Screen,
     /// Debug text from the firmware.
     Trace(String),
-    /// Mono samples to play at 32,000 a second. They come in bursts.
-    Audio(Vec<i16>),
     /// The firmware failed, and the simulation has ended.
     Crashed(String),
 }
@@ -165,6 +164,12 @@ impl Simulator {
     /// if the module can't tell. The GX12 has SD and SA after them.
     pub fn buttons(&self) -> Vec<bool> {
         self.latest.lock().unwrap().buttons.clone()
+    }
+
+    /// What the radio plays, with its own volume already applied. It ends when
+    /// the radio is switched off.
+    pub fn sound(&self) -> Sound {
+        self.shared.sound.clone()
     }
 
     /// Moves a stick or knob. `position` goes from -1024 to 1024.

@@ -17,6 +17,7 @@ mod host;
 mod memory;
 mod screen;
 mod simulator;
+mod sound;
 mod store;
 mod wasi;
 
@@ -26,4 +27,5 @@ pub use error::{Error, Result};
 pub use firmware::Firmware;
 pub use screen::Screen;
 pub use simulator::{Event, Simulator, StartOptions};
+pub use sound::Sound;
 pub use store::ModuleStore;

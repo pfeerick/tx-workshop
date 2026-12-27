@@ -10,7 +10,8 @@
 ;; Pressing one of its two buttons turns it on and the other off.
 ;;
 ;; Key 1 fails on purpose, and key 2 makes the thread wait for ever. After key 5,
-;; simuStop draws until key 1 has been pressed and released.
+;; simuStop draws until key 1 has been pressed and released. Key 6 has it make
+;; sound as fast as it can, in blocks like a real one's.
 (module
   (import "env" "memory" (memory 2 32768 shared))
   (import "env" "simuGetAnalog" (func $analog (param i32) (result i32)))
@@ -29,12 +30,13 @@
 
   ;; 0 stop request, 4 thread ended, 8 switch SA, 12 screen copied, 16 file,
   ;; 20 wait for ever, 24 never changes, 32 write list, 40 bytes written,
-  ;; 44 the button that is on, 48 draws when it stops, 52 key 1 since then
+  ;; 44 the button that is on, 48 draws when it stops, 52 key 1 since then,
+  ;; 56 makes sound all the time
   (data (i32.const 64) "MODELS/saved.txt")
   (data (i32.const 96) "saved by the stand-in")
   (data (i32.const 128) "started\00")
   (data (i32.const 144) "defaults\00")
-  ;; 256 channels, 512 the card's path, 1024 the screen
+  ;; 256 channels, 512 the card's path, 1024 the screen, 1088 a block of sound
   (global $heap (mut i32) (i32.const 65536))
   (tag $oops (param i32))
 
@@ -80,6 +82,7 @@
     (call $audio (i32.const 96) (i32.const 4))
     ;; A red screen, 8 dots by 4.
     (memory.fill (i32.const 1024) (i32.const 0) (i32.const 64))
+    (memory.fill (i32.const 1088) (i32.const 1) (i32.const 640))
     (loop $dots
       (i32.store16 (i32.add (i32.const 1024) (local.get $i)) (i32.const 0xF800))
       (local.set $i (i32.add (local.get $i) (i32.const 2)))
@@ -98,7 +101,9 @@
       (call $count_exception)
       (if (i32.atomic.load (i32.const 20))
         (then (drop (memory.atomic.wait32 (i32.const 24) (i32.const 0) (i64.const -1)))))
-      (drop (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const 2000000)))
+      (if (i32.atomic.load (i32.const 56))
+        (then (call $audio (i32.const 1088) (i32.const 640)))
+        (else (drop (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const 2000000)))))
       (br_if $run (i32.eqz (i32.atomic.load (i32.const 0)))))
     (if (i32.atomic.load (i32.const 48))
       (then (loop $leave
@@ -125,6 +130,8 @@
       (then (i32.atomic.store (i32.const 48) (i32.const 1))))
     (if (i32.eq (local.get 0) (i32.const 2))
       (then (i32.atomic.store (i32.const 20) (i32.const 1))))
+    (if (i32.eq (local.get 0) (i32.const 6))
+      (then (i32.atomic.store (i32.const 56) (local.get 1))))
     (if (i32.eq (local.get 0) (i32.const 4)) (then (call $future (i32.const 0)))))
   (func (export "simuSetSwitch") (param i32 i32)
     (if (i32.eqz (local.get 0))
