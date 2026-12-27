@@ -7,6 +7,7 @@ use crate::error::Error;
 use crate::model::Model;
 use crate::model_list::Index;
 use crate::radio::{self, RadioSettings};
+use crate::script_file::ScriptFile;
 use crate::storage::read_settled;
 
 /// The radio's own index of models. It isn't a model.
@@ -75,11 +76,12 @@ impl Card {
         &self.folder
     }
 
-    /// Reads the radio's settings, waiting for the file to stop changing.
+    /// Reads the radio's settings, waiting for the file to stop changing. They
+    /// come with the mixer scripts on the card.
     pub fn radio_settings(&self) -> Result<RadioSettings, Error> {
-        Ok(RadioSettings::from_bytes(&read_settled(
-            &self.settings_path(),
-        )?))
+        let mut settings = RadioSettings::from_bytes(&read_settled(&self.settings_path())?);
+        settings.set_script_files(ScriptFile::read_all(&self.folder));
+        Ok(settings)
     }
 
     /// The path of the model that is selected on the radio.
