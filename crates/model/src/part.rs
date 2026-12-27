@@ -18,16 +18,18 @@ pub enum Part {
     /// The global variables' names, limits and so on, but not their values.
     GlobalVariables,
     LogicalSwitches,
+    SpecialFunctions,
 }
 
 impl Part {
-    pub const ALL: [Part; 6] = [
+    pub const ALL: [Part; 7] = [
         Part::Mixes,
         Part::Inputs,
         Part::Outputs,
         Part::FlightModes,
         Part::GlobalVariables,
         Part::LogicalSwitches,
+        Part::SpecialFunctions,
     ];
 }
 
@@ -41,6 +43,7 @@ impl fmt::Display for Part {
             Part::FlightModes => "flight modes",
             Part::GlobalVariables => "global variables",
             Part::LogicalSwitches => "logical switches",
+            Part::SpecialFunctions => "special functions",
         })
     }
 }

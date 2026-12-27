@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::ops::RangeInclusive;
+
 use crate::error::Error;
 use crate::item::check_name;
 use crate::mix::{FLIGHT_MODES, shorten};
@@ -85,6 +87,17 @@ pub struct GlobalVariable {
 }
 
 impl GlobalVariable {
+    /// From `min` to `max`, or everything a variable can be if they make no
+    /// sense.
+    pub fn limits(&self) -> RangeInclusive<i32> {
+        let limit = |limit: i32| limit.clamp(-MAX_GLOBAL_VALUE, MAX_GLOBAL_VALUE);
+        if self.min <= self.max {
+            limit(self.min)..=limit(self.max)
+        } else {
+            -MAX_GLOBAL_VALUE..=MAX_GLOBAL_VALUE
+        }
+    }
+
     pub(crate) fn read(variables: &Reader, modes: &Reader, number: u8) -> GlobalVariable {
         let entry = number.to_string();
         let whole = |key| variables.get(&[&entry, key]).parse().unwrap_or(0_i32);

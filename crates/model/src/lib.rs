@@ -4,7 +4,7 @@
 //!
 //! - [`Card`] opens an SD card folder and finds the selected model.
 //! - [`Model`] reads a model's mixes, inputs, outputs, flight modes, global
-//!   variables and logical switches, edits them, and saves them without touching
+//!   variables, logical switches and special functions, edits them, and saves them without touching
 //!   any other setting in the file.
 //! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text. Only
 //!   [`Card::select_for_simulator`] writes that file, on a temporary copy.
@@ -14,6 +14,7 @@
 
 mod amount;
 mod card;
+mod codes;
 mod curve;
 mod error;
 mod flight_mode;
@@ -28,6 +29,7 @@ mod output;
 mod part;
 mod radio;
 mod section;
+mod special_function;
 mod storage;
 mod text;
 
@@ -65,3 +67,8 @@ pub use output::{
 };
 pub use part::{Part, PartProblem, ProblemKind};
 pub use radio::{RadioSettings, Setting, SettingGroup};
+pub use special_function::{
+    Action, Adjustment, MAX_FILE_NAME_BYTES, MAX_HAPTIC_PATTERN, MAX_LOG_INTERVAL, MAX_REPEAT,
+    MAX_TIMER, Module, PlainAction, Repeat, ResetTarget, SPECIAL_FUNCTIONS, Sound, SpecialFunction,
+    SpecialFunctionEdit, TrainerControl,
+};

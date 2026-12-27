@@ -3,6 +3,7 @@
 use std::ops::RangeInclusive;
 
 use crate::amount::source_after_saving;
+use crate::codes::codes;
 use crate::error::Error;
 use crate::global_variable::{GlobalVariable, MAX_GLOBAL_VALUE};
 use crate::item::normal_number;
@@ -39,32 +40,7 @@ pub(crate) const LOGICAL_SWITCH_DATA: SectionKind = SectionKind {
     },
 };
 
-macro_rules! functions {
-    ($(#[$about:meta])* $name:ident { $($(#[$doc:meta])* $variant:ident = $code:literal,)* }) => {
-        $(#[$about])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum $name {
-            $($(#[$doc])* $variant,)*
-        }
-
-        impl $name {
-            /// In the order that the radio offers them.
-            pub const ALL: &[$name] = &[$($name::$variant,)*];
-
-            fn code(self) -> &'static str {
-                match self {
-                    $($name::$variant => $code,)*
-                }
-            }
-
-            fn parse(code: &str) -> Option<$name> {
-                Self::ALL.iter().copied().find(|function| function.code() == code)
-            }
-        }
-    };
-}
-
-functions! {
+codes! {
     /// How a source is compared with a number.
     Comparison {
         Equal = "FUNC_VEQUAL",
@@ -82,7 +58,7 @@ functions! {
     }
 }
 
-functions! {
+codes! {
     /// How a source is compared with another one.
     SourceComparison {
         Equal = "FUNC_EQUAL",
@@ -91,7 +67,7 @@ functions! {
     }
 }
 
-functions! {
+codes! {
     /// How two switches are combined. A switch that is `NONE` counts as on, so
     /// `Or` with one of them is always on.
     Combination {
@@ -349,7 +325,7 @@ impl Condition {
 }
 
 /// Splits at commas, but not at those in a name such as `lua(0,1)`.
-fn split_values(text: &str) -> Vec<&str> {
+pub(crate) fn split_values(text: &str) -> Vec<&str> {
     let mut depth = 0;
     text.split(|c| {
         match c {
@@ -396,15 +372,10 @@ pub(crate) fn number_range(
     /// More than this doesn't fit.
     const MOST: i32 = 30000;
     let (low, high) = match &source.kind {
-        SourceKind::GlobalVariable(number) => {
-            let limit = |limit: i32| limit.clamp(-MAX_GLOBAL_VALUE, MAX_GLOBAL_VALUE);
-            match variables.get(usize::from(*number)) {
-                Some(variable) if variable.min <= variable.max => {
-                    (limit(variable.min), limit(variable.max))
-                }
-                _ => (-MAX_GLOBAL_VALUE, MAX_GLOBAL_VALUE),
-            }
-        }
+        SourceKind::GlobalVariable(number) => match variables.get(usize::from(*number)) {
+            Some(variable) => variable.limits().into_inner(),
+            None => (-MAX_GLOBAL_VALUE, MAX_GLOBAL_VALUE),
+        },
         // Seconds. Just under nine hours.
         SourceKind::Timer(_) => (-32399, 32399),
         // Tenths of a volt.

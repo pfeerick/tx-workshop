@@ -25,9 +25,12 @@ use crate::names::{Reading, SENSORS, Source, SourceKind, SourceNames, Stick, Swi
 use crate::output::{EXTENDED_LIMITS, OUTPUTS, Output, OutputEdit};
 use crate::part::{Part, PartProblem, ProblemKind};
 use crate::section::{Section, SectionKind};
+use crate::special_function::{
+    Limits, SPECIAL_FUNCTION_DATA, SPECIAL_FUNCTIONS, SpecialFunction, SpecialFunctionEdit,
+};
 use crate::storage::{read_settled, replace};
 use crate::text::{Line, Node, Style, find, in_each, join_lines, parse, split_lines};
-use crate::{flight_mode, global_variable, input, logical_switch, mix, output};
+use crate::{flight_mode, global_variable, input, logical_switch, mix, output, special_function};
 
 pub const CHANNELS: u32 = 32;
 pub const MAX_MIXES: usize = 64;
@@ -144,7 +147,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 9] = [
+static KINDS: [(Part, Kind); 10] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -154,10 +157,14 @@ static KINDS: [(Part, Kind); 9] = [
     (Part::FlightModes, Kind::Section(&EXTENDED_TRIMS)),
     (Part::GlobalVariables, Kind::Section(&GLOBAL_VARIABLE_DATA)),
     (Part::LogicalSwitches, Kind::Section(&LOGICAL_SWITCH_DATA)),
+    (
+        Part::SpecialFunctions,
+        Kind::Section(&SPECIAL_FUNCTION_DATA),
+    ),
 ];
 
 /// A model file, with its mixes, inputs, outputs, flight modes, global
-/// variables and logical switches ready to edit.
+/// variables, logical switches and special functions ready to edit.
 ///
 /// Mixes are always in channel order and input lines in the order of their
 /// inputs, as the radio writes them. That doesn't change what they do. The file
@@ -672,6 +679,53 @@ impl Model {
         number_range(comparison, source, &self.global_variables())
     }
 
+    /// All special functions, SF1 first. Unused ones are included.
+    pub fn special_functions(&self) -> Vec<SpecialFunction> {
+        let reader = self.section(&SPECIAL_FUNCTION_DATA).reader();
+        (0..SPECIAL_FUNCTIONS as u8)
+            .map(|index| SpecialFunction::read(&reader, &index.to_string(), index + 1))
+            .collect()
+    }
+
+    /// Changes one setting of a special function, counted from 1.
+    pub fn edit_special_function(
+        &mut self,
+        number: u8,
+        edit: SpecialFunctionEdit,
+    ) -> Result<(), Error> {
+        self.check_editable(Part::SpecialFunctions)?;
+        let variables = self.global_variables();
+        let limits = Limits {
+            override_channel: self.override_limit(),
+            screens: self.screens(),
+            variables: variables.iter().map(GlobalVariable::limits).collect(),
+        };
+        edit.apply(self.section_mut(&SPECIAL_FUNCTION_DATA), number, &limits)
+    }
+
+    /// Removes a special function, counted from 1. The others keep their
+    /// numbers.
+    pub fn clear_special_function(&mut self, number: u8) -> Result<(), Error> {
+        self.check_editable(Part::SpecialFunctions)?;
+        let entry = special_function::entry(number)?;
+        self.section_mut(&SPECIAL_FUNCTION_DATA)
+            .remove_entry(&entry);
+        Ok(())
+    }
+
+    /// The furthest that a special function can override a channel, in percent.
+    pub fn override_limit(&self) -> i32 {
+        if self.extended_limits() { 150 } else { 100 }
+    }
+
+    /// How many main screens the model has.
+    pub fn screens(&self) -> u8 {
+        let lines = self.lines();
+        let nodes = parse(&lines);
+        let count = find(&nodes, "screenData").map_or(0, |screens| screens.children.len());
+        count.clamp(1, u8::MAX.into()) as u8
+    }
+
     /// Takes over one part of another copy of the model, and nothing else. Use
     /// it to pass edits to and from the simulator's copy.
     pub fn replace_part(&mut self, part: Part, other: &Model) -> Result<(), Error> {
@@ -693,8 +747,8 @@ impl Model {
     /// Undoes what the radio does to every model that it saves. It replaces
     /// controls that it doesn't have with `NONE`, shortens names and drops
     /// settings that it doesn't know. `sent` is the model that the radio was
-    /// given. Mixes, input lines, outputs, flight modes, global variables and
-    /// logical switches that differ from it only in that way become what they were; those that a person
+    /// given. Mixes, input lines, outputs, flight modes, global variables,
+    /// logical switches and special functions that differ from it only in that way become what they were; those that a person
     /// changed on the radio stay changed.
     pub fn restore_lost_settings(&mut self, sent: &Model) {
         for block in &mut self.blocks {
@@ -956,6 +1010,8 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str) -> bool {
         global_variable::is_after_saving(sent, saved, entry)
     } else if sent.kind.key == LOGICAL_SWITCH_DATA.key {
         logical_switch::is_after_saving(sent, saved, entry)
+    } else if sent.kind.key == SPECIAL_FUNCTION_DATA.key {
+        special_function::is_after_saving(sent, saved, entry)
     } else {
         false
     }
