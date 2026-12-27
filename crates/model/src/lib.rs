@@ -4,8 +4,8 @@
 //!
 //! - [`Card`] opens an SD card folder and finds the selected model.
 //! - [`Model`] reads a model's mixes, inputs, outputs, curves, flight modes,
-//!   global variables, logical switches, special functions, timers and main
-//!   settings, edits them, and saves them without touching any other setting in the file.
+//!   global variables, logical switches, special functions, timers, main
+//!   settings and telemetry, edits them, and saves them without touching any other setting in the file.
 //! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text. Only
 //!   [`Card::select_for_simulator`] writes that file, on a temporary copy.
 //!
@@ -37,6 +37,7 @@ mod section;
 mod setup;
 mod special_function;
 mod storage;
+mod telemetry;
 mod text;
 mod timer;
 
@@ -92,6 +93,11 @@ pub use special_function::{
     Action, Adjustment, MAX_FILE_NAME_BYTES, MAX_HAPTIC_PATTERN, MAX_LOG_INTERVAL, MAX_REPEAT,
     MAX_TIMER, Module, PlainAction, Repeat, ResetTarget, SPECIAL_FUNCTIONS, Sound, SpecialFunction,
     SpecialFunctionEdit, TrainerControl,
+};
+pub use telemetry::{
+    BatteryCell, CLIMB_CENTERS, CLIMB_SPEEDS, COMBINED_SOURCES, Calculation, ClimbTones,
+    MAX_PRECISION, MAX_SENSOR_NAME_BYTES, MAX_SENSOR_NUMBER, MAX_SIGNAL_ALARM, Sensor,
+    SensorCombination, SensorEdit, SensorKind, SensorSource, TelemetryEdit, TelemetrySetup, Unit,
 };
 pub use timer::{
     COUNTDOWN_STARTS, CountdownSound, MAX_TIMER_START, TIMERS, Timer, TimerEdit, TimerMemory,

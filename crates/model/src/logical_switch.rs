@@ -132,6 +132,22 @@ pub enum Condition {
 }
 
 impl Condition {
+    /// Whether any of its sources or switches is the one asked for.
+    pub(crate) fn uses(
+        &self,
+        is_source: impl Fn(&Source) -> bool,
+        is_switch: impl Fn(&Switch) -> bool,
+    ) -> bool {
+        match self {
+            Condition::Number { source, .. } => is_source(source),
+            Condition::Sources { first, second, .. } => is_source(first) || is_source(second),
+            Condition::Switches { first, second, .. } => is_switch(first) || is_switch(second),
+            Condition::Sticky { on, off } => is_switch(on) || is_switch(off),
+            Condition::Edge { switch, .. } => is_switch(switch),
+            Condition::None | Condition::Timer { .. } | Condition::Unknown(_) => false,
+        }
+    }
+
     fn parse(function: &str, values: &str) -> Condition {
         let values = split_values(values);
         let value = |index: usize| values.get(index).copied().unwrap_or_default();

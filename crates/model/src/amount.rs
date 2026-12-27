@@ -81,7 +81,7 @@ pub(crate) fn source_after_saving(given: &Source, saved: &Source, radio: &RadioT
                         | SourceKind::Timer(_)
                 )
             }
-            _ => saved.is_none(),
+            _ => saved.is_none() || saved.is_empty(),
         }
 }
 

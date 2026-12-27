@@ -4,7 +4,7 @@ use crate::amount::{Amount, source_after_saving};
 use crate::curve::Curve;
 use crate::error::Error;
 use crate::item::{Item, ListKind, check_name};
-use crate::names::{Source, Support, Switch};
+use crate::names::{Source, Support, Switch, SwitchKind};
 use crate::radios::RadioType;
 use crate::text::Style;
 
@@ -313,7 +313,9 @@ pub(crate) fn is_after_saving(sent: &Item, saved: &Item, radio: &RadioType) -> b
 }
 
 pub(crate) fn switch_after_saving(given: &Switch, saved: &Switch, radio: &RadioType) -> bool {
-    given == saved || (saved.is_none() && given.support(radio) != Support::Available)
+    // It writes nothing for a sensor that it doesn't have.
+    let is_gone = saved.is_none() || matches!(&saved.kind, SwitchKind::Unknown(n) if n.is_empty());
+    given == saved || (is_gone && given.support(radio) != Support::Available)
 }
 
 /// Cuts a name like the radio does.
