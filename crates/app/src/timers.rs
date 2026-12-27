@@ -203,9 +203,8 @@ fn form(document: &Document, number: u8) -> Layout {
     let modes = form::with_current(modes.collect(), timer.mode, || mode_text(timer).into());
     let now = timer.mode;
     let mut rows = vec![vec![
-        Control::text("Name", timer.name.clone(), "", move |text| {
-            let name = form::name(text, radio.timer_name_bytes)?;
-            Ok(set(TimerEdit::Name(name)))
+        Control::name("Name", &timer.name, radio.timer_name_bytes, move |name| {
+            set(TimerEdit::Name(name))
         }),
         Control::choose("Mode", modes, &now, move |mode| {
             set(TimerEdit::Mode(mode.unwrap_or(TimerMode::Off)))

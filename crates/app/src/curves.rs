@@ -11,7 +11,7 @@ use crate::describe::{self, Described};
 use crate::document::Document;
 use crate::entry_form::{Action, Control, Drawing, Layout};
 use crate::entry_table::{Page, Row};
-use crate::form::{self, Choice};
+use crate::form::Choice;
 
 pub static PAGE: Page = Page {
     part: Part::Curves,
@@ -174,9 +174,8 @@ fn form(document: &Document, number: u8) -> Layout {
         .map(|count| Choice::new(format!("{count} points"), count));
     let chosen = curve.positions.is_some();
     let first = vec![
-        Control::text("Name", curve.name.clone(), "", move |text| {
-            let name = form::name(text, MAX_CURVE_NAME_BYTES)?;
-            Ok(set(CustomCurveEdit::Name(name)))
+        Control::name("Name", &curve.name, MAX_CURVE_NAME_BYTES, move |name| {
+            set(CustomCurveEdit::Name(name))
         }),
         Control::choose(
             "Type",

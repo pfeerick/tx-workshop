@@ -14,7 +14,8 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::transmitters::{self, MAX_NAME, Transmitter};
+use crate::form;
+use crate::transmitters::{self, MAX_NAME, NAME_LIMIT, Transmitter};
 use crate::workspace::sentence;
 
 pub enum FormEvent {
@@ -41,8 +42,7 @@ impl TransmitterForm {
         cx: &mut Context<Self>,
     ) -> TransmitterForm {
         let name = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(transmitter.name.clone())
+            form::text_state(transmitter.name.clone(), Some(NAME_LIMIT), window, cx)
                 .placeholder(transmitter.usual_name())
         });
         TransmitterForm {
@@ -144,6 +144,8 @@ impl Render for TransmitterForm {
             "Not known until you open it".into(),
             transmitters::radio_name,
         );
+        let name = Input::new(&self.name).small().aria_label("Name");
+        let name = form::paste_what_fits(name, &self.name, NAME_LIMIT);
         v_flex()
             .gap_4()
             .text_sm()
@@ -151,7 +153,7 @@ impl Render for TransmitterForm {
                 v_flex().gap_1().child(title("Name")).child(
                     div()
                         .debug_selector(|| "transmitter-name".into())
-                        .child(Input::new(&self.name).small().aria_label("Name")),
+                        .child(name),
                 ),
             )
             .child(v_flex().gap_1().child(title("Radio")).child(radio))

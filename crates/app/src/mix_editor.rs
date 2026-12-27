@@ -272,6 +272,14 @@ impl MixEditor {
     }
 
     fn combine_field(&self, first: bool, mix: &Mix, cx: &mut Context<Self>) -> gpui::Div {
+        // Whatever its setting says. That stays, because it counts again once
+        // another line goes above.
+        if first {
+            let text = div().h_6().child("Sets the value");
+            return labelled("Combine", text, cx)
+                .debug_selector(|| "sets-the-value".into())
+                .child(hint("This is the channel's first line.", cx));
+        }
         let ways = vec![
             ("Add".into(), Multiplex::Add),
             ("Multiply".into(), Multiplex::Multiply),
@@ -286,15 +294,7 @@ impl MixEditor {
                 this.set(cx, MixEdit::Multiplex(way));
             },
         );
-        let field = labelled("Combine with the lines above", group, cx);
-        if first {
-            field.child(hint(
-                "This is the channel's first line, so it always sets the value.",
-                cx,
-            ))
-        } else {
-            field
-        }
+        labelled("Combine with the lines above", group, cx)
     }
 }
 

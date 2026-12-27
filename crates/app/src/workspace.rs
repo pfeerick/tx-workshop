@@ -2400,6 +2400,48 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn a_name_takes_only_what_the_radio_can_have(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (main, cx) = open(&card, cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+        let paste = if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        };
+        let name = |cx: &mut VisualTestContext| {
+            document(&main, cx).read_with(cx, |document, _| {
+                document.model().flight_modes()[1].name.clone()
+            })
+        };
+        click("screen-Flight modes", cx);
+        click("flight-mode-1", cx);
+        type_in("field-Name", "", cx);
+        for letter in "Länding gear down".chars() {
+            cx.simulate_input(&letter.to_string());
+        }
+        assert_eq!(name(cx), "Lnding gea");
+        cx.simulate_keystrokes("backspace backspace backspace");
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("Höhe 12".into()));
+        cx.simulate_keystrokes(paste);
+        assert_eq!(name(cx), "Lnding Hhe");
+        // In place of what is selected.
+        type_in("field-Name", "Up", cx);
+        cx.simulate_keystrokes(paste);
+        assert_eq!(name(cx), "UpHhe 12");
+
+        // The same in the other kind of form.
+        show(&main, Screen::Outputs, cx);
+        click("output-1", cx);
+        type_in("field-Name", "", cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("Aileron left".into()));
+        cx.simulate_keystrokes(paste);
+        let output = document(&main, cx)
+            .read_with(cx, |document, _| document.model().outputs()[1].name.clone());
+        assert_eq!(output, "Ailero");
+    }
+
+    #[gpui::test]
     async fn edits_and_saves_the_logic(cx: &mut TestAppContext) {
         let card = TestCard::new();
         let original = card.read();

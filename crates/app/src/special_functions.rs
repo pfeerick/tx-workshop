@@ -594,8 +594,8 @@ fn settings(document: &Document, now: &Action, set: Set) -> Vec<Control> {
     };
     let file = |now: &str, make: Box<dyn Fn(String) -> Action>| {
         let set = set.clone();
-        Control::text("File", now.to_owned(), "", move |text| {
-            Ok(set(make(form::name(text.trim(), MAX_FILE_NAME_BYTES)?)))
+        Control::name("File", now, MAX_FILE_NAME_BYTES, move |name| {
+            set(make(name.trim().to_owned()))
         })
     };
     let script = |now: bool, make: Box<dyn Fn(bool) -> Action>| {

@@ -157,10 +157,12 @@ fn form(document: &Document, number: u8) -> Layout {
     };
     let mut rows = vec![
         vec![
-            Control::text("Name", variable.name.clone(), "", move |text| {
-                let name = form::name(text, MAX_GLOBAL_VARIABLE_NAME_BYTES)?;
-                Ok(set(GlobalVariableEdit::Name(name)))
-            }),
+            Control::name(
+                "Name",
+                &variable.name,
+                MAX_GLOBAL_VARIABLE_NAME_BYTES,
+                move |name| set(GlobalVariableEdit::Name(name)),
+            ),
             limit("Lowest", variable.min, GlobalVariableEdit::Min),
             limit("Highest", variable.max, GlobalVariableEdit::Max),
         ],
