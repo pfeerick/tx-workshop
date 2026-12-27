@@ -20,7 +20,7 @@ use crate::model::Model;
 use crate::module_setup::{ModuleEdit, ModuleSetup};
 use crate::names::{Position, SourceKind, Stick};
 use crate::preflight::{CheckEdit, CheckedSwitch};
-use crate::radio::{RadioSettings, order_of_channels};
+use crate::radio::{RadioSettings, numbered_model, order_of_channels};
 use crate::radios::{Hardware, RadioType};
 use crate::setup::SetupEdit;
 use crate::special_function::Module;
@@ -53,7 +53,10 @@ pub struct ModelCopy {
 impl Card {
     /// The name that the radio would give to a new model, such as `MODEL02`.
     pub fn next_model_name(&self) -> Result<String, Error> {
-        Ok(format!("MODEL{:02}", self.free_number()?))
+        let settings = self.radio_settings()?;
+        let number = self.free_number(&settings)?;
+        let first = first_number(&settings);
+        Ok(format!("MODEL{:02}", number + 1 - first))
     }
 
     /// Creates a model as the radio does: with an input for each stick, in the
@@ -70,7 +73,7 @@ impl Card {
         check_model_name(&new.name, radio)?;
         let version = settings.version().unwrap_or("3.1.0");
         let start = format!("semver: {version}\r\nheader: \r\n   name: \"\"\r\n");
-        let (file, path) = self.new_file()?;
+        let (file, path) = self.new_file(&settings)?;
         let mut model = Model::from_bytes(&path, start.into_bytes());
         model.edit_setup(SetupEdit::Name(new.name.clone()), radio)?;
         let sticks = sticks_in_order(settings.channel_order().unwrap_or(0), radio);
@@ -109,7 +112,7 @@ impl Card {
         check_model_name(&changes.name, hardware.radio)?;
         let source = self.model_path(file)?;
         let bytes = read_settled(&source)?;
-        let (new_file, path) = self.new_file()?;
+        let (new_file, path) = self.new_file(&settings)?;
         let mut model = Model::from_bytes(&path, bytes);
         let old_name = model.name();
         model.edit_setup(SetupEdit::Name(changes.name.clone()), hardware.radio)?;
@@ -174,18 +177,18 @@ impl Card {
     /// Brings back one of [`deleted_models`](Card::deleted_models). It gets its
     /// old number if that is still free. Returns the file's name.
     pub fn restore_model(&self, deleted: &str) -> Result<String, Error> {
-        self.settings_with_files()?;
+        let settings = self.settings_with_files()?;
         // Checks the name too.
         let name = self.model_path(deleted)?;
         let name = name.file_name().unwrap_or_default();
         let used = self.used_numbers()?;
         let stem = deleted.rsplit_once('.').map_or(deleted, |(stem, _)| stem);
         let stem = stem.split_once('-').map_or(stem, |(stem, _)| stem);
-        let number = match model_number(stem).filter(|number| !used.contains(number)) {
-            Some(number) => number,
-            None => self.free_number()?,
+        let old = model_number(stem).filter(|number| !used.contains(number));
+        let file = match old.and_then(|number| model_file(number, &settings)) {
+            Some(file) => file,
+            None => self.new_file(&settings)?.0,
         };
-        let file = format!("model{number}.yml");
         move_model(&self.deleted_folder().join(name), &self.model_path(&file)?)?;
         Ok(file)
     }
@@ -237,8 +240,7 @@ impl Card {
         read().into_iter().flatten().collect()
     }
 
-    /// The radio's settings, if it is one that names its selected model by its
-    /// file. Others number their models in another way.
+    /// The radio's settings, if they say which model is selected.
     fn settings_with_files(&self) -> Result<RadioSettings, Error> {
         let settings = self.radio_settings()?;
         match settings.selected_model() {
@@ -251,17 +253,20 @@ impl Card {
         self.models_folder().join(DELETED)
     }
 
-    fn new_file(&self) -> Result<(String, PathBuf), Error> {
-        let file = format!("model{}.yml", self.free_number()?);
+    fn new_file(&self, settings: &RadioSettings) -> Result<(String, PathBuf), Error> {
+        let number = self.free_number(settings)?;
+        let file = model_file(number, settings).ok_or(NO_ROOM)?;
         let path = self.model_path(&file)?;
         Ok((file, path))
     }
 
     /// The radio takes the lowest one too.
-    fn free_number(&self) -> Result<u32, Error> {
+    fn free_number(&self, settings: &RadioSettings) -> Result<u32, Error> {
         let used = self.used_numbers()?;
-        let free = (1..).find(|number| !used.contains(number));
-        free.ok_or(Error::BadValue("the card has no room for another model"))
+        let mut numbers = first_number(settings)..;
+        let free = numbers.find(|number| !used.contains(number));
+        free.filter(|number| model_file(*number, settings).is_some())
+            .ok_or(NO_ROOM)
     }
 
     /// The numbers of the models. One of a checklist without its model counts as
@@ -274,6 +279,24 @@ impl Card {
         };
         Ok(names.filter_map(number).collect())
     }
+}
+
+const NO_ROOM: Error = Error::BadValue("the card has no room for another model");
+
+/// The most models on a radio that numbers them.
+const NUMBERED_MODELS: u8 = 60;
+
+fn first_number(settings: &RadioSettings) -> u32 {
+    if settings.numbers_models() { 0 } else { 1 }
+}
+
+/// The name of the file with this number. `None` if the radio can't have it.
+fn model_file(number: u32, settings: &RadioSettings) -> Option<String> {
+    if settings.numbers_models() {
+        let number = u8::try_from(number).ok()?;
+        return (number < NUMBERED_MODELS).then(|| numbered_model(number));
+    }
+    Some(format!("model{number}.yml"))
 }
 
 /// The number in `model7`.

@@ -501,3 +501,90 @@ fn leaves_an_older_form_alone() {
     let empty = model(&format!("{NEW}switchWarningState: \"\"\n"));
     assert!(empty.problem(Part::Checks).is_none());
 }
+
+/// What the simulated GX12 did with these (2026-12-27).
+#[test]
+fn a_switch_can_be_a_button() {
+    let text_with = |switches: &str| format!("{NEW}customSwitches:\n{switches}");
+    let mut new = model(NEW);
+    let buttons = new.buttons(&GX12);
+    let switches: Vec<_> = buttons.iter().map(|button| button.switch).collect();
+    let (a, d) = (Some(SwitchLetter::A), Some(SwitchLetter::D));
+    assert_eq!(switches, [None, None, None, None, None, None, d, a]);
+    let usual = &buttons[7];
+    assert_eq!((usual.number, usual.kind), (8, Some(ButtonKind::Radio)));
+    assert_eq!(
+        (usual.group, usual.start),
+        (Some(0), Some(ButtonStart::Previous))
+    );
+    // The radio writes them all out, which changes nothing.
+    let written = "   SA:\n      name: \"\"\n      type: GLOBAL\n      group: 0\n      \
+                   start: START_PREVIOUS\n      state: 1\n";
+    assert_eq!(model(&text_with(written)).differences(&new), []);
+
+    let kind = ButtonEdit::Kind(ButtonKind::TwoPositions);
+    new.edit_button(8, kind.clone(), &GX12).unwrap();
+    new.edit_button(8, ButtonEdit::Start(ButtonStart::On), &GX12)
+        .unwrap();
+    new.edit_button(8, ButtonEdit::Name("Arm".into()), &GX12)
+        .unwrap();
+    assert!(new.edit_button(9, kind.clone(), &GX12).is_err());
+    assert!(model(NEW).edit_button(8, kind, &T15).is_err());
+    let written = text(&new);
+    assert!(written.contains("   SA:\n      type: 2POS\n"), "{written}");
+    assert_eq!(model(&written).buttons(&GX12), new.buttons(&GX12));
+
+    // The model's name for it wins over the radio's, unless it says to use that.
+    let radio = b"board: t15\nswitchConfig:\n   SA:\n      name: \"Old\"\n";
+    let radio = RadioSettings::from_bytes(radio);
+    let name = |model: &Model| {
+        let names = model.source_names(radio.names());
+        names
+            .get(&SourceKind::Switch(SwitchLetter::A))
+            .map(str::to_owned)
+    };
+    assert_eq!(name(&new).as_deref(), Some("Arm"));
+    new.edit_button(8, ButtonEdit::Kind(ButtonKind::Radio), &GX12)
+        .unwrap();
+    assert_eq!(name(&new).as_deref(), Some("Old"));
+}
+
+/// A simulated GX12 cut these names off like this (2026-12-27).
+#[test]
+fn radios_without_colour_cut_names_off() {
+    let sent = "limitData:\n   0:\n      name: \"ABCDEF\"\ninputNames:\n   0:\n      val: \
+                \"ABCD\"\nflightModeData:\n   1:\n      name: \"ABCDEFGHIJ\"\n";
+    let saved = sent
+        .replace("ABCDEFGHIJ", "ABCDEF")
+        .replace("\"ABCDEF\"\ninput", "\"ABCD\"\ninput")
+        .replace("\"ABCD\"\nflight", "\"ABC\"\nflight");
+    let mut restored = model(&saved);
+    restored.restore_lost_settings(&model(sent), &GX12);
+    assert_eq!(restored.differences(&model(sent)), []);
+    let mut other = model(&saved);
+    other.restore_lost_settings(&model(sent), &T15);
+    assert_ne!(other.differences(&model(sent)), []);
+
+    let mut modes = model(NEW);
+    let name = FlightModeEdit::Name("Landing".into());
+    assert!(modes.edit_flight_mode(1, name.clone(), &GX12).is_err());
+    modes.edit_flight_mode(1, name, &T15).unwrap();
+}
+
+/// The simulated GX12 did nothing with the second line (2026-12-27).
+#[test]
+fn a_mix_without_a_source_can_stop_the_others() {
+    let mixes = |first: &str| {
+        let lines = format!(" -\n   srcRaw: {first}\n -\n   destCh: 1\n   srcRaw: MAX\n");
+        model(&format!("mixData:\n{lines}"))
+    };
+    for source in ["NONE", "P3"] {
+        let unreached = mixes(source).unreached_mixes(&GX12);
+        assert_eq!(unreached.len(), 1, "{source}");
+        assert_eq!(unreached[0].channel, Some(1));
+        assert_eq!(mixes(source).unreached_mixes(&T15), []);
+    }
+    for source in ["P2", "gv(14)", "tele(59)"] {
+        assert_eq!(mixes(source).unreached_mixes(&GX12), [], "{source}");
+    }
+}

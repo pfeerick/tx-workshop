@@ -32,7 +32,7 @@ use crate::module_setup::{
 };
 use crate::module_type::ModuleType;
 use crate::names::{
-    MOST_GLOBAL_VARIABLES, MOST_SENSORS, Reading, Source, SourceKind, SourceNames, Switch,
+    MOST_GLOBAL_VARIABLES, MOST_SENSORS, Reading, Source, SourceKind, SourceNames, Support, Switch,
     SwitchKind,
 };
 use crate::output::{EXTENDED_LIMITS, OUTPUTS, Output, OutputEdit};
@@ -385,7 +385,7 @@ impl Model {
         if in_use(&["trainerData", "mode"], "OFF") {
             kinds.extend((0..16).map(SourceKind::Trainer));
         }
-        if in_use(&["swashR", "type"], "TYPE_NONE") {
+        if hardware.radio.has_helicopter && in_use(&["swashR", "type"], "TYPE_NONE") {
             kinds.extend((1..=3).map(SourceKind::Cyclic));
         }
         kinds.into_iter().map(Source::from).collect()
@@ -445,7 +445,11 @@ impl Model {
             .filter_map(|(button, kind)| (kind == "GLOBAL").then_some(button))
             .collect();
         let mut names = radio.clone();
-        names.retain(|source| !matches!(source, SourceKind::Button(_)) || global.contains(source));
+        let own: Vec<_> = in_buttons("type").map(|(button, _)| button).collect();
+        names.retain(|source| {
+            let is_set_up = matches!(source, SourceKind::Button(_)) || own.contains(source);
+            !is_set_up || global.contains(source)
+        });
         names.extend(in_buttons("name").filter(|(button, _)| !global.contains(button)));
         names.extend(numbered("inputNames", "val", 32, SourceKind::Input));
         names.extend(numbered("limitData", "name", 32, SourceKind::Channel));
@@ -470,6 +474,24 @@ impl Model {
     /// The mixes in channel order.
     pub fn mixes(&self) -> Vec<Mix> {
         self.list(&MIXES).items.iter().map(Mix::read).collect()
+    }
+
+    /// The mixes that never do anything on this radio, because one before them
+    /// has no source, or a control that the radio doesn't have. Radios without colour
+    /// stop there. Other radios only skip that one.
+    pub fn unreached_mixes(&self, radio: &RadioType) -> Vec<Mix> {
+        let mut mixes = self.mixes();
+        let is_empty = |source: &Source| match source.kind {
+            SourceKind::None => true,
+            // It makes something else of these.
+            SourceKind::GlobalVariable(_) | SourceKind::Telemetry { .. } => false,
+            _ => source.support(radio) == Support::Missing,
+        };
+        let stop = mixes.iter().position(|mix| is_empty(&mix.source));
+        match stop {
+            Some(stop) if !radio.has_colour_screen => mixes.split_off(stop + 1),
+            _ => Vec::new(),
+        }
     }
 
     pub fn mix(&self, id: MixId) -> Option<Mix> {
@@ -860,7 +882,7 @@ impl Model {
             override_channel: self.override_limit(),
             screens: self.screens(),
             sensors: radio.sensors,
-            buttons: radio.buttons,
+            buttons: radio.button_count(),
             variables: variables.iter().map(GlobalVariable::limits).collect(),
         };
         edit.apply(self.section_mut(&SPECIAL_FUNCTION_DATA), number, &limits)
@@ -951,7 +973,8 @@ impl Model {
         |kind, path| self.section(kind).get(path)
     }
 
-    /// The buttons that a model sets up for itself, SW1 first.
+    /// The buttons that a model sets up for itself, SW1 first. The GX12's SD and
+    /// SA come last.
     pub fn buttons(&self, radio: &RadioType) -> Vec<Button> {
         button::read(self.section(&BUTTON_DATA), radio)
     }
@@ -1521,7 +1544,7 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &R
     } else if sent.kind.key == SWITCH_CHECKS.key {
         return preflight::is_lost(sent, saved, entry, radio);
     } else if sent.kind.key == BUTTON_DATA.key {
-        return button::is_after_saving(sent, saved, entry);
+        return button::is_after_saving(sent, saved, entry, radio);
     } else if sent.kind.key == TRAINER_DATA.key {
         return trainer::is_after_saving(sent, saved, entry);
     }
@@ -1533,7 +1556,7 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &R
         output::is_after_saving(&read(sent), &read(saved), radio)
     } else if sent.kind.key == INPUT_NAMES.key {
         let mut name = sent.get(&[entry, "val"]);
-        shorten(&mut name, MAX_INPUT_NAME_BYTES);
+        shorten(&mut name, radio.input_name_bytes);
         name == saved.get(&[entry, "val"])
     } else if sent.kind.key == CURVE_DATA.key {
         custom_curve::is_after_saving(sent, saved, entry)

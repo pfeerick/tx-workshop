@@ -175,7 +175,8 @@ impl Output {
 /// One change to one setting of an output channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OutputEdit {
-    /// Up to [`MAX_NAME_BYTES`] letters.
+    /// Up to [`RadioType::channel_name_bytes`] letters. The radio cuts off the
+    /// rest.
     Name(String),
     /// From -100% to 0%, or from -150% with extended limits.
     Min(Limit),
@@ -298,7 +299,7 @@ impl OutputEdit {
 /// them without anyone having changed them.
 pub(crate) fn is_after_saving(sent: &Output, saved: &Output, radio: &RadioType) -> bool {
     let mut given = sent.clone();
-    shorten(&mut given.name, MAX_NAME_BYTES);
+    shorten(&mut given.name, radio.channel_name_bytes);
     if !given.min.is_after_saving(&saved.min, radio)
         || !given.max.is_after_saving(&saved.max, radio)
         || !given.subtrim.is_after_saving(&saved.subtrim, radio)
