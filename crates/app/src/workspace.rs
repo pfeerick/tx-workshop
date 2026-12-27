@@ -1998,6 +1998,7 @@ pub(crate) mod tests {
                     cards: "/no/such/folder/cards".into(),
                     transmitters: "/no/such/folder/transmitters.txt".into(),
                     windows: "/no/such/folder/windows.txt".into(),
+                    zoom: "/no/such/folder/zoom.txt".into(),
                 });
             }
             crate::app::set_up(cx);
@@ -2262,6 +2263,7 @@ pub(crate) mod tests {
                 cards: place.join("cards"),
                 transmitters: list.clone(),
                 windows: place.join("windows.txt"),
+                zoom: place.join("zoom.txt"),
             });
         });
         let card = TestCard::new();

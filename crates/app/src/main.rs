@@ -50,6 +50,7 @@ mod transmitter_form;
 mod transmitters;
 mod window_place;
 mod workspace;
+mod zoom;
 
 use std::borrow::Cow;
 
