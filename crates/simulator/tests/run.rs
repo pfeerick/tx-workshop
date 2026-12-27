@@ -123,6 +123,17 @@ fn stopping_saves_and_the_radio_can_start_again() {
 }
 
 #[test]
+fn a_radio_that_fills_a_card_saves_before_it_ends() {
+    let card = card();
+    fs::create_dir(card.path().join("RADIO")).unwrap();
+    fs::write(card.path().join("RADIO/radio.yml"), "board: x").unwrap();
+    fs::write(card.path().join("MODELS/model1.yml"), "header:").unwrap();
+    card.let_radio_fill(&STAND_IN).unwrap();
+    let saved = fs::read_to_string(card.path().join("MODELS/saved.txt"));
+    assert_eq!(saved.unwrap(), "saved by the stand-in");
+}
+
+#[test]
 fn a_card_with_settings_gets_no_defaults() {
     let card = card();
     fs::create_dir(card.path().join("RADIO")).unwrap();

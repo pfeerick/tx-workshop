@@ -576,9 +576,22 @@ fn stick_mode(_: &File, text: &str) -> Option<String> {
     choose(text, 0, &modes)
 }
 
-/// The orders are listed as in a dictionary whose alphabet is R, E, T, A.
-fn channel_order(_: &File, text: &str) -> Option<String> {
-    let mut rest = usize::try_from(number(text)?).ok().filter(|n| *n < 24)?;
+fn channel_order(file: &File, text: &str) -> Option<String> {
+    order_of_channels(text.parse().ok()?, file.radio)
+}
+
+/// The order of the sticks on the first channels. The orders are listed as in a
+/// dictionary whose alphabet is R, E, T, A.
+pub(crate) fn order_of_channels(number: u8, radio: &RadioType) -> Option<String> {
+    if radio.is_for_cars() {
+        return ["ST, TH", "TH, ST"]
+            .get(usize::from(number))
+            .map(|order| (*order).to_owned());
+    }
+    let mut rest = usize::from(number);
+    if rest >= 24 {
+        return None;
+    }
     let mut letters = vec!['R', 'E', 'T', 'A'];
     let mut order = String::new();
     for block in [6, 2, 1, 1] {
@@ -679,17 +692,31 @@ fn words(name: &str) -> String {
 /// The contents of a `radio.yml` with another model selected. Leaves out its
 /// `checksum`, which would no longer match.
 pub(crate) fn with_selected_model(bytes: &[u8], file: &str) -> Vec<u8> {
-    const SELECTED: &str = "currModelFilename";
+    with_lines(bytes, &[("currModelFilename", encode(file, true))])
+}
+
+/// The same with other settings that are single words or numbers.
+pub(crate) fn with_settings(bytes: &[u8], settings: &[(&str, &str)]) -> Vec<u8> {
+    let settings = settings.iter();
+    let encoded: Vec<_> = settings
+        .map(|(key, value)| (*key, encode(value, false)))
+        .collect();
+    with_lines(bytes, &encoded)
+}
+
+fn with_lines(bytes: &[u8], settings: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let mut lines = split_lines(bytes);
     let nodes = parse(&lines);
     let ending = lines.first().map_or("\n", |line| line.ending);
-    let line = Line {
-        text: [SELECTED.as_bytes(), b": ", &encode(file, true)].concat(),
-        ending,
-    };
-    match find(&nodes, SELECTED) {
-        Some(node) => lines[node.line] = line,
-        None => lines.push(line),
+    for (key, value) in settings {
+        let line = Line {
+            text: [key.as_bytes(), b": ", value].concat(),
+            ending,
+        };
+        match find(&nodes, key) {
+            Some(node) => lines[node.line] = line,
+            None => lines.push(line),
+        }
     }
     if let Some(checksum) = find(&nodes, "checksum") {
         lines.remove(checksum.line);
