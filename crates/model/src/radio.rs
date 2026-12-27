@@ -5,6 +5,7 @@
 use std::fmt;
 
 use crate::names::{Source, SourceKind, SourceNames};
+use crate::page::Page;
 use crate::radios::{Hardware, OtherSettings, RadioType, T15};
 use crate::text::{Line, Node, encode, find, in_each, join_lines, parse, split_lines};
 
@@ -71,6 +72,7 @@ pub struct RadioSettings {
     version: Option<String>,
     stick_mode: Option<u8>,
     channel_order: Option<u8>,
+    hidden_pages: Vec<Page>,
     names: SourceNames,
     hardware: Hardware,
 }
@@ -153,6 +155,9 @@ impl RadioSettings {
             stick_mode: text("stickMode")
                 .and_then(|mode| mode.parse().ok())
                 .filter(|mode| *mode < 4),
+            hidden_pages: (Page::ALL.into_iter())
+                .filter(|page| text(page.setting().key).as_deref() == Some("1"))
+                .collect(),
             channel_order: text("templateSetup").and_then(|order| order.parse().ok()),
             names: SourceNames::new(
                 radio,
@@ -219,6 +224,11 @@ impl RadioSettings {
     /// What the sticks control, from 0 for mode 1 to 3 for mode 4.
     pub fn stick_mode(&self) -> Option<u8> {
         self.stick_mode
+    }
+
+    /// Whether the radio hides a page of the models that leave it to the radio.
+    pub fn hides(&self, page: Page) -> bool {
+        self.hidden_pages.contains(&page)
     }
 
     /// The order of the sticks on the first channels of a new model: a place in
