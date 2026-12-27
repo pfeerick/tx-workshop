@@ -34,6 +34,7 @@ use crate::entry_table::EntryTable;
 use crate::input_table::InputTable;
 use crate::mix_table::MixTable;
 use crate::model_picker::ModelList;
+use crate::models::{self, Action, CardChange, CardModels, ModelForm};
 use crate::new_transmitter::{NewEvent, NewTransmitterForm};
 use crate::output_table::OutputTable;
 use crate::parts;
@@ -68,6 +69,8 @@ enum Next {
         /// The transmitter that the person chose to open.
         transmitter: Option<Transmitter>,
     },
+    /// Make a new model, and open it.
+    Change(CardChange),
     Quit,
 }
 
@@ -91,6 +94,7 @@ enum Screen {
     LogicalSwitches,
     SpecialFunctions,
     Telemetry,
+    Models,
     Settings,
 }
 
@@ -131,7 +135,13 @@ const SCREENS: [(&str, &[(&str, Screen)]); 4] = [
             ("Telemetry", Screen::Telemetry),
         ],
     ),
-    ("Radio", &[("Radio settings", Screen::Settings)]),
+    (
+        "Radio",
+        &[
+            ("Models", Screen::Models),
+            ("Radio settings", Screen::Settings),
+        ],
+    ),
 ];
 
 /// Next to the simulator in a small window, a table scrolls sideways.
@@ -203,7 +213,7 @@ struct Open {
     card: Card,
     settings: Entity<SettingsView>,
     board: Option<String>,
-    models: Vec<ModelEntry>,
+    models: CardModels,
     /// The model that is selected on the radio.
     selected: Option<String>,
     /// The model that the person chose, if it isn't that one.
@@ -226,7 +236,7 @@ struct Question {
 /// Everything read from a card.
 struct Contents {
     card: Card,
-    models: Vec<ModelEntry>,
+    models: CardModels,
     chosen: Option<String>,
     settings: RadioSettings,
     model: Result<Model, Error>,
@@ -245,8 +255,7 @@ impl Contents {
             .and_then(|file| card.model_path(file))
             .and_then(Model::open);
         Ok(Contents {
-            // The open model can be read even if the list can't.
-            models: card.models().unwrap_or_default(),
+            models: CardModels::read(&card, &settings),
             card,
             chosen,
             settings,
@@ -276,6 +285,8 @@ pub struct MainWindow {
     transmitters: Vec<transmitters::Entry>,
     /// The form for one of them, while it is open.
     transmitter_form: Option<Subscription>,
+    /// The form for a new model, while it is open.
+    model_form: Option<Subscription>,
     /// Something changed on the card that will matter when saving.
     notice: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -321,6 +332,7 @@ impl MainWindow {
             picker: None,
             transmitters: Vec::new(),
             transmitter_form: None,
+            model_form: None,
             notice: None,
             _subscriptions: subscriptions,
         };
@@ -533,8 +545,122 @@ impl MainWindow {
                 model,
                 transmitter,
             } => self.load(folder, model, transmitter, window, cx),
+            Next::Change(change) => self.change_card(change, window, cx),
             Next::Quit => cx.quit(),
         }
+    }
+
+    /// Does what the person asks for on the Models screen.
+    pub fn model_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            Action::New => self.make_model(None, window, cx),
+            Action::Copy(entry) => self.make_model(Some(entry), window, cx),
+            Action::Open(file) => self.open_model(file, window, cx),
+            Action::Restore(file) => self.change_card(CardChange::Restore(file), window, cx),
+            Action::Delete(entry) => {
+                let Some(open) = &self.open else { return };
+                let is_open = open.file(cx).as_ref() == Some(&entry.file);
+                let has_changes = is_open && self.has_changes(cx);
+                let (title, detail) = models::delete_question(&entry, has_changes);
+                let buttons = [PromptButton::new("Delete"), PromptButton::cancel("Cancel")];
+                let level = PromptLevel::Warning;
+                let answer = window.prompt(level, &title, Some(&detail), &buttons, cx);
+                cx.spawn_in(window, async move |this, cx| {
+                    let answer = answer.await;
+                    this.update_in(cx, |this, window, cx| {
+                        if answer == Ok(0) {
+                            this.change_card(CardChange::Delete(entry.file), window, cx);
+                        }
+                    })
+                })
+                .detach_and_log_err(cx);
+            }
+        }
+    }
+
+    /// Shows the form for a new model, or for a copy of `source`.
+    fn make_model(
+        &mut self,
+        source: Option<ModelEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else { return };
+        let card = open.models.clone();
+        let form = cx.new(|cx| ModelForm::new(&card, source, window, cx));
+        let title = SharedString::from(form.read(cx).title());
+        let done = |this: &mut MainWindow,
+                    _: &Entity<ModelForm>,
+                    event: &models::FormEvent,
+                    window: &mut Window,
+                    cx: &mut Context<Self>| {
+            window.close_dialog(cx);
+            this.model_form = None;
+            if let models::FormEvent::Done(change) = event {
+                // The new model opens in place of this one, and a copy is made
+                // from the file.
+                let next = Next::Change(change.clone());
+                if this.may_leave(next.clone(), window, cx) {
+                    this.go(next, window, cx);
+                }
+            }
+        };
+        self.model_form = Some(cx.subscribe_in(&form, window, done));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog.title(title.clone()).w(px(440.)).child(form.clone())
+        });
+    }
+
+    /// Changes which models are on the card.
+    fn change_card(&mut self, change: CardChange, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.loading {
+            let text = "The card is busy. Try again in a moment.";
+            window.push_notification(Notification::info(text), cx);
+            return;
+        }
+        let Some(open) = &self.open else { return };
+        let (card, open_file) = (open.card.clone(), open.file(cx));
+        // Nothing else touches the card's files until this is done.
+        self.saving = true;
+        self.changes += 1;
+        cx.notify();
+        let folder = card.folder().to_owned();
+        let work = cx.background_spawn(async move {
+            // The model to open, or `None` to keep the open one.
+            Ok(match change {
+                CardChange::Create(new) => Some(Some(card.create_model(&new)?)),
+                CardChange::Copy(file, changes) => Some(Some(card.copy_model(&file, &changes)?)),
+                CardChange::Delete(file) => {
+                    card.delete_model(&file)?;
+                    (open_file == Some(file)).then_some(None)
+                }
+                CardChange::Restore(file) => {
+                    card.restore_model(&file)?;
+                    None
+                }
+            })
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let done: Result<_, Error> = work.await;
+            this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                cx.notify();
+                match done {
+                    Ok(Some(model)) => {
+                        if model.is_some() {
+                            this.screen = Screen::Name;
+                        }
+                        this.load(folder, model, None, window, cx);
+                    }
+                    Ok(None) => this.look_for_changes(window, cx),
+                    Err(error) => {
+                        let text = sentence(&error);
+                        window.push_notification(Notification::error(text).autohide(false), cx);
+                    }
+                }
+            })
+        })
+        .detach_and_log_err(cx);
     }
 
     fn choose_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1491,7 +1617,7 @@ impl MainWindow {
                             .label(label)
                             .accessibility_label("Choose a model")
                             .dropdown_caret(true)
-                            .disabled(open.models.is_empty())
+                            .disabled(open.models.models.is_empty())
                             .on_click(|_, _, _| {}),
                     )
                     .content(move |_, _, _| {
@@ -1508,7 +1634,7 @@ impl MainWindow {
     fn show_picker(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.picker = (self.open.as_ref()).filter(|_| shown).map(|open| {
             let list = ModelList::new(
-                open.models.clone(),
+                open.models.models.clone(),
                 open.file(cx),
                 open.selected.clone(),
                 cx.entity().downgrade(),
@@ -1751,6 +1877,11 @@ impl Render for MainWindow {
         let content = match (&self.open, self.screen) {
             (None, _) => self.welcome(cx).into_any_element(),
             (Some(open), Screen::Settings) => open.settings.clone().into_any_element(),
+            (Some(open), Screen::Models) => {
+                let file = open.file(cx);
+                models::screen(&open.models, file.as_deref(), open.selected.as_deref(), cx)
+                    .into_any_element()
+            }
             (Some(open), screen) => match &open.model {
                 Ok(model) => match model.table(screen) {
                     Some(table) => table.view(),
@@ -1851,7 +1982,7 @@ pub fn sentence(error: &Error) -> SharedString {
 #[cfg(test)]
 pub(crate) mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
-    use tx_workshop_model::{Amount, Limit, MixEdit, OutputEdit};
+    use tx_workshop_model::{Amount, Limit, MixEdit, OutputEdit, SetupEdit};
 
     use super::*;
     use crate::session::Places;
@@ -2049,6 +2180,75 @@ pub(crate) mod tests {
         assert!(cx.has_pending_prompt());
         assert_eq!(open_file(&main, cx), "model1.yml");
         assert_eq!(weights(&main, cx)[0], "20%");
+    }
+
+    #[gpui::test]
+    async fn creates_copies_deletes_and_restores_models(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let first = card.read();
+        let (main, cx) = open(&card, cx);
+        show(&main, Screen::Models, cx);
+        // The only one is selected on the radio, so it can't be deleted.
+        click("delete-model1.yml", cx);
+        assert!(!cx.has_pending_prompt());
+
+        click("new-model", cx);
+        type_in("model-name", "Wing", cx);
+        click("make-model", cx);
+        assert!(!has_dialog(cx));
+        assert_eq!(open_file(&main, cx), "model2.yml");
+        let name = |cx: &mut VisualTestContext| {
+            document(&main, cx).read_with(cx, |document, _| document.model().name())
+        };
+        assert_eq!(name(cx), "Wing");
+
+        // A copy of the open model first asks about its changes.
+        let edit = SetupEdit::Name("Wing 2".into());
+        document(&main, cx).update(cx, |document, _| {
+            let radio = document.hardware().radio;
+            document
+                .edit(|model| model.edit_setup(edit, radio))
+                .unwrap();
+        });
+        show(&main, Screen::Models, cx);
+        click("copy-model2.yml", cx);
+        click("reset-values", cx);
+        click("make-model", cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+        assert_eq!(open_file(&main, cx), "model3.yml");
+        let copied = |file: &str| {
+            let path = card.folder.join("MODELS").join(file);
+            std::fs::read_to_string(path).unwrap()
+        };
+        assert!(copied("model2.yml").contains("Wing 2"));
+        assert!(copied("model3.yml").contains("Wing"));
+
+        // Deleting the open one goes back to the one on the radio.
+        show(&main, Screen::Models, cx);
+        click("delete-model3.yml", cx);
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(open_file(&main, cx), "model3.yml");
+        click("delete-model3.yml", cx);
+        cx.simulate_prompt_answer("Delete");
+        cx.run_until_parked();
+        assert_eq!(open_file(&main, cx), "model1.yml");
+        click("delete-model2.yml", cx);
+        cx.simulate_prompt_answer("Delete");
+        cx.run_until_parked();
+        let files = |cx: &mut VisualTestContext| {
+            main.read_with(cx, |main, _| {
+                let models = main.open.as_ref().unwrap().models.models.iter();
+                models.map(|entry| entry.file.clone()).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(files(cx), ["model1.yml"]);
+        click("restore-model3.yml", cx);
+        assert_eq!(files(cx), ["model1.yml", "model3.yml"]);
+        assert_eq!(open_file(&main, cx), "model1.yml");
+        assert_eq!(card.read(), first);
     }
 
     #[gpui::test]
