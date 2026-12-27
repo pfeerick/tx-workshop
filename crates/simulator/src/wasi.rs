@@ -13,7 +13,9 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt, SystemTimeSpec};
+use cap_fs_ext::{
+    DirEntryExt, DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt, SystemTimeSpec,
+};
 use cap_std::fs::{Dir, File, FileType, Metadata, OpenOptions};
 use wasmtime::{Caller, Linker};
 
@@ -302,7 +304,8 @@ fn list(dir: &Dir) -> Result<Vec<Listed>, Errno> {
         };
         listing.push(Listed {
             name,
-            inode: entry.metadata().map_or(0, |metadata| metadata.ino()),
+            // On Windows, the entry's plain metadata has no file number.
+            inode: entry.full_metadata().map_or(0, |metadata| metadata.ino()),
             kind: entry.file_type().map_or(0, kind_number),
         });
     }
@@ -876,4 +879,264 @@ pub fn add_to_linker(linker: &mut Linker<ThreadState>) -> wasmtime::Result<()> {
         Errno::Invalid
     ));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use wasmtime::{Config, Engine, MemoryType, SharedMemory, Store, Val};
+
+    use super::*;
+    use crate::host::{self, Shared};
+
+    const OK: i32 = 0;
+    const NAME: u32 = 0x100;
+    const OTHER_NAME: u32 = 0x200;
+    const RESULT: u32 = 0x300;
+    const LIST: u32 = 0x400;
+    const DATA: u32 = 0x1000;
+
+    /// Calls the functions as the module would, on a real folder.
+    struct Guest {
+        store: Store<ThreadState>,
+        linker: Linker<ThreadState>,
+        memory: GuestMemory,
+    }
+
+    impl Guest {
+        fn new(card: &Path) -> Self {
+            let mut config = Config::new();
+            config.shared_memory(true).epoch_interruption(true);
+            let engine = Engine::new(&config).unwrap();
+            let memory = SharedMemory::new(&engine, MemoryType::shared(1, 1).unwrap()).unwrap();
+            let memory = GuestMemory(memory);
+            let dir = Dir::open_ambient_dir(card, cap_std::ambient_authority()).unwrap();
+            let (commands, _) = std::sync::mpsc::channel();
+            let (events, _) = std::sync::mpsc::channel();
+            let shared = Arc::new(Shared::new(
+                engine.clone(),
+                memory.clone(),
+                Wasi::new(dir, "/card"),
+                commands,
+                events,
+            ));
+            let mut linker = Linker::new(&engine);
+            add_to_linker(&mut linker).unwrap();
+            Self {
+                store: host::new_store(&shared),
+                linker,
+                memory,
+            }
+        }
+
+        fn call(&mut self, name: &str, arguments: &[Val]) -> i32 {
+            let function = self
+                .linker
+                .get(&mut self.store, MODULE, name)
+                .map(|function| function.into_func().unwrap())
+                .unwrap();
+            let mut results = [Val::I32(-1)];
+            function
+                .call(&mut self.store, arguments, &mut results)
+                .unwrap();
+            results[0].unwrap_i32()
+        }
+
+        fn put(&self, address: u32, text: &str) -> (Val, Val) {
+            self.memory.write(address, text.as_bytes()).unwrap();
+            (int(address), int(text.len() as u32))
+        }
+
+        /// Opens a file for reading and writing.
+        fn open(&mut self, name: &str, open_flags: u32, fd_flags: u32) -> Result<u32, i32> {
+            let (name, length) = self.put(NAME, name);
+            let rights = Val::I64((1 << 1) | (1 << 6));
+            let result = self.call(
+                "path_open",
+                &[
+                    int(CARD_FD),
+                    int(1),
+                    name,
+                    length,
+                    int(open_flags),
+                    rights,
+                    rights,
+                    int(fd_flags),
+                    int(RESULT),
+                ],
+            );
+            if result == OK {
+                Ok(self.memory.read_u32(RESULT).unwrap())
+            } else {
+                Err(result)
+            }
+        }
+
+        fn write(&mut self, fd: u32, text: &str) {
+            self.put(DATA, text);
+            self.memory.write_u32(LIST, DATA).unwrap();
+            self.memory.write_u32(LIST + 4, text.len() as u32).unwrap();
+            let arguments = [int(fd), int(LIST), int(1), int(RESULT)];
+            assert_eq!(self.call("fd_write", &arguments), OK);
+            assert_eq!(self.memory.read_u32(RESULT).unwrap(), text.len() as u32);
+        }
+
+        fn read(&mut self, fd: u32) -> String {
+            self.memory.write_u32(LIST, DATA).unwrap();
+            self.memory.write_u32(LIST + 4, 1000).unwrap();
+            let arguments = [int(fd), int(LIST), int(1), int(RESULT)];
+            assert_eq!(self.call("fd_read", &arguments), OK);
+            let length = self.memory.read_u32(RESULT).unwrap();
+            String::from_utf8(self.memory.read(DATA, length as usize).unwrap()).unwrap()
+        }
+
+        fn close(&mut self, fd: u32) {
+            assert_eq!(self.call("fd_close", &[int(fd)]), OK);
+        }
+
+        /// The kind and size that a stat function wrote.
+        fn stat(&self) -> (u8, u32) {
+            let kind = self.memory.read(DATA + 16, 1).unwrap()[0];
+            (kind, self.memory.read_u32(DATA + 32).unwrap())
+        }
+    }
+
+    fn int(value: u32) -> Val {
+        Val::I32(value as i32)
+    }
+
+    #[test]
+    fn files_are_written_read_and_measured() {
+        let card = tempfile::tempdir().unwrap();
+        let mut guest = Guest::new(card.path());
+        assert_eq!(guest.open("a.yml", 0, 0), Err(Errno::NoEntry as i32));
+
+        let fd = guest.open("a.yml", 1 | 8, 0).unwrap();
+        guest.write(fd, "hello");
+        assert_eq!(guest.call("fd_filestat_get", &[int(fd), int(DATA)]), OK);
+        assert_eq!(guest.stat(), (4, 5));
+        let start = [int(fd), Val::I64(1), int(0), int(RESULT)];
+        assert_eq!(guest.call("fd_seek", &start), OK);
+        assert_eq!(guest.read(fd), "ello");
+        guest.close(fd);
+        assert_eq!(guest.call("fd_close", &[int(fd)]), Errno::BadFd as i32);
+
+        let fd = guest.open("a.yml", 0, 1).unwrap();
+        guest.write(fd, " again");
+        guest.close(fd);
+        let text = std::fs::read_to_string(card.path().join("a.yml")).unwrap();
+        assert_eq!(text, "hello again");
+
+        let fd = guest.open("a.yml", 8, 0).unwrap();
+        assert_eq!(guest.read(fd), "");
+        guest.close(fd);
+    }
+
+    #[test]
+    fn folders_are_listed_in_pieces() {
+        let card = tempfile::tempdir().unwrap();
+        std::fs::create_dir(card.path().join("MODELS")).unwrap();
+        for number in 0..20 {
+            std::fs::write(card.path().join(format!("MODELS/model{number:02}.yml")), "").unwrap();
+        }
+        let mut guest = Guest::new(card.path());
+        let fd = guest.open("MODELS", 2, 0).unwrap();
+        let size = 200;
+        let mut names = Vec::new();
+        let mut cookie = 0;
+        loop {
+            let arguments = [int(fd), int(DATA), int(size), Val::I64(cookie), int(RESULT)];
+            assert_eq!(guest.call("fd_readdir", &arguments), OK);
+            let used = guest.memory.read_u32(RESULT).unwrap() as usize;
+            let bytes = guest.memory.read(DATA, used).unwrap();
+            let mut rest = &bytes[..];
+            // The last entry may be cut off, and is read again.
+            while rest.len() >= 24 {
+                let length = u32::from_le_bytes(rest[16..20].try_into().unwrap()) as usize;
+                if rest.len() < 24 + length {
+                    break;
+                }
+                cookie = i64::from_le_bytes(rest[0..8].try_into().unwrap());
+                let name = String::from_utf8(rest[24..24 + length].to_vec()).unwrap();
+                names.push((name, rest[20]));
+                rest = &rest[24 + length..];
+            }
+            if used < size as usize {
+                break;
+            }
+        }
+        names.sort();
+        assert_eq!(names.len(), 22);
+        assert_eq!(names[0], (".".into(), 3));
+        assert_eq!(names[1], ("..".into(), 3));
+        assert_eq!(names[2], ("model00.yml".into(), 4));
+        assert_eq!(names[21], ("model19.yml".into(), 4));
+    }
+
+    #[test]
+    fn folders_and_files_are_created_renamed_and_removed() {
+        let card = tempfile::tempdir().unwrap();
+        let mut guest = Guest::new(card.path());
+        let (name, length) = guest.put(NAME, "LOGS");
+        let folder = [int(CARD_FD), name, length];
+        assert_eq!(guest.call("path_create_directory", &folder), OK);
+        let again = guest.call("path_create_directory", &folder);
+        assert_eq!(again, Errno::Exists as i32);
+        let stat = [int(CARD_FD), int(1), name, length, int(DATA)];
+        assert_eq!(guest.call("path_filestat_get", &stat), OK);
+        assert_eq!(guest.stat().0, 3);
+
+        std::fs::write(card.path().join("new.yml"), "new").unwrap();
+        std::fs::write(card.path().join("old.yml"), "old").unwrap();
+        let (from, from_length) = guest.put(NAME, "new.yml");
+        let (to, to_length) = guest.put(OTHER_NAME, "old.yml");
+        let rename = [int(CARD_FD), from, from_length, int(CARD_FD), to, to_length];
+        assert_eq!(guest.call("path_rename", &rename), OK);
+        let text = std::fs::read_to_string(card.path().join("old.yml")).unwrap();
+        assert_eq!(text, "new");
+
+        let times = [
+            int(CARD_FD),
+            int(1),
+            to,
+            to_length,
+            Val::I64(0),
+            Val::I64(1_000_000_000),
+            int(4),
+        ];
+        assert_eq!(guest.call("path_filestat_set_times", &times), OK);
+        let modified = std::fs::metadata(card.path().join("old.yml"))
+            .and_then(|metadata| metadata.modified())
+            .unwrap();
+        assert_eq!(modified, UNIX_EPOCH + Duration::from_secs(1));
+
+        let file = [int(CARD_FD), to, to_length];
+        assert_eq!(guest.call("path_unlink_file", &file), OK);
+        let gone = guest.call("path_unlink_file", &file);
+        assert_eq!(gone, Errno::NoEntry as i32);
+        guest.put(NAME, "LOGS");
+        assert_eq!(guest.call("path_remove_directory", &folder), OK);
+        assert_eq!(std::fs::read_dir(card.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn nothing_outside_the_card_can_be_opened() {
+        let outside = tempfile::tempdir().unwrap();
+        let card = outside.path().join("card");
+        std::fs::create_dir(&card).unwrap();
+        std::fs::write(outside.path().join("secret"), "").unwrap();
+        let mut guest = Guest::new(&card);
+        assert!(guest.open("../secret", 0, 0).is_err());
+        assert!(guest.open("../new", 1, 0).is_err());
+        assert!(!outside.path().join("new").exists());
+    }
+
+    #[test]
+    fn addresses_outside_the_memory_are_refused() {
+        let card = tempfile::tempdir().unwrap();
+        let mut guest = Guest::new(card.path());
+        let arguments = [int(1), int(u32::MAX - 2), int(1), int(RESULT)];
+        assert_eq!(guest.call("fd_write", &arguments), Errno::Fault as i32);
+    }
 }

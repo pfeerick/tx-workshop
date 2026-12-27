@@ -41,7 +41,10 @@ fn model(card: &WorkingCard) -> PathBuf {
 fn new_card() -> WorkingCard {
     let card = WorkingCard::empty().unwrap();
     let (radio, _events) = start(&card, Controls::default());
-    wait_until("the first screen", || radio.screen().is_some());
+    wait_until("the first screen", || {
+        assert!(radio.is_running(), "the module stopped working");
+        radio.screen().is_some()
+    });
     radio.stop().unwrap();
     assert!(card.path().join("RADIO/radio.yml").is_file());
     assert!(model(&card).is_file());
