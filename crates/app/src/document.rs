@@ -3,7 +3,7 @@
 //! The open model, with undo and redo.
 
 use tx_workshop_model::{
-    Error, Hardware, InputLineId, MixId, Model, Part, RadioSettings, SourceNames,
+    Error, Hardware, InputLineId, MixId, Model, Page, PageChoice, Part, RadioSettings, SourceNames,
 };
 
 use crate::describe::{self, Described, InputRow, Line, OutputRow};
@@ -49,10 +49,20 @@ pub struct Document {
     /// The names in the radio's settings.
     radio_names: SourceNames,
     hardware: Hardware,
+    /// The pages that the radio hides for models that leave it to the radio.
+    hidden_pages: Vec<Page>,
+    /// All labels on the card, in the radio's order.
+    card_labels: Vec<String>,
     described: Described,
     undo: Vec<Model>,
     redo: Vec<Model>,
     typing: Option<Typing>,
+}
+
+fn hidden_pages(settings: &RadioSettings) -> Vec<Page> {
+    let mut pages = Page::ALL.to_vec();
+    pages.retain(|page| settings.hides(*page));
+    pages
 }
 
 impl Document {
@@ -62,10 +72,20 @@ impl Document {
             model,
             radio_names: settings.names().clone(),
             hardware: settings.hardware().clone(),
+            hidden_pages: hidden_pages(settings),
+            card_labels: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             typing: None,
         }
+    }
+
+    pub fn card_labels(&self) -> &[String] {
+        &self.card_labels
+    }
+
+    pub fn set_card_labels(&mut self, labels: Vec<String>) {
+        self.card_labels = labels;
     }
 
     pub fn model(&self) -> &Model {
@@ -121,7 +141,22 @@ impl Document {
         &self.hardware
     }
 
+    /// Whether the radio hides a page of models that leave it to the radio.
+    pub fn radio_hides(&self, page: Page) -> bool {
+        self.hidden_pages.contains(&page)
+    }
+
+    /// Whether the radio hides a page of this model.
+    pub fn is_hidden(&self, page: Page) -> bool {
+        match self.model.page(page) {
+            PageChoice::Radio => self.radio_hides(page),
+            PageChoice::Show => false,
+            PageChoice::Hide => true,
+        }
+    }
+
     pub fn set_radio(&mut self, settings: &RadioSettings) {
+        self.hidden_pages = hidden_pages(settings);
         let changed =
             self.hardware != *settings.hardware() || self.radio_names != *settings.names();
         self.hardware = settings.hardware().clone();

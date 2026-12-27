@@ -5,13 +5,14 @@
 use gpui::{
     AnyElement, App, Bounds, Context, HitboxBehavior, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Role, ScrollEvent,
-    SharedString, Styled, Window, canvas, div, img, prelude::*, px, relative,
+    SharedString, Size, Styled, Window, canvas, div, img, prelude::*, px, relative, size,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, Selectable, Sizable,
     button::{Button, ButtonGroup, ButtonVariants},
     h_flex,
-    scroll::ScrollableElement,
+    menu::{DropdownMenu, PopupMenuItem},
+    scroll::{ScrollableElement, Scrollbar, ScrollbarMode},
     spinner::Spinner,
     switch::Switch as Toggle,
     v_flex,
@@ -19,22 +20,43 @@ use gpui_component::{
 use tx_workshop_model::{self as model, KnobType, RadioType, SwitchLetter};
 use tx_workshop_simulator::{Analog, Key, Position, fixed_position, position_of};
 
+use crate::buttons;
 use crate::simulator_panel::{Drag, PanelEvent, Press, SimulatorPanel, Sync};
+use crate::zoom::Zoom;
 
 /// Wide enough for the T15's screen at its own size.
-const WIDTH: Pixels = px(512.);
+const WIDTH: Pixels = px(514.);
 const NARROW_WIDTH: Pixels = px(380.);
 /// Below this, the table needs the room more.
 const WIDE_WINDOW: Pixels = px(1330.);
 /// The most of the window's height that the radio's screen takes.
 const SCREEN_PART: f32 = 0.6;
 const UPRIGHT_SCREEN_PART: f32 = 0.5;
+/// What the controls below a screen that is zoomed in keep of the window.
+const SMALLEST_REST: Pixels = px(280.);
+/// A scroll bar's width.
+const BAR: Pixels = Scrollbar::width();
+/// Around the radio's screen.
+const BORDERS: Pixels = px(2.);
 const PAD: Pixels = px(116.);
 const HANDLE: Pixels = px(18.);
 /// Knobs and sliders.
 const MOST_BETWEEN_STICKS: usize = 4;
 /// Scrolling this far turns the radio's wheel by one step.
 const WHEEL_STEP: f32 = 24.;
+
+/// How much of a screen of this size there is room for, and whether that needs
+/// scroll bars across and down.
+fn part_shown(size: Size<Pixels>, room: Size<Pixels>) -> (Size<Pixels>, bool, bool) {
+    // Fitting a screen rounds its size.
+    let exceeds = |size: Pixels, room: Pixels| size > room + px(0.5);
+    let bar = |shown: bool| if shown { BAR } else { px(0.) };
+    let across = exceeds(size.width, room.width);
+    let down = exceeds(size.height, room.height - bar(across));
+    let across = across || exceeds(size.width, room.width - bar(down));
+    let rest = gpui::size(room.width - bar(down), room.height - bar(across));
+    (size.min(&rest), across, down)
+}
 
 /// The computer's keys for the radio's, while its screen has the focus.
 fn key_for(name: &str, radio: &RadioType) -> Option<Key> {
@@ -58,20 +80,28 @@ impl Render for SimulatorPanel {
             (false, false) => NARROW_WIDTH,
         };
         // In a wide window, leave room for the controls below the screen.
-        let (across, down) = self.hardware.radio.screen;
-        let part = if down > across {
+        let dots = self.hardware.radio.screen;
+        let zoom = self.zoom();
+        let part = if dots.1 > dots.0 {
             UPRIGHT_SCREEN_PART
         } else {
             SCREEN_PART
         };
-        let tallest = room.height * part;
-        let screen_width = (width - px(32.)).min(tallest * (f32::from(across) / f32::from(down)));
+        let tallest = match zoom {
+            Zoom::Fit => room.height * part,
+            // Someone who wants it large can do with less of the rest.
+            Zoom::Times(_) => (room.height * part).max(room.height - SMALLEST_REST),
+        };
+        let screen_room = size(width - px(32.) - BORDERS, tallest - BORDERS);
+        let screen_size = zoom.size(dots, screen_room);
+        let scale = screen_size.width / px(f32::from(dots.0)) * window.scale_factor();
+        self.sharpen(scale, cx);
         let error = self.error.clone().map(|error| note(error, true, cx));
         let (top, rest) = if self.is_ready(cx) {
             let top = v_flex().gap_3().children(self.sync_note(cx)).child(
                 h_flex()
                     .justify_center()
-                    .child(self.radio_screen(screen_width, cx)),
+                    .child(self.radio_screen(screen_size, screen_room, cx)),
             );
             let rest = v_flex()
                 .gap_3()
@@ -168,7 +198,32 @@ impl SimulatorPanel {
                         })),
                 )
             })
+            .when(self.is_ready(cx), |header| header.child(self.zoom_menu(cx)))
             .child(self.move_button(cx))
+    }
+
+    /// How large to show the radio's screen.
+    fn zoom_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (this, now) = (cx.weak_entity(), self.zoom());
+        Button::new("zoom")
+            .debug_selector(|| "zoom".into())
+            .small()
+            .ghost()
+            .label(now.label())
+            .accessibility_label("Zoom")
+            .tooltip("How large the radio's screen is")
+            .dropdown_caret(true)
+            // Without this, a screen reader can't press the button.
+            .on_click(|_, _, _| {})
+            .dropdown_menu(move |menu, _, _| {
+                Zoom::ALL.into_iter().fold(menu, |menu, zoom| {
+                    let this = this.clone();
+                    let item = PopupMenuItem::new(zoom.label()).checked(zoom == now);
+                    menu.item(item.on_click(move |_, _, cx| {
+                        let _ = this.update(cx, |this, cx| this.set_zoom(zoom, cx));
+                    }))
+                })
+            })
     }
 
     /// Moves the panel to its own window, or back.
@@ -366,15 +421,58 @@ impl SimulatorPanel {
         }
     }
 
-    fn radio_screen(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let (dots_across, dots_down) = self.hardware.radio.screen;
-        let height = width * (f32::from(dots_down) / f32::from(dots_across));
+    /// The radio's screen, in a part that scrolls if there isn't room for it.
+    fn radio_screen(
+        &self,
+        size: Size<Pixels>,
+        room: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let screen = self.whole_screen(size, cx);
+        let (shown, across, down) = part_shown(size, room);
+        if !across && !down {
+            return screen.into_any_element();
+        }
+        // The mouse wheel turns the radio's wheel, so the bars are always there.
+        v_flex()
+            .child(
+                h_flex()
+                    .child(
+                        div()
+                            .id("screen-part")
+                            .debug_selector(|| "screen-part".into())
+                            .w(shown.width + BORDERS)
+                            .h(shown.height + BORDERS)
+                            .overflow_scroll()
+                            .track_scroll(&self.scroll)
+                            .child(screen),
+                    )
+                    .when(down, |row| {
+                        let bar = Scrollbar::vertical(&self.scroll);
+                        row.child(
+                            (div().relative().w(BAR).h(shown.height + BORDERS))
+                                .child(bar.viewport_from_layout().mode(ScrollbarMode::Always)),
+                        )
+                    }),
+            )
+            .when(across, |column| {
+                let bar = Scrollbar::horizontal(&self.scroll);
+                column.child(
+                    (div().relative().h(BAR).w(shown.width + BORDERS))
+                        .child(bar.viewport_from_layout().mode(ScrollbarMode::Always)),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn whole_screen(&self, size: Size<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
         let screen = div()
             .id("radio-screen")
             .debug_selector(|| "radio-screen".into())
             .relative()
-            .w(width)
-            .h(height)
+            .flex_none()
+            .w(size.width + BORDERS)
+            .h(size.height + BORDERS)
             .rounded(px(4.))
             .overflow_hidden()
             .bg(gpui::black())
@@ -398,7 +496,10 @@ impl SimulatorPanel {
         };
         screen
             .child(img(picture).size_full())
-            .child(self.drag_area(Drag::Screen, cx))
+            // The others don't feel touches.
+            .children(
+                (self.hardware.radio.has_colour_screen).then(|| self.drag_area(Drag::Screen, cx)),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
@@ -446,7 +547,7 @@ impl SimulatorPanel {
             wheel("wheel-forward", "Wheel +", 1),
         );
         let keys: Vec<_> = (self.hardware.radio.keys.iter())
-            .map(|(label, key)| self.hold_button(label, Press::Key(Key(*key)), false, cx))
+            .map(|(label, key)| self.hold_button((*label).into(), Press::Key(Key(*key)), false, cx))
             .collect();
         Some(
             h_flex()
@@ -461,7 +562,7 @@ impl SimulatorPanel {
     /// A button that stays down for as long as the mouse does, for long presses.
     fn hold_button(
         &self,
-        label: &'static str,
+        label: SharedString,
         press: Press,
         lit: bool,
         cx: &mut Context<Self>,
@@ -469,10 +570,10 @@ impl SimulatorPanel {
         let theme = cx.theme();
         let down = self.is_pressed(press);
         div()
-            .id(label)
+            .id(label.clone())
             .debug_selector(|| format!("press-{label}"))
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(label.clone())
             .px_2()
             .py_1()
             .min_w(px(40.))
@@ -807,7 +908,12 @@ impl SimulatorPanel {
     }
 
     fn switches(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.hardware.switches().count();
+        let radio = self.hardware.radio;
+        let buttons = self.shown_buttons(cx).into_iter();
+        let buttons: Vec<_> = buttons.filter_map(|n| radio.button_switch(n)).collect();
+        let switches = self.hardware.switches();
+        let switches: Vec<_> = switches.filter(|each| !buttons.contains(each)).collect();
+        let count = switches.len();
         h_flex()
             .items_start()
             .flex_wrap()
@@ -816,7 +922,7 @@ impl SimulatorPanel {
             .when(count < 5, |row| row.gap_6())
             .when(count >= 5, |row| row.justify_between())
             .children(
-                (self.hardware.switches())
+                (switches.into_iter())
                     .map(|switch| self.switch(switch, cx))
                     .collect::<Vec<_>>(),
             )
@@ -887,11 +993,12 @@ impl SimulatorPanel {
     }
 
     fn custom_buttons(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        const NAMES: [&str; 6] = ["SW1", "SW2", "SW3", "SW4", "SW5", "SW6"];
-        let buttons = (0..self.hardware.radio.buttons).zip(NAMES);
-        let buttons = buttons.map(|(number, name)| {
-            let lit = self.buttons.get(usize::from(number)) == Some(&true);
-            self.hold_button(name, Press::Button(number), lit, cx)
+        let buttons = self.shown_buttons(cx).into_iter().map(|number| {
+            let name = buttons::label(number, self.hardware.radio);
+            // The simulator counts from 0.
+            let index = number - 1;
+            let lit = self.buttons.get(usize::from(index)) == Some(&true);
+            self.hold_button(name.into(), Press::Button(index), lit, cx)
         });
         let buttons: Vec<_> = buttons.collect();
         (!buttons.is_empty()).then(|| h_flex().gap_1().children(buttons))

@@ -41,6 +41,7 @@ const NARROW: Pixels = px(56.);
 type Parse = Rc<dyn Fn(&str) -> Result<Change, String>>;
 type Pick = Rc<dyn Fn(usize) -> Change>;
 type Toggle = Rc<dyn Fn(bool) -> Change>;
+type ToggleOne = Rc<dyn Fn(usize, bool) -> Change>;
 
 pub enum FormEvent {
     Closed,
@@ -138,6 +139,24 @@ enum Kind {
         check: Option<Check>,
     },
     Check(Check),
+    /// Several check boxes for things that have names of their own.
+    Ticks {
+        ticks: Vec<Tick>,
+        toggle: ToggleOne,
+    },
+    /// A field for the name of something new, which only counts once the person
+    /// presses its button.
+    Add {
+        limit: Limit,
+        parse: Parse,
+    },
+}
+
+#[derive(Clone)]
+pub struct Tick {
+    pub label: SharedString,
+    pub on: bool,
+    pub disabled: bool,
 }
 
 #[derive(Clone)]
@@ -250,6 +269,37 @@ impl Control {
             disabled: false,
             toggle: Rc::new(move |on| boxed(toggle(on))),
         });
+        Control::new(title, kind)
+    }
+
+    pub fn ticks<C>(
+        title: &'static str,
+        ticks: Vec<Tick>,
+        toggle: impl Fn(&str, bool) -> C + 'static,
+    ) -> Control
+    where
+        C: FnOnce(&mut Model) -> Result<(), Error> + 'static,
+    {
+        let labels: Vec<_> = ticks.iter().map(|tick| tick.label.clone()).collect();
+        let kind = Kind::Ticks {
+            ticks,
+            toggle: Rc::new(move |index, on| boxed(toggle(&labels[index], on))),
+        };
+        Control::new(title, kind)
+    }
+
+    pub fn add<C>(
+        title: &'static str,
+        longest: usize,
+        parse: impl Fn(&str) -> Result<C, String> + 'static,
+    ) -> Control
+    where
+        C: FnOnce(&mut Model) -> Result<(), Error> + 'static,
+    {
+        let kind = Kind::Add {
+            limit: Limit::Radio(longest),
+            parse: Rc::new(move |text| parse(text).map(boxed)),
+        };
         Control::new(title, kind)
     }
 
@@ -381,6 +431,8 @@ pub struct EntryForm {
     document: Entity<Document>,
     page: &'static Page,
     number: u8,
+    /// Whether it is all that its section shows, so that it stays open.
+    alone: bool,
     layout: Layout,
     states: BTreeMap<&'static str, State>,
     /// The fields that hold something that isn't in the model, because it isn't
@@ -407,6 +459,7 @@ impl EntryForm {
             document,
             page,
             number,
+            alone: false,
             layout: Layout::default(),
             states: BTreeMap::new(),
             errors: BTreeMap::new(),
@@ -416,6 +469,10 @@ impl EntryForm {
         };
         this.fill(window, cx);
         this
+    }
+
+    pub fn set_alone(&mut self, alone: bool) {
+        self.alone = alone;
     }
 
     pub fn number(&self) -> u8 {
@@ -464,7 +521,19 @@ impl EntryForm {
                     self.subscriptions.push(chosen);
                     State::Choose(list)
                 }
-                Kind::Check(_) => State::Check,
+                Kind::Add { limit, .. } => {
+                    let limit = Some(*limit);
+                    let input = cx.new(|cx| form::text_state(String::new(), limit, window, cx));
+                    let entered =
+                        cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
+                            if let InputEvent::PressEnter { .. } = event {
+                                this.add(title, window, cx);
+                            }
+                        });
+                    self.subscriptions.push(entered);
+                    State::Text(input)
+                }
+                Kind::Check(_) | Kind::Ticks { .. } => State::Check,
             };
             self.states.insert(title, state);
         }
@@ -608,6 +677,30 @@ impl EntryForm {
         }
     }
 
+    /// Adds what is typed in the field with this title.
+    fn add(&mut self, title: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(Kind::Add { parse, .. }), Some(State::Text(input))) =
+            (self.kind(title), self.states.get(title))
+        else {
+            return;
+        };
+        let text = input.read(cx).value().trim().to_owned();
+        match parse(&text) {
+            Ok(change) => {
+                self.change(title, change, window, cx);
+                if let Some(State::Text(input)) = self.states.get(title) {
+                    // For the next one.
+                    input.update(cx, |input, cx| input.focus(window, cx));
+                }
+            }
+            // The rest of the model can still be saved.
+            Err(error) => {
+                self.refused = Some(error.into());
+                cx.notify();
+            }
+        }
+    }
+
     /// Makes the change of a button, which can remove the entry or add another.
     fn act(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.page;
@@ -660,6 +753,52 @@ impl EntryForm {
                 .h_6()
                 .debug_selector(move || format!("check-{title}"))
                 .child(self.checkbox(title, check, cx))
+                .into_any_element(),
+            (Kind::Ticks { ticks, toggle }, State::Check) => {
+                let boxes = ticks.iter().enumerate().map(|(index, tick)| {
+                    let toggle = toggle.clone();
+                    let label = tick.label.clone();
+                    let check = Checkbox::new((title, index))
+                        .small()
+                        .label(label.clone())
+                        .checked(tick.on)
+                        .disabled(tick.disabled)
+                        .on_click(cx.listener(move |this, on: &bool, window, cx| {
+                            this.change(title, toggle(index, *on), window, cx);
+                        }));
+                    div()
+                        .debug_selector(move || format!("tick-{label}"))
+                        .child(check)
+                });
+                h_flex()
+                    .flex_wrap()
+                    .gap_x_4()
+                    .gap_y_2()
+                    .min_h_6()
+                    .children(boxes)
+                    .into_any_element()
+            }
+            (Kind::Add { limit, .. }, State::Text(input)) => h_flex()
+                .gap_2()
+                .child(form::text_field_of_width(
+                    control.width,
+                    input,
+                    title,
+                    "",
+                    Some(*limit),
+                    false,
+                    cx,
+                ))
+                .child(
+                    Button::new(SharedString::from(format!("add-{title}")))
+                        .small()
+                        .outline()
+                        .label("Add")
+                        .debug_selector(move || format!("add-{title}"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.add(title, window, cx);
+                        })),
+                )
                 .into_any_element(),
             _ => return None,
         };
@@ -722,19 +861,22 @@ impl Render for EntryForm {
                     .child(controls.flex_1().min_w_0())
                     .children(drawing),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .pt_1()
-                    .children(buttons)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("done")
-                            .small()
-                            .label("Done")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Closed))),
-                    ),
-            )
+            .when(!self.alone || !buttons.is_empty(), |body| {
+                let done = (!self.alone).then(|| {
+                    Button::new("done")
+                        .small()
+                        .label("Done")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Closed)))
+                });
+                body.child(
+                    h_flex()
+                        .gap_2()
+                        .pt_1()
+                        .children(buttons)
+                        .child(div().flex_1())
+                        .children(done),
+                )
+            })
     }
 }
 
@@ -745,8 +887,8 @@ mod tests {
     use super::*;
     use crate::test_card::TestCard;
     use crate::{
-        buttons, checks, curves, flight_modes, global_variables, logical_switches, model_settings,
-        modules, special_functions, telemetry, timers,
+        buttons, checks, curves, features, flight_modes, global_variables, heli, logical_switches,
+        model_settings, modules, special_functions, telemetry, timers, usb,
     };
 
     fn layout(document: &Document, page: &Page, number: u8) -> Layout {
@@ -790,6 +932,17 @@ mod tests {
                 Kind::Check(check) => {
                     changes.push((format!("{title}: on"), (check.toggle)(true)));
                     changes.push((format!("{title}: off"), (check.toggle)(false)));
+                }
+                Kind::Ticks { ticks, toggle } => {
+                    for (index, tick) in ticks.iter().enumerate().filter(|(_, t)| !t.disabled) {
+                        for on in [true, false] {
+                            let name = format!("{title}: {} {on}", tick.label);
+                            changes.push((name, toggle(index, on)));
+                        }
+                    }
+                }
+                Kind::Add { parse, .. } => {
+                    changes.push((format!("{title}: New"), parse("New").unwrap()));
                 }
             }
         }
@@ -893,6 +1046,17 @@ mod tests {
         // DSM has no positions for a lost signal, but this one has.
         card.write(&card.read().replace("subType: 6,0", "subType: 15,0"));
         check_offered_on(&card, &modules::PAGE, modules::FIRST_POSITION);
+    }
+
+    #[test]
+    fn everything_offered_for_the_last_settings_can_be_chosen() {
+        let card = TestCard::new();
+        card.write(&format!("{}{}", card.read(), usb::TEST_JOYSTICK));
+        for number in usb::NUMBERS {
+            check_offered_on(&card, &usb::PAGE, number);
+        }
+        check_everything_offered(&heli::PAGE);
+        check_everything_offered(&features::PAGE);
     }
 
     #[test]

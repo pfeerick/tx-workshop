@@ -142,10 +142,10 @@ fn restores_what_the_radio_loses() {
 #[test]
 fn the_mt12_has_no_helicopter_mix() {
     let find = |board| {
-        let mut radios = RadioType::DESCRIBED.iter();
+        let mut radios = RadioType::ALL.iter();
         *radios.find(|radio| radio.board == board).unwrap()
     };
-    let without: Vec<_> = (RadioType::DESCRIBED.iter())
+    let without: Vec<_> = (RadioType::ALL.iter())
         .filter(|radio| !Page::Helicopter.is_on(radio))
         .map(|radio| radio.board)
         .collect();
@@ -161,9 +161,7 @@ fn the_mt12_has_no_helicopter_mix() {
 
 #[test]
 fn finds_sources_that_a_radio_misreads() {
-    let gx12 = RadioType::DESCRIBED
-        .iter()
-        .find(|radio| radio.board == "gx12");
+    let gx12 = RadioType::ALL.iter().find(|radio| radio.board == "gx12");
     let mix = model(&MODEL.replace("Thr", "\"ch(26)\"")).helicopter();
     assert_eq!(mix.misread_controls(&T15), [SwashControl::Collective]);
     assert!(mix.misread_controls(gx12.unwrap()).is_empty());

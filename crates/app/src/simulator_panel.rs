@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, RenderImage, SharedString,
-    Subscription, Task, WeakEntity, Window, prelude::*,
+    App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, RenderImage, ScrollHandle,
+    SharedString, Subscription, Task, WeakEntity, Window, prelude::*,
 };
-use tx_workshop_model::{Hardware, KnobType, Model, Part, RadioSettings, SwitchLetter};
+use tx_workshop_model::{ButtonKind, Hardware, KnobType, Model, Part, RadioSettings, SwitchLetter};
 use tx_workshop_simulator::{
     Analog, Controls, Event, Firmware, Key, Position, Screen, Switch, fixed_position,
 };
@@ -24,6 +24,7 @@ use crate::session::{
     Places, Radio, RadioChanges, Readback, Result, SHORTEST_PRESS, Sent, Session, Snapshot,
 };
 use crate::simulators::Simulators;
+use crate::zoom::{self, Zoom, Zooms};
 
 const REFRESH: Duration = Duration::from_millis(33);
 /// The radio saves about a second after the last change.
@@ -121,6 +122,11 @@ pub struct SimulatorPanel {
     pub(crate) scrolled: f32,
     screen: Option<Arc<Screen>>,
     pub(crate) picture: Option<Arc<RenderImage>>,
+    /// How often the picture repeats each dot, across and down.
+    repeats: u32,
+    zooms: Zooms,
+    /// Where the part of a large screen is that is shown.
+    pub(crate) scroll: ScrollHandle,
     pub(crate) channels: Vec<i16>,
     pub(crate) buttons: Vec<bool>,
     pub(crate) focus: FocusHandle,
@@ -154,6 +160,7 @@ impl SimulatorPanel {
         let blur = release_on_blur(&focus, window, cx);
         let modules = cx.observe(&simulators, |_, _, cx| cx.notify());
         SimulatorPanel {
+            zooms: Zooms::read(&places.zoom),
             places,
             model: None,
             stick_mode: 1,
@@ -179,6 +186,8 @@ impl SimulatorPanel {
             scrolled: 0.,
             screen: None,
             picture: None,
+            repeats: 1,
+            scroll: ScrollHandle::new(),
             channels: Vec::new(),
             buttons: Vec::new(),
             focus,
@@ -421,7 +430,11 @@ impl SimulatorPanel {
                 .simulator
                 .set_analog(input, self.controls.analog(input));
         }
-        for switch in self.hardware.switches().map(numbered) {
+        for switch in self
+            .hardware
+            .switches()
+            .filter_map(|switch| self.numbered(switch))
+        {
             let position = self.controls.switch(switch);
             if radio.simulator.controls().switch(switch) != position {
                 let _ = radio.simulator.set_switch(switch, position);
@@ -526,6 +539,17 @@ impl SimulatorPanel {
         );
     }
 
+    #[cfg(test)]
+    pub fn prepare(&mut self, folder: &std::path::Path, table: &Model) {
+        let radio = self.hardware.radio;
+        self.session = Some(Session::prepare(folder, table, radio).unwrap());
+    }
+
+    /// The labels of the model that the radio was given.
+    pub fn sent_labels(&self) -> Option<Vec<String>> {
+        Some(self.session.as_ref()?.sent.as_ref()?.labels())
+    }
+
     /// The table has taken over what was changed in this model on the radio.
     pub fn changes_used(&mut self, model: Model, cx: &mut Context<Self>) {
         if let Some(session) = &mut self.session {
@@ -566,13 +590,47 @@ impl SimulatorPanel {
             (new, _) => new.is_some(),
         };
         if is_new {
-            let picture = screen.as_deref().and_then(picture);
             self.screen = screen;
-            if let Some(old) = std::mem::replace(&mut self.picture, picture) {
-                cx.drop_image(old, None);
-            }
+            self.make_picture(cx);
             cx.notify();
         }
+    }
+
+    fn make_picture(&mut self, cx: &mut Context<Self>) {
+        let screen = self.screen.as_deref();
+        let picture = screen.and_then(|screen| picture(screen, self.repeats));
+        if let Some(old) = std::mem::replace(&mut self.picture, picture) {
+            cx.drop_image(old, None);
+        }
+    }
+
+    /// Makes the picture sharp for this many of the computer's dots for each of
+    /// the radio's.
+    pub(crate) fn sharpen(&mut self, scale: f32, cx: &mut Context<Self>) {
+        let repeats = zoom::repeats(scale, self.hardware.radio.screen);
+        if repeats != self.repeats {
+            self.repeats = repeats;
+            self.make_picture(cx);
+        }
+    }
+
+    pub(crate) fn zoom(&self) -> Zoom {
+        match self.has_own_window {
+            true => self.zooms.own_window,
+            false => self.zooms.panel,
+        }
+    }
+
+    /// Changes the zoom where the panel is now, and remembers it.
+    pub(crate) fn set_zoom(&mut self, zoom: Zoom, cx: &mut Context<Self>) {
+        match self.has_own_window {
+            true => self.zooms.own_window = zoom,
+            false => self.zooms.panel = zoom,
+        }
+        if let Err(error) = self.zooms.write(&self.places.zoom) {
+            eprintln!("The zoom wasn't saved: {error}");
+        }
+        cx.notify();
     }
 
     fn crashed(&mut self, reason: String, cx: &mut Context<Self>) {
@@ -679,7 +737,9 @@ impl SimulatorPanel {
         position: Position,
         cx: &mut Context<Self>,
     ) {
-        let switch = numbered(switch);
+        let Some(switch) = self.numbered(switch) else {
+            return;
+        };
         self.controls.set_switch(switch, position);
         if let Some(radio) = &self.radio {
             let _ = radio.simulator.set_switch(switch, position);
@@ -687,9 +747,32 @@ impl SimulatorPanel {
         cx.notify();
     }
 
+    /// The simulator's number for a switch.
+    fn numbered(&self, switch: SwitchLetter) -> Option<Switch> {
+        self.hardware.radio.switch_number(switch).map(Switch)
+    }
+
+    /// The buttons to show, counted from 1. Some switches are one too, but one
+    /// that springs back is easier to use as a switch.
+    pub(crate) fn shown_buttons(&self, cx: &App) -> Vec<u8> {
+        let radio = self.hardware.radio;
+        let as_set = |table: &Model| table.buttons(radio);
+        let set = self.table(cx).map(as_set).unwrap_or_default();
+        let is_button = |number: &u8| {
+            let Some(switch) = radio.button_switch(*number) else {
+                return true;
+            };
+            let button = set.iter().find(|button| button.number == *number);
+            let has_own_type = button.is_some_and(|button| button.kind != Some(ButtonKind::Radio));
+            has_own_type || !self.hardware.springs_back(switch)
+        };
+        (1..=radio.button_count()).filter(is_button).collect()
+    }
+
     /// Where a switch is now.
     pub(crate) fn switch_position(&self, switch: SwitchLetter) -> Position {
-        self.controls.switch(numbered(switch))
+        self.numbered(switch)
+            .map_or(Position::Up, |switch| self.controls.switch(switch))
     }
 
     pub(crate) fn is_held(&self, switch: SwitchLetter) -> bool {
@@ -915,11 +998,6 @@ fn middle(hardware: &Hardware) -> Controls {
     controls
 }
 
-/// The simulator's number for a switch.
-fn numbered(switch: SwitchLetter) -> Switch {
-    Switch(switch as u8)
-}
-
 fn set_pressed(radio: &Radio, press: Press, down: bool) {
     // This only fails if the radio has just stopped, which `refresh` reports.
     let _ = match press {
@@ -935,13 +1013,16 @@ fn drop_later<T: Send + 'static>(value: T, cx: &App) {
         .detach();
 }
 
-fn picture(screen: &Screen) -> Option<Arc<RenderImage>> {
+/// Repeats each dot `repeats` times, across and down.
+fn picture(screen: &Screen, repeats: u32) -> Option<Arc<RenderImage>> {
     let mut pixels = screen.to_rgba()?;
     // GPUI wants blue first.
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
-    let buffer = image::RgbaImage::from_raw(screen.width, screen.height, pixels)?;
+    let pixels = zoom::repeat(&pixels, screen.width, repeats);
+    let (width, height) = (screen.width * repeats, screen.height * repeats);
+    let buffer = image::RgbaImage::from_raw(width, height, pixels)?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
@@ -992,7 +1073,7 @@ mod tests {
         px,
     };
 
-    use tx_workshop_model::{RadioType, T15, TX16S_MK3};
+    use tx_workshop_model::{ButtonEdit, RadioType, T15, TX16S_MK3};
 
     use super::*;
     use crate::session::tests::{STAND_IN, own_folder};
@@ -1016,6 +1097,9 @@ mod tests {
             cache: folder.join("cache"),
             transmitters: folder.join("transmitters.txt"),
             windows: folder.join("windows.txt"),
+            zoom: folder.join("zoom.txt"),
+            sections: folder.join("sections.txt"),
+            preferences: folder.join("preferences.txt"),
         };
         if has_module {
             fs::create_dir_all(&places.modules).unwrap();
@@ -1026,6 +1110,33 @@ mod tests {
         let panel = main_window::simulator(&main, cx);
         cx.run_until_parked();
         (main, panel, cx)
+    }
+
+    #[gpui::test]
+    fn the_screen_can_be_larger_than_its_part(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_, panel, cx) = open(&card, true, cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        let sizes = |zoom, cx: &mut VisualTestContext| {
+            panel.update(cx, |panel, cx| panel.set_zoom(zoom, cx));
+            cx.run_until_parked();
+            let part = cx.debug_bounds("screen-part").map(|bounds| bounds.size);
+            (cx.debug_bounds("radio-screen").unwrap().size, part)
+        };
+        // With a border of one point.
+        let own_size = gpui::size(px(482.), px(322.));
+        assert_eq!(sizes(Zoom::Times(1), cx), (own_size, None));
+        assert_eq!(sizes(Zoom::Fit, cx), (own_size, None));
+        let (screen, part) = sizes(Zoom::Times(2), cx);
+        assert_eq!(screen, gpui::size(px(962.), px(642.)));
+        assert_eq!(part, Some(gpui::size(px(466.), px(604.))));
+        // Its own window has a zoom of its own.
+        panel.update(cx, |panel, _| {
+            panel.has_own_window = true;
+            assert_eq!(panel.zoom(), Zoom::Fit);
+            let kept = Zooms::read(&panel.places.zoom);
+            assert_eq!(kept.panel, Zoom::Times(2));
+        });
     }
 
     fn switch_on(panel: &Entity<SimulatorPanel>, cx: &mut VisualTestContext) {
@@ -1104,7 +1215,10 @@ mod tests {
                 let position = panel.switch_position(switch);
                 let radio = panel.radio.as_ref().unwrap();
                 assert_eq!(
-                    radio.simulator.controls().switch(numbered(switch)),
+                    radio
+                        .simulator
+                        .controls()
+                        .switch(panel.numbered(switch).unwrap()),
                     position
                 );
                 position
@@ -1408,9 +1522,19 @@ mod tests {
                     _ => place.label.to_owned(),
                 },
             ));
-            shown.extend(hardware.switches().map(|switch| format!("{switch}-Down")));
+            // Some switches show as buttons.
+            let buttons = panel.read_with(cx, |panel, cx| panel.shown_buttons(cx));
+            let as_button = |switch: &SwitchLetter| {
+                let mut buttons = buttons.iter();
+                buttons.any(|number| radio.button_switch(*number) == Some(*switch))
+            };
+            let switches = hardware.switches().filter(|switch| !as_button(switch));
+            shown.extend(switches.map(|switch| format!("{switch}-Down")));
             shown.extend(radio.keys.iter().map(|(key, _)| format!("press-{key}")));
-            shown.extend((1..=radio.buttons).map(|number| format!("press-SW{number}")));
+            let buttons = buttons
+                .iter()
+                .map(|number| crate::buttons::label(*number, radio));
+            shown.extend(buttons.map(|name| format!("press-{name}")));
             for (width, panel_width) in [(1000., 380.), (1400., 512.)] {
                 cx.simulate_resize(gpui::size(px(width), px(2000.)));
                 cx.run_until_parked();
@@ -1441,10 +1565,16 @@ mod tests {
                 "{}",
                 radio.name
             );
-            assert_eq!(
-                cx.debug_bounds("screen-Customizable switches").is_some(),
-                radio.buttons > 0
-            );
+            // Model setup leaves out what the radio doesn't have.
+            let setup = cx.debug_bounds("screen-Model setup").unwrap().center();
+            cx.simulate_click(setup, Modifiers::none());
+            cx.run_until_parked();
+            for (section, has_it) in [
+                ("section-Customizable switches", radio.button_count() > 0),
+                ("section-Heli", radio.has_helicopter),
+            ] {
+                assert_eq!(cx.debug_bounds(section).is_some(), has_it, "{}", radio.name);
+            }
         }
     }
 
@@ -1466,6 +1596,30 @@ mod tests {
     #[gpui::test]
     async fn every_radio_shows_all_its_controls_fourth(cx: &mut TestAppContext) {
         check_controls(3, cx);
+    }
+
+    #[gpui::test]
+    async fn some_switches_can_be_buttons(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.change_radio("board: t15", "board: gx12");
+        // As this radio has it.
+        card.change_radio("type: 3POS", "type: TOGGLE");
+        let (_main, panel, cx) = open(&card, true, cx);
+        let shown =
+            |cx: &mut VisualTestContext| panel.read_with(cx, |panel, cx| panel.shown_buttons(cx));
+        assert_eq!(shown(cx), [1, 2, 3, 4, 5, 6]);
+        cx.update(|_, cx| {
+            let document = &panel.read(cx).model.as_ref().unwrap().document;
+            document.clone().update(cx, |document, cx| {
+                let radio = document.hardware().radio;
+                let two_positions = ButtonEdit::Kind(ButtonKind::TwoPositions);
+                document
+                    .edit(|model| model.edit_button(8, two_positions, radio))
+                    .unwrap();
+                cx.notify();
+            });
+        });
+        assert_eq!(shown(cx), [1, 2, 3, 4, 5, 6, 8]);
     }
 
     #[gpui::test]

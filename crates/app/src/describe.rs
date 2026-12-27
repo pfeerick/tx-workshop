@@ -4,16 +4,16 @@
 
 use tx_workshop_model::{
     Amount, BUTTON_GROUPS, Button, Curve, CurveFunction, CustomCurve, DEFAULT_CENTER,
-    FailsafePosition, FlightMode, GlobalVariable, Hardware, InputLine, InputTrim, Limit,
-    LogicalSwitch, Mix, Model, ModelSetup, Module, ModuleSetup, Multiplex, Output, Part,
-    PreflightChecks, RadioType, Sensor, Side, Source, SourceKind, SourceNames, SpecialFunction,
-    Support, Switch, TelemetrySetup, TimeUnit, Timer, Trainer,
+    FailsafePosition, FlightMode, GlobalVariable, Hardware, Helicopter, InputLine, InputTrim,
+    Limit, LogicalSwitch, Mix, Model, ModelSetup, Module, ModuleSetup, Multiplex, Output, Page,
+    PageChoice, Part, PreflightChecks, RadioType, Sensor, Side, Source, SourceKind, SourceNames,
+    SpecialFunction, Support, Switch, TelemetrySetup, TimeUnit, Timer, Trainer, UsbSetup,
 };
 
 use crate::parts;
 use crate::percent;
 use crate::times::seconds;
-use crate::{buttons, checks, model_settings, modules, telemetry, timers};
+use crate::{buttons, checks, features, heli, model_settings, modules, telemetry, timers, usb};
 use crate::{curves, flight_modes, global_variables, logical_switches, special_functions};
 
 /// Everything that the app shows of a model.
@@ -40,6 +40,10 @@ pub struct Described {
     /// Where each channel goes when the signal is lost.
     pub failsafe_positions: Vec<FailsafePosition>,
     pub trainer: Trainer,
+    pub helicopter: Helicopter,
+    pub usb: UsbSetup,
+    /// The pages that the radio has, and whether it shows them.
+    pub pages: Vec<(Page, PageChoice)>,
     pub sensors: Vec<Sensor>,
     pub telemetry: TelemetrySetup,
     /// For each group of buttons, whether one of them always stays on.
@@ -56,7 +60,7 @@ impl Described {
         let radio = hardware.radio;
         let names = model.source_names(radio_names);
         let curves = model.custom_curves();
-        let mixes = lines(model, &names, &curves);
+        let mixes = lines(model, &names, &curves, radio);
         Described {
             inputs: input_rows(model, &names, &curves),
             outputs: output_rows(model, &names, &mixes, &curves),
@@ -76,6 +80,12 @@ impl Described {
             modules: [Module::Internal, Module::External].map(|place| model.module(place)),
             failsafe_positions: model.failsafe_positions(),
             trainer: model.trainer(),
+            helicopter: model.helicopter(),
+            usb: model.usb(),
+            pages: (Page::ALL.into_iter())
+                .filter(|page| page.is_on(radio))
+                .map(|page| (page, model.page(page)))
+                .collect(),
             sensors: model.sensors(),
             telemetry: model.telemetry(),
             always_on: model.always_on_groups(),
@@ -101,6 +111,8 @@ pub struct Line {
     pub curve: Option<String>,
     /// The condition. `None` if the mix is always on.
     pub switch: Option<String>,
+    /// The radio stops at an earlier mix, which has no source.
+    pub unreached: bool,
 }
 
 /// The names of those that the radio doesn't have.
@@ -123,7 +135,13 @@ fn amount_text(amount: &Amount, names: &SourceNames) -> String {
     }
 }
 
-fn lines(model: &Model, names: &SourceNames, curves: &[CustomCurve]) -> Vec<Line> {
+fn lines(
+    model: &Model,
+    names: &SourceNames,
+    curves: &[CustomCurve],
+    radio: &RadioType,
+) -> Vec<Line> {
+    let unreached = model.unreached_mixes(radio);
     let amount = |amount: &Amount| amount_text(amount, names);
     let mut previous = None;
     model
@@ -137,6 +155,7 @@ fn lines(model: &Model, names: &SourceNames, curves: &[CustomCurve]) -> Vec<Line
             offset: amount(&mix.offset),
             curve: (!mix.curve.is_none()).then(|| curve(&mix.curve, names, curves)),
             switch: (!mix.switch.is_none()).then(|| names.switch_label(&mix.switch)),
+            unreached: unreached.iter().any(|other| other.id == mix.id),
             mix,
         })
         .collect()
@@ -584,6 +603,9 @@ fn texts(model: &Described, part: Part) -> Vec<Text> {
         Part::Checks => settings(checks::summaries(model)),
         Part::Buttons => settings(buttons::summaries(model)),
         Part::Transmitter => settings(modules::summaries(model)),
+        Part::Helicopter => settings(heli::summaries(model)),
+        Part::Usb => settings(usb::summaries(model)),
+        Part::Pages => settings(features::summaries(model)),
         Part::Telemetry => settings(telemetry::summaries(model)),
         _ => Vec::new(),
     }
@@ -648,6 +670,20 @@ mixData:
     mixWarn: 2
     name: Extra
 ";
+
+    #[test]
+    fn some_radios_stop_at_a_mix_without_a_source() {
+        let unreached = |board: &str| {
+            let radio = RadioSettings::from_bytes(format!("board: {board}\n").as_bytes());
+            let text = MODEL.replacen("srcRaw: I0", "srcRaw: NONE", 1);
+            let model = Model::from_bytes("model1.yml", text.into());
+            let described = Described::new(&model, radio.names(), radio.hardware());
+            let mixes = described.mixes.iter().map(|line| line.unreached);
+            mixes.collect::<Vec<_>>()
+        };
+        assert_eq!(unreached("gx12"), [false, true]);
+        assert_eq!(unreached("t15"), [false, false]);
+    }
 
     fn model(text: &str) -> Described {
         let radio = "switchConfig:\n  SA:\n    name: Flaps\n  SB:\n    name: \"\"\n";

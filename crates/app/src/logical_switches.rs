@@ -4,7 +4,7 @@
 
 use tx_workshop_model::{
     Combination, Comparison, Condition, EdgeEnd, LogicalSwitch, LogicalSwitchEdit, Model, Part,
-    Source, SourceComparison, SourceKind, Switch, nearest_time,
+    RadioType, Source, SourceComparison, SourceKind, Switch, nearest_time,
 };
 
 use crate::describe::{self, Described};
@@ -46,7 +46,8 @@ fn switch(switch: &Switch, model: &Described) -> String {
 }
 
 /// The function by the name that the radio shows.
-fn sign(condition: &Condition) -> &'static str {
+fn sign(condition: &Condition, radio: &RadioType) -> &'static str {
+    let is_narrow = radio.screen.0 < 200;
     match condition {
         Condition::None => "---",
         Condition::Number { comparison, .. } => match comparison {
@@ -69,8 +70,10 @@ fn sign(condition: &Condition) -> &'static str {
             Combination::Or => "OR",
             Combination::Xor => "XOR",
         },
+        Condition::Sticky { .. } if is_narrow => "Stky",
         Condition::Sticky { .. } => "Sticky",
         Condition::Edge { .. } => "Edge",
+        Condition::Timer { .. } if is_narrow => "Tim",
         Condition::Timer { .. } => "Timer",
         _ => "?",
     }
@@ -78,7 +81,7 @@ fn sign(condition: &Condition) -> &'static str {
 
 /// The function by the radio's name and in words, for the list to choose it
 /// from.
-fn function(condition: &Condition) -> String {
+fn function(condition: &Condition, radio: &RadioType) -> String {
     let words = match condition {
         Condition::None => "Not used",
         Condition::Number { comparison, .. } => match comparison {
@@ -107,7 +110,7 @@ fn function(condition: &Condition) -> String {
         Condition::Unknown(name) => return format!("Unknown: {name}"),
         _ => "Unknown",
     };
-    format!("{}: {words}", sign(condition))
+    format!("{}: {words}", sign(condition, radio))
 }
 
 pub fn condition(condition: &Condition, model: &Described) -> String {
@@ -179,14 +182,14 @@ pub fn condition(condition: &Condition, model: &Described) -> String {
             }
         }
         Condition::Timer { on, off } => format!("On for {} s, off for {} s", time(*on), time(*off)),
-        other => function(other),
+        other => function(other, model.radio),
     }
 }
 
 pub fn summary(logical: &LogicalSwitch, model: &Described) -> String {
     let mut parts = vec![match &logical.condition {
         Condition::None | Condition::Unknown(_) => condition(&logical.condition, model),
-        known => format!("{}: {}", sign(known), condition(known, model)),
+        known => format!("{}: {}", sign(known, model.radio), condition(known, model)),
     }];
     if !logical.and_switch.is_none() {
         parts.push(format!("and {}", switch(&logical.and_switch, model)));
@@ -272,7 +275,7 @@ fn rows(document: &Document) -> Vec<Row> {
                 // By the radio's name first, to find it again there.
                 cells: vec![
                     title,
-                    sign(&logical.condition).into(),
+                    sign(&logical.condition, model.radio).into(),
                     condition(&logical.condition, model),
                     switch(&logical.and_switch, model),
                     time(logical.delay),
@@ -291,7 +294,7 @@ fn rows(document: &Document) -> Vec<Row> {
 }
 
 /// One condition for each function, with as much as possible of the current one.
-fn choices(now: &Condition, model: &Model) -> Vec<Choice<Condition>> {
+fn choices(now: &Condition, model: &Model, radio: &RadioType) -> Vec<Choice<Condition>> {
     let (first, second, number) = match now {
         Condition::Number { source, number, .. } => (source.clone(), Source::NONE, *number),
         Condition::Sources { first, second, .. } => (first.clone(), second.clone(), 0),
@@ -347,15 +350,15 @@ fn choices(now: &Condition, model: &Model) -> Vec<Choice<Condition>> {
     });
     let mut choices: Vec<_> = (all.into_iter())
         .map(|condition| {
-            let name = function(&condition);
+            let name = function(&condition, radio);
             // The current function must be the current condition.
-            match name == function(now) {
+            match name == function(now, radio) {
                 true => Choice::new(name, now.clone()),
                 false => Choice::new(name, condition),
             }
         })
         .collect();
-    choices = form::with_current(choices, now.clone(), || function(now));
+    choices = form::with_current(choices, now.clone(), || function(now, radio));
     choices
 }
 
@@ -386,7 +389,13 @@ fn form(document: &Document, number: u8) -> Layout {
     let mut notes = Vec::new();
     let now = &logical.condition;
     let mut rows = vec![vec![
-        Control::choose("Function", choices(now, document.model()), now, become_).wide(),
+        Control::choose(
+            "Function",
+            choices(now, document.model(), document.hardware().radio),
+            now,
+            become_,
+        )
+        .wide(),
     ]];
     match now.clone() {
         Condition::Number {

@@ -5,7 +5,7 @@
 
 use gpui::{
     Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled,
-    Window, div, prelude::*, px,
+    WeakEntity, Window, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, IconName, Sizable,
@@ -13,18 +13,25 @@ use gpui_component::{
     checkbox::Checkbox,
     h_flex,
     input::{Input, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
     tag::Tag,
     v_flex,
 };
-use tx_workshop_model::{Card, ModelCopy, ModelEntry, ModuleType, NewModel, RadioSettings};
+use tx_workshop_model::{
+    Card, LabelMatch, ModelCopy, ModelEntry, ModelList, ModelOrder, ModuleType, NewModel,
+    RadioSettings, label_fits,
+};
 
 use crate::form::{self, Limit, hint, labelled};
+use crate::labels;
 use crate::workspace::MainWindow;
 
 /// What a card has, besides the open model.
 #[derive(Clone, Debug)]
 pub struct CardModels {
-    pub models: Vec<ModelEntry>,
+    pub list: ModelList,
+    pub has_labels: bool,
+    pub label_match: LabelMatch,
     deleted: Vec<ModelEntry>,
     /// What the radio would call the next one. `None` if the app can't make
     /// models for this radio.
@@ -39,13 +46,33 @@ impl CardModels {
     pub fn read(card: &Card, settings: &RadioSettings) -> CardModels {
         let has_files = settings.radio().is_some() && settings.selected_model().is_some();
         let hardware = settings.hardware();
-        CardModels {
-            // The open model can be read even if these can't.
+        // The open model can be read even if these can't.
+        let list = card.model_list().unwrap_or_else(|_| ModelList {
             models: card.models().unwrap_or_default(),
+            labels: Vec::new(),
+            order: ModelOrder::NameUp,
+        });
+        CardModels {
+            has_labels: match settings.radio() {
+                Some(radio) => radio.has_labels(),
+                None => !list.labels.is_empty(),
+            },
+            label_match: settings.label_match(),
+            list,
             deleted: card.deleted_models().unwrap_or_default(),
             next_name: card.next_model_name().ok().filter(|_| has_files),
             longest_name: hardware.radio.model_name_bytes,
             internal_module: hardware.internal_module(None),
+        }
+    }
+}
+
+impl CardModels {
+    /// The models with these labels, sorted as on the radio.
+    pub fn shown(&self, chosen: &[String]) -> Vec<&ModelEntry> {
+        match self.has_labels {
+            true => self.list.shown(chosen, self.label_match, self.list.order),
+            false => self.list.models.iter().collect(),
         }
     }
 }
@@ -57,6 +84,27 @@ pub enum CardChange {
     Copy(String, ModelCopy),
     Delete(String),
     Restore(String),
+    /// Gives a model a label, or takes it away.
+    Label(String, String, bool),
+    AddLabel(String),
+    /// The label, and its new name.
+    RenameLabel(String, String),
+    DeleteLabel(String),
+    /// The label, and its new place from 0.
+    MoveLabel(String, usize),
+    Sort(ModelOrder),
+}
+
+impl CardChange {
+    pub fn is_about_labels(&self) -> bool {
+        !matches!(
+            self,
+            CardChange::Create(_)
+                | CardChange::Copy(..)
+                | CardChange::Delete(_)
+                | CardChange::Restore(_)
+        )
+    }
 }
 
 /// What the person asks for on this screen.
@@ -67,6 +115,12 @@ pub enum Action {
     Copy(ModelEntry),
     Delete(ModelEntry),
     Restore(String),
+    /// Ticks a label to see only the models with it, or takes the tick away.
+    ClickLabel(String),
+    NewLabel,
+    RenameLabel(String),
+    DeleteLabel(String),
+    Change(CardChange),
 }
 
 pub fn shown_name(entry: &ModelEntry) -> &str {
@@ -77,18 +131,21 @@ pub fn shown_name(entry: &ModelEntry) -> &str {
 }
 
 /// The screen. `open` and `selected` are the files that are open here and
-/// selected on the radio.
+/// selected on the radio, and `ticked` the labels to show the models of.
 pub fn screen(
     card: &CardModels,
     open: Option<&str>,
     selected: Option<&str>,
+    ticked: &[String],
     cx: &mut Context<MainWindow>,
 ) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
     let border = cx.theme().border;
-    let count = match card.models.len() {
-        1 => "1 model on the card".into(),
-        count => format!("{count} models on the card"),
+    let shown = card.shown(ticked);
+    let count = match (shown.len(), card.list.models.len()) {
+        (some, all) if some != all => format!("{some} of {all} models on the card"),
+        (_, 1) => "1 model on the card".into(),
+        (_, count) => format!("{count} models on the card"),
     };
     let can_change = card.next_name.is_some();
     let new = button("new-model".into(), "New model…", Action::New, cx)
@@ -102,12 +159,19 @@ pub fn screen(
             .border_b_1()
             .border_color(border)
             .child(
-                div()
+                v_flex()
                     .w(px(200.))
                     .flex_none()
-                    .truncate()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(shown_name(entry).to_owned()),
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(shown_name(entry).to_owned()),
+                    )
+                    .when(card.has_labels && !entry.labels.is_empty(), |name| {
+                        let labels = entry.labels.join(", ");
+                        name.child(div().text_xs().truncate().text_color(muted).child(labels))
+                    }),
             )
             .child(
                 div()
@@ -119,7 +183,7 @@ pub fn screen(
             )
     };
     let mut models = Vec::new();
-    for entry in &card.models {
+    for entry in shown {
         let file = &entry.file;
         let is_open = open == Some(file);
         let is_selected = selected.is_some_and(|selected| selected.eq_ignore_ascii_case(file));
@@ -151,6 +215,9 @@ pub fn screen(
                         .accessibility_label(about("Copy"))
                         .disabled(!can_change),
                 )
+                .when(card.has_labels && !card.list.labels.is_empty(), |line| {
+                    line.child(labels_of(entry, &card.list.labels, cx))
+                })
                 .child(delete),
         );
     }
@@ -165,8 +232,11 @@ pub fn screen(
     });
     let deleted: Vec<_> = deleted.collect();
 
-    v_flex()
-        .size_full()
+    let has_none = models.is_empty() && !ticked.is_empty();
+    let list = v_flex()
+        .flex_1()
+        .min_w_0()
+        .h_full()
         .child(
             h_flex()
                 .px_3()
@@ -184,6 +254,13 @@ pub fn screen(
                 .min_h_0()
                 .overflow_y_scroll()
                 .children(models)
+                .when(has_none, |list| {
+                    list.child(
+                        div()
+                            .p_3()
+                            .child(hint("No model has the labels that are ticked.", cx)),
+                    )
+                })
                 .when(!can_change, |list| {
                     list.child(div().p_3().child(hint(
                         "The app can't create, copy or delete models for this radio yet.",
@@ -204,10 +281,60 @@ pub fn screen(
                     )
                     .children(deleted)
                 }),
-        )
+        );
+    h_flex()
+        .size_full()
+        .items_start()
+        .when(card.has_labels, |screen| {
+            screen.child(labels::column(card, ticked, cx))
+        })
+        .child(list)
 }
 
-fn button(id: String, label: &'static str, action: Action, cx: &mut Context<MainWindow>) -> Button {
+/// A menu to tick a model's labels.
+fn labels_of(
+    entry: &ModelEntry,
+    labels: &[String],
+    cx: &mut Context<MainWindow>,
+) -> impl IntoElement + use<> {
+    let (entry, labels) = (entry.clone(), labels.to_vec());
+    let main = cx.entity().downgrade();
+    Button::new(SharedString::from(format!("labels-{}", entry.file)))
+        .small()
+        .outline()
+        .label("Labels")
+        .accessibility_label(format!("Labels of {}", shown_name(&entry)))
+        .on_click(|_, _, _| {})
+        .dropdown_menu(move |menu, _, _| {
+            labels.iter().fold(menu, |menu, label| {
+                let on = entry.labels.contains(label);
+                let change = CardChange::Label(entry.file.clone(), label.clone(), !on);
+                menu.item(
+                    menu_item(label.clone(), Action::Change(change), &main)
+                        .checked(on)
+                        .disabled(!on && !label_fits(&entry.labels, label)),
+                )
+            })
+        })
+}
+
+pub fn menu_item(
+    label: impl Into<SharedString>,
+    action: Action,
+    main: &WeakEntity<MainWindow>,
+) -> PopupMenuItem {
+    let main = main.clone();
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        let _ = main.update(cx, |main, cx| main.model_action(action.clone(), window, cx));
+    })
+}
+
+pub fn button(
+    id: String,
+    label: &'static str,
+    action: Action,
+    cx: &mut Context<MainWindow>,
+) -> Button {
     let id = SharedString::from(id);
     Button::new(id.clone())
         .small()

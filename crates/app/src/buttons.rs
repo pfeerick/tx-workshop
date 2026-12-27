@@ -5,6 +5,7 @@
 
 use tx_workshop_model::{
     BUTTON_GROUPS, Button, ButtonEdit, ButtonKind, ButtonStart, MAX_BUTTON_NAME_BYTES, Model, Part,
+    RadioType, SourceKind,
 };
 
 use crate::describe::Described;
@@ -101,9 +102,18 @@ fn group_start_text(start: GroupStart, model: &Described) -> String {
     }
 }
 
+/// The name on the radio.
+pub fn label(number: u8, radio: &RadioType) -> String {
+    match radio.button_switch(number) {
+        Some(switch) => switch.to_string(),
+        None => format!("SW{number}"),
+    }
+}
+
 /// Such as `SW2 Lmp`.
 fn name(number: u8, model: &Described) -> String {
-    let source = tx_workshop_model::SourceKind::Button(number);
+    let switch = model.radio.button_switch(number);
+    let source = switch.map_or(SourceKind::Button(number), SourceKind::Switch);
     model.names.label(&source.into())
 }
 
@@ -119,7 +129,7 @@ pub fn summaries(model: &Described) -> Vec<(u8, String, String)> {
         if !button.name.is_empty() {
             parts.push(format!("“{}”", button.name));
         }
-        let label = format!("SW{}", button.number);
+        let label = label(button.number, model.radio);
         (button.number, label, parts.join(", "))
     });
     let groups = (1..=BUTTON_GROUPS).filter_map(|number| {

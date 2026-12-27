@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::{Root, Theme, ThemeRegistry};
 
+use crate::preferences::{self, PreferencesWindow};
 use crate::session::Places;
 use crate::window_place::{self, Which};
 use crate::workspace::{Command, MainWindow};
@@ -19,7 +20,7 @@ pub const APP_NAME: &str = "TX Workshop";
 /// Matches the bundle identifier on macOS and the desktop file on Linux.
 const APP_ID: &str = "io.github.pfeerick.tx-workshop";
 
-actions!(tx_workshop, [OpenCard, Save, Undo, Redo, Quit]);
+actions!(tx_workshop, [OpenCard, Save, Undo, Redo, Settings, Quit]);
 
 /// A shortcut with the system's usual modifier key.
 macro_rules! command {
@@ -77,16 +78,23 @@ pub fn set_up(cx: &mut App) {
     cx.on_action(|_: &Save, cx| command(Command::Save, cx));
     cx.on_action(|_: &Undo, cx| command(Command::Undo, cx));
     cx.on_action(|_: &Redo, cx| command(Command::Redo, cx));
+    // This one also works while the main window asks something.
+    cx.on_action(|_: &Settings, cx| cx.defer(open_preferences));
     cx.on_action(|_: &Quit, cx| command(Command::Quit, cx));
     cx.bind_keys([
         KeyBinding::new(command!("q"), Quit, None),
+        KeyBinding::new(command!(","), Settings, None),
         KeyBinding::new(command!("o"), OpenCard, None),
         KeyBinding::new(command!("s"), Save, None),
         KeyBinding::new(command!("z"), Undo, None),
         KeyBinding::new(command!("shift-z"), Redo, None),
     ]);
     cx.set_menus(vec![
-        Menu::new(APP_NAME).items([MenuItem::action(format!("Quit {APP_NAME}"), Quit)]),
+        Menu::new(APP_NAME).items([
+            MenuItem::action("Settings…", Settings),
+            MenuItem::separator(),
+            MenuItem::action(format!("Quit {APP_NAME}"), Quit),
+        ]),
         Menu::new("File").items([
             MenuItem::action("Open Card…", OpenCard),
             MenuItem::action("Save", Save),
@@ -96,11 +104,19 @@ pub fn set_up(cx: &mut App) {
             MenuItem::action("Redo", Redo),
         ]),
     ]);
-    cx.on_window_closed(|cx, _| {
-        // The simulator's window is of no use without the main one.
-        if main_window(cx).is_none() {
-            cx.quit();
-        }
+    // The simulator's window is of no use without the main one.
+    when_main_window_closes(cx, |cx| cx.quit());
+}
+
+pub fn when_main_window_closes(cx: &App, then: fn(&mut App)) {
+    cx.on_window_closed(move |cx, _| {
+        // The main window can be the one that closes the simulator's, and is out
+        // of reach until it's done.
+        cx.defer(move |cx| {
+            if main_window(cx).is_none() {
+                then(cx);
+            }
+        });
     })
     .detach();
 }
@@ -118,7 +134,7 @@ fn set_up_theme(cx: &mut App) {
         // The same colour for a highlighted line in lists as in menus.
         theme.list.active_highlight = false;
     });
-    Theme::sync_system_appearance(None, cx);
+    preferences::set_up(cx);
 }
 
 fn command(command: Command, cx: &mut App) {
@@ -134,10 +150,14 @@ fn command(command: Command, cx: &mut App) {
 }
 
 fn main_window(cx: &App) -> Option<WindowHandle<Root>> {
+    window_with::<MainWindow>(cx)
+}
+
+fn window_with<V: Render>(cx: &App) -> Option<WindowHandle<Root>> {
     let mut windows = (cx.windows().into_iter()).filter_map(|window| window.downcast::<Root>());
     windows.find(|window| {
         let root = window.read(cx);
-        root.is_ok_and(|root| root.view().clone().downcast::<MainWindow>().is_ok())
+        root.is_ok_and(|root| root.view().clone().downcast::<V>().is_ok())
     })
 }
 
@@ -156,6 +176,23 @@ fn update_main_window<C: gpui::AppContext>(
 
 fn open_main_window(cx: &mut App) -> Task<gpui::Result<WindowHandle<Root>>> {
     open_window(Which::Main, APP_NAME, cx, MainWindow::new)
+}
+
+/// Shows the window with the app's own settings.
+fn open_preferences(cx: &mut App) {
+    if let Some(window) = window_with::<PreferencesWindow>(cx) {
+        // This only fails if the window has just closed.
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        return;
+    }
+    let title = format!("{APP_NAME} Settings");
+    let opening = open_window(Which::Preferences, &title, cx, PreferencesWindow::new);
+    cx.spawn(async move |_| {
+        if let Err(error) = opening.await {
+            eprintln!("The window with the app's settings couldn't be opened: {error:#}");
+        }
+    })
+    .detach();
 }
 
 /// Opens one of the app's windows where it was last time.

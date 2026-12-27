@@ -16,11 +16,14 @@ mod describe;
 mod document;
 mod entry_form;
 mod entry_table;
+mod features;
 mod flight_modes;
 mod form;
 mod global_variables;
+mod heli;
 mod input_editor;
 mod input_table;
+mod labels;
 mod logical_switches;
 mod mix_editor;
 mod mix_table;
@@ -34,8 +37,9 @@ mod output_editor;
 mod output_table;
 mod parts;
 mod percent;
+mod preferences;
+mod sections;
 mod session;
-mod settings_view;
 mod simulator_panel;
 mod simulator_view;
 mod simulator_window;
@@ -48,8 +52,10 @@ mod timers;
 mod times;
 mod transmitter_form;
 mod transmitters;
+mod usb;
 mod window_place;
 mod workspace;
+mod zoom;
 
 use std::borrow::Cow;
 
@@ -96,6 +102,7 @@ mod tests {
             "picture-in-picture-2",
             "square-arrow-out-up-right",
             "plus",
+            "ellipsis",
         ] {
             let icon = Icons.load(&format!("icons/{icon}.svg")).unwrap();
             assert!(icon.is_some());

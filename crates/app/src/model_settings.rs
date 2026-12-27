@@ -6,15 +6,16 @@
 use std::rc::Rc;
 
 use tx_workshop_model::{
-    Model, ModelSetup, Part, SetupEdit, SourceKind, Stick, StickFilter, TrimDisplay, TrimStep,
-    throttle_source_choices,
+    MAX_LABEL_BYTES, Model, ModelSetup, Part, SetupEdit, SourceKind, Stick, StickFilter,
+    TrimDisplay, TrimStep, check_label_name, label_fits, throttle_source_choices,
 };
 
 use crate::describe::Described;
 use crate::document::Document;
-use crate::entry_form::{Control, Layout};
+use crate::entry_form::{Control, Layout, Tick};
 use crate::entry_table::{Page, Row};
 use crate::form::{self, Choice};
+use crate::workspace::sentence;
 
 const fn page(
     id: &'static str,
@@ -167,7 +168,7 @@ fn form(document: &Document, number: u8) -> Layout {
     let model = document.described();
     let setup = &model.setup;
     match number {
-        GENERAL => general(model),
+        GENERAL => general(document),
         TRIMS => trims(model),
         THROTTLE => throttle(document, setup),
         OTHER => other(model),
@@ -175,7 +176,8 @@ fn form(document: &Document, number: u8) -> Layout {
     }
 }
 
-fn general(model: &Described) -> Layout {
+fn general(document: &Document) -> Layout {
+    let model = document.described();
     let radio = model.radio;
     let set = move |edit| move |model: &mut Model| model.edit_setup(edit, radio);
     let name = Control::name(
@@ -184,14 +186,52 @@ fn general(model: &Described) -> Layout {
         radio.model_name_bytes,
         move |name| set(SetupEdit::Name(name)),
     );
-    let labels = Control::text("Labels", model.setup.labels.join(", "), "", move |text| {
-        let labels = text.split(',').map(str::trim);
-        let labels = labels.filter(|label| !label.is_empty());
-        Ok(set(SetupEdit::Labels(labels.map(str::to_owned).collect())))
+    if !radio.has_labels() {
+        return Layout {
+            rows: vec![vec![name.medium()]],
+            ..Layout::default()
+        };
+    }
+    let own = &model.setup.labels;
+    let mut labels = document.card_labels().to_vec();
+    labels.extend(
+        own.iter()
+            .filter(|label| !labels.contains(label))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    let ticks = labels.into_iter().map(|label| {
+        let on = own.contains(&label);
+        Tick {
+            on,
+            disabled: !on && !label_fits(own, &label),
+            label: label.into(),
+        }
     });
+    let ticks: Vec<_> = ticks.collect();
+    let is_full = ticks.iter().any(|tick| tick.disabled);
+    let mut rows = vec![vec![name.medium()]];
+    if !ticks.is_empty() {
+        rows.push(vec![Control::ticks("Labels", ticks, move |label, on| {
+            set(SetupEdit::Label(label.to_owned(), on))
+        })]);
+    }
+    let new = Control::add("New label", MAX_LABEL_BYTES, move |label| {
+        check_label_name(label).map_err(|error| sentence(&error).to_string())?;
+        Ok(set(SetupEdit::Label(label.to_owned(), true)))
+    });
+    rows.push(vec![new.medium()]);
+    let mut notes = vec![
+        "The radio's list of models can show only those with a label. Rename, sort and delete \
+         labels on the Models screen."
+            .to_owned(),
+    ];
+    if is_full {
+        notes.push("A model has no room for more labels, or not for ones that long.".into());
+    }
     Layout {
-        rows: vec![vec![name.medium(), labels.wide()]],
-        notes: vec!["Labels sort the models on the radio. Put a comma between two of them.".into()],
+        rows,
+        notes,
         ..Layout::default()
     }
 }

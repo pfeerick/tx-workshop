@@ -60,7 +60,10 @@ impl Row {
     pub fn setting(number: u8, label: String, text: String) -> Row {
         Row {
             number,
-            summary: format!("{label}: {text}"),
+            summary: match label.is_empty() {
+                true => text.clone(),
+                false => format!("{label}: {text}"),
+            },
             cells: vec![label, text],
             tags: Vec::new(),
             warnings: Vec::new(),
@@ -73,6 +76,8 @@ impl Row {
 pub struct EntryTable {
     document: Entity<Document>,
     page: &'static Page,
+    /// Whether it is part of a longer page, which scrolls and has the title.
+    in_section: bool,
     form: Option<(Entity<EntryForm>, Subscription)>,
     scroll: ScrollHandle,
     _observer: Subscription,
@@ -88,10 +93,45 @@ impl EntryTable {
         EntryTable {
             document,
             page,
+            in_section: false,
             form: None,
             scroll: ScrollHandle::new(),
             _observer: observer,
         }
+    }
+
+    pub fn in_section(
+        document: Entity<Document>,
+        page: &'static Page,
+        cx: &mut Context<Self>,
+    ) -> EntryTable {
+        EntryTable {
+            in_section: true,
+            ..EntryTable::new(document, page, cx)
+        }
+    }
+
+    /// What the entries say, on one line, and their warnings.
+    pub fn summary(&self, cx: &App) -> (String, Vec<String>) {
+        let document = self.document.read(cx);
+        if document.model().problem(self.page.part).is_some() {
+            return ("Can't be shown or edited".into(), Vec::new());
+        }
+        let mut rows = (self.page.rows)(document);
+        let warnings = rows.iter_mut().flat_map(|row| row.warnings.drain(..));
+        let warnings = warnings.collect();
+        let summary = match rows.as_mut_slice() {
+            // The label would repeat the section's title.
+            [row] if row.cells.len() == 2 => std::mem::take(&mut row.cells[1]),
+            rows => {
+                // In a short list, it is worth knowing that one is off.
+                let all = rows.len() <= 2;
+                let used = rows.iter_mut().filter(|row| all || row.used);
+                let texts = used.map(|row| std::mem::take(&mut row.summary));
+                texts.collect::<Vec<_>>().join("; ")
+            }
+        };
+        (summary, warnings)
     }
 
     /// Whether the open form holds something that isn't valid.
@@ -105,7 +145,12 @@ impl EntryTable {
 
     fn open(&mut self, number: u8, window: &mut Window, cx: &mut Context<Self>) {
         let (document, page) = (self.document.clone(), self.page);
-        let form = cx.new(|cx| EntryForm::new(document, page, number, window, cx));
+        let alone = self.in_section && self.has_one_entry(cx);
+        let form = cx.new(|cx| {
+            let mut form = EntryForm::new(document, page, number, window, cx);
+            form.set_alone(alone);
+            form
+        });
         let events = cx.subscribe_in(&form, window, |this, _, event, window, cx| match event {
             FormEvent::Closed => {
                 this.form = None;
@@ -163,6 +208,11 @@ impl EntryTable {
                 self.open(row.number, window, cx);
             }
         }
+    }
+
+    /// If there is only ever one, there is nothing to choose.
+    fn has_one_entry(&self, cx: &App) -> bool {
+        self.page.add.is_none() && (self.page.rows)(self.document.read(cx)).len() == 1
     }
 
     fn row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
@@ -255,6 +305,17 @@ impl EntryTable {
     }
 }
 
+fn titles_row(titles: impl Iterator<Item = gpui::Div>, cx: &App) -> gpui::Div {
+    h_flex()
+        .py_1p5()
+        .pr_3()
+        .border_y_1()
+        .border_color(cx.theme().border)
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .children(titles)
+}
+
 impl Render for EntryTable {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let document = self.document.read(cx);
@@ -263,6 +324,10 @@ impl Render for EntryTable {
         }
         let heading = (self.page.heading)(document);
         let rows = (self.page.rows)(document);
+        let one_form = (self.form.as_ref()).filter(|_| self.in_section && self.has_one_entry(cx));
+        if let Some((form, _)) = one_form {
+            return v_flex().child(form.clone());
+        }
         let add = self.page.add.as_ref().map(|add| {
             Button::new("add")
                 .small()
@@ -286,9 +351,16 @@ impl Render for EntryTable {
                 .child(*title)
         });
 
-        v_flex()
+        let table = v_flex().min_w_0();
+        if self.in_section {
+            return table
+                .pb_3()
+                .child(div().px_3().pb_2().text_color(muted).child(heading))
+                .child(titles_row(titles, cx))
+                .children(rows);
+        }
+        table
             .size_full()
-            .min_w_0()
             .child(
                 h_flex()
                     .px_3()
@@ -298,16 +370,7 @@ impl Render for EntryTable {
                     .child(div().text_sm().text_color(muted).child(heading))
                     .children(add),
             )
-            .child(
-                h_flex()
-                    .py_1p5()
-                    .pr_3()
-                    .border_y_1()
-                    .border_color(cx.theme().border)
-                    .text_xs()
-                    .text_color(muted)
-                    .children(titles),
-            )
+            .child(titles_row(titles, cx))
             .child(
                 div()
                     .relative()

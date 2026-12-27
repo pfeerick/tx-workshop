@@ -5,6 +5,7 @@
 use std::fmt;
 
 use crate::model_list::LabelMatch;
+use crate::module_type::ModuleType;
 use crate::names::{Source, SourceKind, SourceNames};
 use crate::page::Page;
 use crate::radios::{Hardware, OtherSettings, RadioType, T15};
@@ -60,6 +61,9 @@ impl fmt::Debug for Setting {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingGroup {
+    /// The page of the radio's menus that has the group. Groups of the same
+    /// page follow each other.
+    pub page: &'static str,
     pub title: &'static str,
     pub settings: Vec<Setting>,
 }
@@ -95,22 +99,38 @@ impl RadioSettings {
         };
         let mut used = vec!["checksum", "timezoneMinutes"];
         let mut groups = Vec::new();
-        for (title, entries) in GROUPS {
-            let mut settings = Vec::new();
-            for (key, label, format) in *entries {
-                used.push(key);
-                let Some(node) = find(&nodes, key) else {
-                    continue;
-                };
-                let raw = node.text(&lines);
-                settings.push(Setting {
-                    key: (*key).to_owned(),
-                    label: (*label).to_owned(),
-                    value: format(&file, &raw).unwrap_or(raw),
-                    children: file.nested(key, &node.children),
-                });
-            }
-            groups.push(SettingGroup { title, settings });
+        for (page, title, contents) in GROUPS {
+            let settings = match contents {
+                Settings(entries) => {
+                    used.extend(entries.iter().map(|(key, ..)| *key));
+                    let found = entries.iter().filter_map(|(key, label, format)| {
+                        let node = find(&nodes, key)?;
+                        let raw = node.text(&lines);
+                        Some(Setting {
+                            key: (*key).to_owned(),
+                            label: (*label).to_owned(),
+                            value: format(&file, &raw).unwrap_or(raw),
+                            children: file.nested(key, &node.children),
+                        })
+                    });
+                    found.collect()
+                }
+                Inside(path, belongs) => {
+                    used.push(path[0]);
+                    let mut list = nodes.as_slice();
+                    for key in *path {
+                        list = find(list, key).map_or(&[], |node| &node.children);
+                    }
+                    let mut settings = file.nested(&path.join("."), list);
+                    settings.retain(|setting| belongs(&setting.key));
+                    settings
+                }
+            };
+            groups.push(SettingGroup {
+                page,
+                title,
+                settings,
+            });
         }
         let mut other = Vec::new();
         for (index, node) in nodes.iter().enumerate() {
@@ -122,20 +142,16 @@ impl RadioSettings {
                 continue;
             }
             let raw = node.text(&lines);
-            let hidden_page = key.strip_suffix("Disabled").and_then(|page| {
-                let value = page_shown(&file, &raw)?;
-                Some((format!("{} page", words(page)), value))
-            });
-            let (label, value) = hidden_page.unwrap_or((key.to_owned(), raw));
             other.push(Setting {
                 key: key.to_owned(),
-                label,
-                value,
+                label: key.to_owned(),
+                value: raw,
                 children: file.nested(key, &node.children),
             });
         }
         groups.push(SettingGroup {
-            title: "Other",
+            page: "Not shown on the radio",
+            title: "Other settings",
             settings: other,
         });
         groups.retain(|group| !group.settings.is_empty());
@@ -194,7 +210,7 @@ impl RadioSettings {
         }
     }
 
-    /// The settings in the file, grouped for display.
+    /// The settings in the file, in the groups and order of the radio's menus.
     pub fn groups(&self) -> &[SettingGroup] {
         &self.groups
     }
@@ -332,18 +348,16 @@ fn nested_text(
             "Type",
             match raw {
                 "NONE" => Some("None"),
-                "TOGGLE" => Some("Springs back"),
-                "2POS" => Some("2 positions"),
-                "3POS" => Some("3 positions"),
+                "TOGGLE" => Some("Toggle"),
                 _ => None,
             },
         ),
         ("switchConfig", "start") => (
-            "At start-up",
+            "Startup",
             match raw {
-                "START_ON" => Some("On"),
-                "START_OFF" => Some("Off"),
-                "START_PREVIOUS" => Some("As it was"),
+                "START_ON" => Some("↓"),
+                "START_OFF" => Some("↑"),
+                "START_PREVIOUS" => Some("Last"),
                 _ => None,
             },
         ),
@@ -351,20 +365,21 @@ fn nested_text(
             "Type",
             match raw {
                 "slider" => Some("Slider"),
-                "with_detent" => Some("With centre click"),
-                "without_detent" => Some("Without centre click"),
-                "multipos_switch" => Some("6 positions"),
-                "axis_x" => Some("Joystick, across"),
-                "axis_y" => Some("Joystick, up"),
+                "with_detent" => Some("Pot with detent"),
+                "without_detent" => Some("Pot"),
+                "multipos_switch" => Some("Multipos Switch"),
+                "axis_x" => Some("Axis X"),
+                "axis_y" => Some("Axis Y"),
+                "NONE" => Some("None"),
                 "switch" => Some("Switch"),
                 _ => None,
             },
         ),
-        ("potsConfig", "inv") => (
-            "Direction",
+        ("potsConfig" | "sticksConfig", "inv") => (
+            "Invert",
             match raw {
-                "0" => Some("Normal"),
-                "1" => Some("Reversed"),
+                "0" => Some("Off"),
+                "1" => Some("On"),
                 _ => None,
             },
         ),
@@ -390,6 +405,49 @@ fn nested_text(
             let weight = number(raw).map(|n| format!("{n}%"));
             return (Some("Weight".to_owned()), weight);
         }
+        ("serialPort", _) if rest.is_empty() => {
+            let label = match key {
+                "VCP" => "USB-VCP",
+                port => port,
+            };
+            return (Some(label.to_owned()), None);
+        }
+        ("serialPort", "mode") => (
+            "Mode",
+            match raw {
+                "EXT_MODULE" => Some("External module"),
+                "SBUS_TRAINER" => Some("SBUS Trainer"),
+                _ => None,
+            },
+        ),
+        ("serialPort", "power") => (
+            "Port power",
+            match raw {
+                "0" => Some("Off"),
+                "1" => Some("On"),
+                _ => None,
+            },
+        ),
+        ("customFn", _) if rest.is_empty() => {
+            let label = number(key).map(|n| format!("GF{}", n + 1));
+            return (label, None);
+        }
+        ("customFn", "swtch") => ("Switch", None),
+        ("customFn", "func") => ("Function", None),
+        ("customFn", "def") => ("Value", None),
+        ("qmFavorites", _) if rest.is_empty() => {
+            return (number(key).map(|n| format!("#{}", n + 1)), None);
+        }
+        ("keyShortcuts" | "qmFavorites", "shortcut") => (
+            "Opens",
+            match raw {
+                "OPEN_QUICK_MENU" => Some("Open Quick Menu"),
+                "MODEL_SETUP" => Some("Model Setup - Model Settings"),
+                "MANAGE_MODELS" => Some("Manage Models"),
+                "TOOLS_APPS" => Some("Tools - Apps"),
+                _ => None,
+            },
+        ),
         ("keyShortcuts", _) if rest.is_empty() => (
             match key {
                 "0" => "MDL, short press",
@@ -411,206 +469,179 @@ fn nested_text(
 type Format = fn(&File, &str) -> Option<String>;
 type Entry = (&'static str, &'static str, Format);
 
-const GROUPS: &[(&str, &[Entry])] = &[
+/// What a group shows.
+enum Contents {
+    Settings(&'static [Entry]),
+    /// The entries of the list at this path whose key passes the check.
+    Inside(&'static [&'static str], fn(&str) -> bool),
+}
+use Contents::{Inside, Settings};
+
+fn any(_: &str) -> bool {
+    true
+}
+
+fn is_button(key: &str) -> bool {
+    matches!(Source::parse(key).kind, SourceKind::Button(_))
+}
+
+const RADIO_SETUP: &str = "Radio setup";
+const HARDWARE: &str = "Hardware";
+
+/// The settings as the radio's menus have them, in the same order. A few are
+/// from other menus than Radio Setup.
+const GROUPS: &[(&str, &str, Contents)] = &[
     (
-        "General",
-        &[
-            ("semver", "Firmware version", as_written),
-            ("board", "Radio", as_written),
-            ("ownerRegistrationID", "Owner's ID", as_written),
-            ("stickMode", "Stick mode", stick_mode),
-            (
-                "templateSetup",
-                "Channel order for new models",
-                channel_order,
-            ),
-            ("imperial", "Units", |_, v| {
-                choose(v, 0, &["Metric", "Imperial"])
-            }),
-            ("ppmunit", "Channel values", |_, v| {
-                choose(v, 0, &["0%", "0.0%", "Microseconds"])
-            }),
-            ("ttsLanguage", "Voice language", as_written),
-            ("uiLanguage", "Text language", as_written),
-            ("countryCode", "Region", |_, v| {
-                choose(v, 0, &["America", "Japan", "Europe"])
-            }),
-            ("timezone", "Time zone", time_zone),
-            ("adjustRTC", "Set the clock from GPS", on_off),
-            ("gpsFormat", "GPS coordinates", |_, v| {
-                choose(v, 0, &["Degrees, minutes and seconds", "NMEA"])
-            }),
-            ("USBMode", "When USB is connected", |_, v| {
-                choose(v, 0, &["Ask", "Joystick", "Storage", "Serial"])
-            }),
-            ("rotEncMode", "Scroll wheel", |_, v| {
-                choose(v, 0, &["Normal", "Inverted"])
-            }),
-            ("splashMode", "Start-up picture", |_, v| {
-                let seconds = ["15 s", "10 s", "8 s", "6 s", "4 s", "3 s", "2 s", "1 s"];
-                choose(v, -4, &seconds)
-            }),
-            (
-                "pwrOffSpeed",
-                "Hold the power button to switch off",
-                |_, v| choose(v, -2, &["0.5 s", "3 s", "2 s", "1 s", "0 s"]),
-            ),
-            ("pwrOffIfInactive", "Switch off when idle", minutes_or_never),
-            ("switchesDelay", "Switch middle position delay", |_, v| {
-                Some(format!("{} ms", (number(v)? + 15) * 10))
-            }),
-            ("dontPlayHello", "Start-up sound", off_on),
-            ("globalTimer", "Total running time", duration),
-            ("selectedTheme", "Screen theme", as_written),
-            ("currModelFilename", "Selected model's file", as_written),
-            (MODEL_NUMBER, "Selected model's file", |_, v| {
-                v.parse().ok().map(numbered_model)
-            }),
-        ],
-    ),
-    (
-        "Sound, vibration and warnings",
-        &[
-            ("beepMode", "Beeps", alert_mode),
-            ("hapticMode", "Vibration", alert_mode),
+        RADIO_SETUP,
+        "Sound",
+        Settings(&[
+            ("beepMode", "Mode", alert_mode),
             ("speakerVolume", "Volume", |_, v| level(v, 23)),
             ("beepVolume", "Beep volume", normal_is_two),
-            ("wavVolume", "Voice and sound file volume", normal_is_two),
-            ("backgroundVolume", "Background music volume", normal_is_two),
-            ("varioVolume", "Climb sound volume", normal_is_two),
             ("beepLength", "Beep length", normal_is_two),
-            ("hapticLength", "Vibration length", normal_is_two),
-            ("hapticStrength", "Vibration strength", normal_is_two),
             ("speakerPitch", "Beep pitch", |_, v| {
                 // The radio rounds down to a multiple of 15.
                 let pitch = number(v).filter(|n| (0..=300).contains(n))?;
                 Some(format!("+{} Hz", pitch / 15 * 15))
             }),
-            ("varioPitch", "Climb sound pitch at zero", |_, v| {
+            ("wavVolume", "Wav volume", normal_is_two),
+            ("backgroundVolume", "Background volume", normal_is_two),
+            ("volumeSrc", "Control", source),
+        ]),
+    ),
+    (
+        RADIO_SETUP,
+        "Variometer",
+        Settings(&[
+            ("varioVolume", "Volume", normal_is_two),
+            ("varioPitch", "Pitch zero", |_, v| {
                 Some(format!("{} Hz", 700 + number(v)?))
             }),
-            ("varioRange", "Climb sound highest pitch", |file, v| {
+            ("varioRange", "Pitch max", |file, v| {
                 let pitch = file.number("varioPitch").unwrap_or(0);
                 Some(format!("{} Hz", 1700 + pitch + number(v)?))
             }),
-            ("varioRepeat", "Time between climb beeps at zero", |_, v| {
+            ("varioRepeat", "Repeat zero", |_, v| {
                 Some(format!("{} ms", 500 + 10 * number(v)?))
             }),
-            ("volumeSrc", "Volume control", source),
-            ("audioMuteEnable", "Mute the speaker when silent", on_off),
-            ("vBatWarn", "Low battery warning", volts),
-            ("vBatMin", "Battery meter lowest", volts),
-            ("vBatMax", "Battery meter highest", volts),
-            ("inactivityTimer", "Warn when idle", minutes_or_never),
-            (
-                "disableAlarmWarning",
-                "Warn at start-up if sound is off",
-                off_on,
-            ),
-            (
-                "disableRssiPoweroffAlarm",
-                "Warn when switching off with a receiver connected",
-                off_on,
-            ),
-            (
-                "disableTrainerPoweroffAlarm",
-                "Warn when switching off with a trainer connected",
-                off_on,
-            ),
-            ("disableRtcWarning", "Clock battery warning", off_on),
-        ],
+        ]),
     ),
     (
-        "Screen and lights",
-        &[
-            ("backlightMode", "Wake the screen with", |_, v| {
+        RADIO_SETUP,
+        "Haptic",
+        Settings(&[
+            ("hapticMode", "Mode", alert_mode),
+            ("hapticLength", "Length", normal_is_two),
+            ("hapticStrength", "Strength", normal_is_two),
+        ]),
+    ),
+    (
+        RADIO_SETUP,
+        "Alarms",
+        Settings(&[
+            ("vBatWarn", "Battery low", volts),
+            ("inactivityTimer", "Inactivity", minutes_or_off),
+            ("disableAlarmWarning", "Sound off", off_on),
+            ("disableRssiPoweroffAlarm", "Check RSSI on shutdown", off_on),
+            (
+                "disableTrainerPoweroffAlarm",
+                "Check trainer on shutdown",
+                off_on,
+            ),
+        ]),
+    ),
+    (
+        RADIO_SETUP,
+        "Backlight",
+        Settings(&[
+            ("backlightMode", "Mode", |_, v| {
                 let text = match v {
                     // The T15 treats "off" as keys.
                     "backlight_mode_keys" | "backlight_mode_off" => "Keys",
-                    "backlight_mode_sticks" => "Sticks",
-                    "backlight_mode_all" => "Keys and sticks",
-                    "backlight_mode_on" => "Always on",
+                    "backlight_mode_sticks" => "Controls",
+                    "backlight_mode_all" => "Both",
+                    "backlight_mode_on" => "ON",
                     _ => return None,
                 };
                 Some(text.to_owned())
             }),
-            ("lightAutoOff", "Idle time before dimming", |_, v| {
+            ("lightAutoOff", "Inactivity timeout", |_, v| {
                 // Steps of 5 seconds. The T15 shows 0 as the first step.
                 let steps = number(v).filter(|n| (0..=120).contains(n))?;
                 Some(format!("{} s", steps.max(1) * 5))
             }),
-            ("backlightBright", "Brightness when on", |_, v| {
+            ("backlightBright", "ON brightness", |_, v| {
                 Some(format!("{}%", 100 - number(v)?))
             }),
-            ("blOffBright", "Brightness when dimmed", |_, v| {
+            ("blOffBright", "OFF brightness", |_, v| {
                 Some(format!("{}%", number(v)?))
             }),
-            ("backlightSrc", "Brightness control", source),
             ("contrast", "Contrast or brightness", as_written),
-            ("invertLCD", "Swap black and white", on_off),
-            ("alarmsFlash", "Flash the screen for warnings", on_off),
-            ("statusLedError", "Status light, error", |_, v| {
-                led(v, "red")
-            }),
-            ("statusLedReady", "Status light, ready", |_, v| {
-                led(v, "blue")
-            }),
-            ("statusLedEmit", "Status light, transmitting", |_, v| {
-                led(v, "green")
-            }),
-        ],
+            ("backlightSrc", "Control", source),
+            ("keysBacklight", "Keys backlight", on_off),
+            ("alarmsFlash", "Alarm", on_off),
+        ]),
     ),
     (
-        "Controls, connections and menus",
-        &[
-            ("calib", "Calibration", as_written),
-            ("switchConfig", "Switches", as_written),
-            ("potsConfig", "Knobs", as_written),
-            ("noJitterFilter", "Smooth the sticks and knobs", off_on),
-            ("internalModule", "Built-in transmitter", as_written),
-            (
-                "internalModuleBaudrate",
-                "Built-in transmitter speed",
-                |file, v| Some(file.radio.module_speed(v.parse().ok()?)?.to_owned()),
-            ),
-            ("antennaMode", "Built-in transmitter's antenna", |_, v| {
-                let text = match v {
-                    "MODE_INTERNAL" => "Internal",
-                    "MODE_ASK" => "Ask when a model is loaded",
-                    "MODE_PER_MODEL" => "As each model says",
-                    "MODE_EXTERNAL" => "External",
-                    _ => return None,
-                };
-                Some(text.to_owned())
+        RADIO_SETUP,
+        "Status LED",
+        Settings(&[
+            ("statusLedDim", "Brightness", |_, v| {
+                Some(format!("{}%", 100 - number(v)?))
             }),
-            ("bluetoothMode", "Bluetooth", |_, v| {
-                let text = match v {
-                    "OFF" => "Off",
-                    "TELEMETRY" => "Telemetry to a phone",
-                    "TRAINER" => "Trainer",
-                    _ => return None,
-                };
-                Some(text.to_owned())
+            ("statusLedSrc", "Control", source),
+            ("statusLedError", "Error", |_, v| led(v, "Red")),
+            ("statusLedReady", "Ready", |_, v| led(v, "Blue")),
+            ("statusLedEmit", "Transmitting", |_, v| led(v, "Green")),
+        ]),
+    ),
+    (
+        RADIO_SETUP,
+        "GPS",
+        Settings(&[
+            ("timezone", "Time zone", time_zone),
+            ("adjustRTC", "Adjust RTC", on_off),
+            ("gpsFormat", "Coordinate format", |_, v| {
+                choose(v, 0, &["DMS", "NMEA"])
             }),
-            ("serialPort", "Serial ports", as_written),
-            ("trainer", "Trainer", as_written),
-            ("customFn", "Global functions", as_written),
-            ("keyShortcuts", "Key shortcuts", as_written),
-            ("qmFavorites", "Quick menu favourites", as_written),
-            ("radioThemesDisabled", "Themes page", page_shown),
-            ("radioGFDisabled", "Global functions page", page_shown),
-            ("modelHeliDisabled", "Helicopter page", page_shown),
-            ("modelQuickSelect", "Quick model selection", on_off),
-            ("labelSingleSelect", "Model labels", |_, v| {
-                choose(v, 0, &["Several at a time", "One at a time"])
+        ]),
+    ),
+    (
+        RADIO_SETUP,
+        "Enabled features",
+        Settings(&[
+            ("radioThemesDisabled", "Themes", off_on),
+            ("radioGFDisabled", "Global functions", off_on),
+            ("radioTrainerDisabled", "Trainer", off_on),
+            ("modelHeliDisabled", "Heli settings", off_on),
+            ("modelFMDisabled", "Flight modes", off_on),
+            ("modelGVDisabled", "Global variables", off_on),
+            ("modelCurvesDisabled", "Curves", off_on),
+            ("modelLSDisabled", "Logical switches", off_on),
+            ("modelSFDisabled", "Special functions", off_on),
+            ("modelCustomScriptsDisabled", "Mixer scripts", off_on),
+            ("modelTelemetryDisabled", "Telemetry", off_on),
+        ]),
+    ),
+    (
+        RADIO_SETUP,
+        "Manage models",
+        Settings(&[
+            ("currModelFilename", "Selected model's file", as_written),
+            (MODEL_NUMBER, "Selected model's file", |_, v| {
+                v.parse().ok().map(numbered_model)
             }),
-            ("labelMultiMode", "With several labels, match", |_, v| {
-                choose(v, 0, &["All", "Any"])
+            ("modelQuickSelect", "Model quick select", on_off),
+            ("labelSingleSelect", "Label select", |_, v| {
+                choose(v, 0, &["Multi select", "Single select"])
             }),
-            ("favMultiMode", "Favourites with labels", |_, v| {
-                choose(v, 0, &["Must match", "Optional"])
+            ("labelMultiMode", "Label matching", |_, v| {
+                choose(v, 0, &["Match all", "Match any"])
             }),
-            ("modelSelectLayout", "Model list", |_, v| {
+            ("favMultiMode", "Favorites matching", |_, v| {
+                choose(v, 0, &["Must match", "Optional match"])
+            }),
+            ("modelSelectLayout", "Layout", |_, v| {
                 let choices = [
                     "Large pictures",
                     "Small pictures",
@@ -619,8 +650,151 @@ const GROUPS: &[(&str, &[Entry])] = &[
                 ];
                 choose(v, 0, &choices)
             }),
-            ("oneLogPerDay", "One log file a day", on_off),
-        ],
+        ]),
+    ),
+    (
+        RADIO_SETUP,
+        "Key shortcuts",
+        Settings(&[
+            ("keyLockEnabled", "Key lock", on_off),
+            ("keyShortcuts", "Keys", as_written),
+        ]),
+    ),
+    (
+        RADIO_SETUP,
+        "Quick menu favorites",
+        Inside(&["qmFavorites"], any),
+    ),
+    (
+        RADIO_SETUP,
+        "General",
+        Settings(&[
+            ("oneLogPerDay", "One log per day", on_off),
+            ("splashMode", "Splash screen", |_, v| {
+                let seconds = ["15 s", "10 s", "8 s", "6 s", "4 s", "3 s", "2 s", "1 s"];
+                choose(v, -4, &seconds)
+            }),
+            ("dontPlayHello", "Startup sound", off_on),
+            ("pwrOffSpeed", "Pwr Off delay", |_, v| {
+                choose(v, -2, &["0.5 s", "3 s", "2 s", "1 s", "0 s"])
+            }),
+            ("pwrOffIfInactive", "Power Auto Off", minutes_or_off),
+            ("disablePwrOnOffHaptic", "Power ON/OFF Haptic", off_on),
+            ("ownerRegistrationID", "Owner ID", as_written),
+            ("countryCode", "Country code", |_, v| {
+                choose(v, 0, &["America", "Japan", "Europe"])
+            }),
+            ("ttsLanguage", "Voice language", as_written),
+            ("uiLanguage", "Text language", as_written),
+            ("imperial", "Units", |_, v| {
+                choose(v, 0, &["Metric", "Imperial"])
+            }),
+            ("ppmunit", "PPM Units", |_, v| {
+                choose(v, 0, &["0.--", "0.0", "us"])
+            }),
+            ("switchesDelay", "Play delay (sw. mid pos)", |_, v| {
+                Some(format!("{} ms", (number(v)? + 15) * 10))
+            }),
+            ("USBMode", "USB mode", |_, v| {
+                choose(v, 0, &["Ask", "Joystick", "Storage", "Serial"])
+            }),
+            ("usbChargeDisabled", "Charge while radio on", off_on),
+            ("rotEncMode", "Rotary Encoder Mode", |_, v| {
+                choose(v, 0, &["Normal", "Inverted"])
+            }),
+            ("invertLCD", "Swap black and white", on_off),
+            ("templateSetup", "Default channel order", channel_order),
+            ("stickMode", "Mode", stick_mode),
+        ]),
+    ),
+    (RADIO_SETUP, "Global functions", Inside(&["customFn"], any)),
+    (RADIO_SETUP, "Trainer", Inside(&["trainer", "mix"], any)),
+    (
+        HARDWARE,
+        "Battery and filter",
+        Settings(&[
+            ("vBatMin", "Battery meter range, lowest", volts),
+            ("vBatMax", "Battery meter range, highest", volts),
+            ("txVoltageCalibration", "Battery calibration", as_written),
+            ("disableRtcWarning", "Check RTC voltage", off_on),
+            ("noJitterFilter", "ADC filter", off_on),
+            ("audioMuteEnable", "Mute if no sound", on_off),
+        ]),
+    ),
+    (
+        HARDWARE,
+        "Internal RF",
+        Settings(&[
+            ("internalModule", "Type", |_, v| {
+                Some(ModuleType::parse(v)?.label().to_owned())
+            }),
+            ("internalModuleBaudrate", "Baudrate", |file, v| {
+                Some(file.radio.module_speed(v.parse().ok()?)?.to_owned())
+            }),
+            ("antennaMode", "Antenna", |_, v| {
+                let text = match v {
+                    "MODE_INTERNAL" => "Internal",
+                    "MODE_ASK" => "Ask",
+                    "MODE_PER_MODEL" => "Per model",
+                    "MODE_EXTERNAL" => "External",
+                    _ => return None,
+                };
+                Some(text.to_owned())
+            }),
+        ]),
+    ),
+    (
+        HARDWARE,
+        "External RF",
+        Settings(&[("uartSampleMode", "Sample Mode", as_written)]),
+    ),
+    (
+        HARDWARE,
+        "Bluetooth",
+        Settings(&[
+            ("bluetoothMode", "Mode", |_, v| {
+                let text = match v {
+                    "OFF" => "Off",
+                    "TELEMETRY" => "Telemetry",
+                    "TRAINER" => "Trainer",
+                    _ => return None,
+                };
+                Some(text.to_owned())
+            }),
+            ("bluetoothName", "Name", as_written),
+        ]),
+    ),
+    (HARDWARE, "Serial port", Inside(&["serialPort"], any)),
+    (HARDWARE, "Calibration", Inside(&["calib"], any)),
+    (HARDWARE, "Axis", Inside(&["sticksConfig"], any)),
+    (HARDWARE, "Pots", Inside(&["potsConfig"], any)),
+    (
+        HARDWARE,
+        "Switches",
+        Inside(&["switchConfig"], |key| !is_button(key)),
+    ),
+    (
+        HARDWARE,
+        "Customizable switches",
+        Inside(&["switchConfig"], is_button),
+    ),
+    (
+        "Other menus",
+        "Themes",
+        Settings(&[("selectedTheme", "Theme", as_written)]),
+    ),
+    (
+        "Other menus",
+        "Statistics",
+        Settings(&[("globalTimer", "Total running time", duration)]),
+    ),
+    (
+        "Other menus",
+        "About",
+        Settings(&[
+            ("board", "Radio", as_written),
+            ("semver", "Firmware version", as_written),
+        ]),
     ),
 ];
 
@@ -648,10 +822,6 @@ fn off_on(_: &File, text: &str) -> Option<String> {
     choose(text, 0, &["On", "Off"])
 }
 
-fn page_shown(_: &File, text: &str) -> Option<String> {
-    choose(text, 0, &["Shown", "Hidden"])
-}
-
 /// What the sticks can control, in the order of the file's numbers.
 pub const STICK_MODES: [&str; 4] = [
     "Mode 1 (left stick: rudder and elevator)",
@@ -661,7 +831,13 @@ pub const STICK_MODES: [&str; 4] = [
 ];
 
 fn stick_mode(_: &File, text: &str) -> Option<String> {
-    choose(text, 0, &STICK_MODES)
+    let modes = [
+        "1: Left = Rud+Ele",
+        "2: Left = Rud+Thr",
+        "3: Left = Ail+Ele",
+        "4: Left = Ail+Thr",
+    ];
+    choose(text, 0, &modes)
 }
 
 fn channel_order(file: &File, text: &str) -> Option<String> {
@@ -700,11 +876,11 @@ fn time_zone(file: &File, text: &str) -> Option<String> {
     Some(format!("UTC{sign}{}:{:02}", minutes / 60, minutes % 60))
 }
 
-fn minutes_or_never(_: &File, text: &str) -> Option<String> {
+fn minutes_or_off(_: &File, text: &str) -> Option<String> {
     Some(match number(text)? {
-        0 => "Never".to_owned(),
-        1 => "After 1 minute".to_owned(),
-        minutes => format!("After {minutes} minutes"),
+        0 => "Off".to_owned(),
+        1 => "1 minute".to_owned(),
+        minutes => format!("{minutes} minutes"),
     })
 }
 
@@ -716,9 +892,9 @@ fn duration(_: &File, text: &str) -> Option<String> {
 
 fn alert_mode(_: &File, text: &str) -> Option<String> {
     let text = match text {
-        "mode_quiet" => "Off",
-        "mode_alarms" => "Warnings only",
-        "mode_nokeys" => "All but key presses",
+        "mode_quiet" => "Quiet",
+        "mode_alarms" => "Alarm",
+        "mode_nokeys" => "NoKey",
         "mode_all" => "All",
         _ => return None,
     };
@@ -754,27 +930,10 @@ fn led(text: &str, default: &str) -> Option<String> {
         "LED_COLOR_RED" => "Red".to_owned(),
         "LED_COLOR_GREEN" => "Green".to_owned(),
         "LED_COLOR_BLUE" => "Blue".to_owned(),
-        "LED_COLOR_DEFAULT" => format!("Default ({default})"),
+        // The radio shows only the colour.
+        "LED_COLOR_DEFAULT" => default.to_owned(),
         _ => return None,
     })
-}
-
-/// Turns `modelCurves` into `Model curves`.
-fn words(name: &str) -> String {
-    let mut out = String::new();
-    let mut previous_upper = true;
-    for (index, c) in name.chars().enumerate() {
-        if index == 0 {
-            out.extend(c.to_uppercase());
-        } else if c.is_uppercase() && !previous_upper {
-            out.push(' ');
-            out.extend(c.to_lowercase());
-        } else {
-            out.push(c);
-        }
-        previous_upper = c.is_uppercase();
-    }
-    out
 }
 
 /// The contents of a `radio.yml` with another model selected. Leaves out its

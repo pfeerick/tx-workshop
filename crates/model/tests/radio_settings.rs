@@ -35,6 +35,8 @@ switchConfig:
    SA:
       type: 3POS
       name: "flap"
+   SW2:
+      start: START_PREVIOUS
 trainer:
    mix:
       2:
@@ -59,31 +61,27 @@ fn shows_readable_values() {
     assert_eq!(settings.board(), Some("t15"));
     assert_eq!(settings.stick_mode(), Some(1));
     for (key, label, value) in [
-        (
-            "stickMode",
-            "Stick mode",
-            "Mode 2 (left stick: rudder and throttle)",
-        ),
+        ("stickMode", "Mode", "2: Left = Rud+Thr"),
         ("timezone", "Time zone", "UTC-3:30"),
-        ("splashMode", "Start-up picture", "15 s"),
-        ("switchesDelay", "Switch middle position delay", "100 ms"),
-        ("dontPlayHello", "Start-up sound", "Off"),
+        ("splashMode", "Splash screen", "15 s"),
+        ("switchesDelay", "Play delay (sw. mid pos)", "100 ms"),
+        ("dontPlayHello", "Startup sound", "Off"),
         ("globalTimer", "Total running time", "1:02:05"),
         ("speakerVolume", "Volume", "12 of 23"),
         ("beepVolume", "Beep volume", "2 of 4 (normal)"),
-        ("varioPitch", "Climb sound pitch at zero", "800 Hz"),
-        ("varioRange", "Climb sound highest pitch", "1600 Hz"),
-        ("vBatWarn", "Low battery warning", "6.6 V"),
-        ("volumeSrc", "Volume control", "S1"),
-        ("backlightBright", "Brightness when on", "80%"),
-        ("backlightMode", "Wake the screen with", "Keys and sticks"),
-        ("statusLedReady", "Status light, ready", "Default (blue)"),
-        ("disableRtcWarning", "Clock battery warning", "Off"),
-        ("modelHeliDisabled", "Helicopter page", "Hidden"),
-        ("modelCurvesDisabled", "Model curves page", "Shown"),
+        ("varioPitch", "Pitch zero", "800 Hz"),
+        ("varioRange", "Pitch max", "1600 Hz"),
+        ("vBatWarn", "Battery low", "6.6 V"),
+        ("volumeSrc", "Control", "S1"),
+        ("backlightBright", "ON brightness", "80%"),
+        ("backlightMode", "Mode", "Both"),
+        ("statusLedReady", "Ready", "Blue"),
+        ("disableRtcWarning", "Check RTC voltage", "Off"),
+        ("modelHeliDisabled", "Heli settings", "Off"),
+        ("modelCurvesDisabled", "Curves", "On"),
         ("mysterySetting", "mysterySetting", "42"),
         // Not a value the specification lists, so shown as it is.
-        ("USBMode", "When USB is connected", "9"),
+        ("USBMode", "USB mode", "9"),
     ] {
         let setting = get(&settings, key);
         assert_eq!((&*setting.label, &*setting.value), (label, value));
@@ -91,13 +89,37 @@ fn shows_readable_values() {
     let keys: Vec<_> = settings.groups().iter().flat_map(|g| &g.settings).collect();
     assert!(!keys.iter().any(|s| s.key == "checksum"));
 
-    let switch = &get(&settings, "switchConfig").children[0];
-    assert_eq!(switch.label, "SA");
-    assert_eq!(switch.children[0].value, "3 positions");
-    let throttle = &get(&settings, "trainer").children[0].children[0];
+    let group = |title| {
+        let mut groups = settings.groups().iter();
+        groups.find(|group| group.title == title).expect(title)
+    };
+    let switches = &group("Switches").settings;
+    assert_eq!(switches.len(), 1);
+    assert_eq!(switches[0].label, "SA");
+    assert_eq!(switches[0].children[0].value, "3POS");
+    let buttons = &group("Customizable switches").settings;
+    assert_eq!(buttons[0].label, "SW2");
+    assert_eq!(buttons[0].children[0].value, "Last");
+    assert_eq!(group("Other settings").settings.len(), 1);
+    let throttle = &group("Trainer").settings[0];
     assert_eq!(throttle.label, "Throttle");
     let values: Vec<_> = throttle.children.iter().map(|s| &*s.value).collect();
     assert_eq!(values, ["CH1", "Replace", "80%"]);
+}
+
+/// Each page's groups must follow each other, for a heading above them.
+#[test]
+fn the_groups_go_by_page() {
+    let settings = read(RADIO);
+    let mut pages: Vec<_> = settings.groups().iter().map(|group| group.page).collect();
+    pages.dedup();
+    let expected = [
+        "Radio setup",
+        "Hardware",
+        "Other menus",
+        "Not shown on the radio",
+    ];
+    assert_eq!(pages, expected);
 }
 
 #[test]

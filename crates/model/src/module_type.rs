@@ -316,7 +316,7 @@ mod tests {
     use crate::radios::OtherSettings;
 
     fn hardware(board: &str, internal: Option<&str>, on_aux_port: bool) -> Hardware {
-        let mut radios = RadioType::DESCRIBED.iter();
+        let mut radios = RadioType::ALL.iter();
         let radio = radios.find(|radio| radio.board == board).unwrap();
         let others = OtherSettings {
             internal_module: internal.map(str::to_owned),
@@ -426,7 +426,7 @@ mod tests {
         }
         let second_group = "c14 gx10 gx15 n14 pa01 st16 t15h7 t15pro t22 tx15 tx16smk3 v12 x10 \
                             x10express x12s";
-        for radio in RadioType::DESCRIBED {
+        for radio in RadioType::ALL {
             let is_in_group = second_group.split(' ').any(|board| board == radio.board);
             let first = if is_in_group { "115k" } else { "400k" };
             assert_eq!(radio.module_speed(0), Some(first), "{}", radio.board);

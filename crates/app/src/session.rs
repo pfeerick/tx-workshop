@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use tx_workshop_model::{Card, Model, NewCard, Overwrite, Part, RadioType};
 use tx_workshop_simulator::{
-    Controls, Event, Firmware, ModuleStore, Simulator, StartOptions, WorkingCard,
+    Controls, Event, Firmware, ModuleStore, Position, Simulator, StartOptions, Switch, WorkingCard,
 };
 
 use crate::parts;
@@ -59,6 +59,12 @@ pub struct Places {
     pub transmitters: PathBuf,
     /// The places of the app's windows.
     pub windows: PathBuf,
+    /// How large the simulated radio's screen is shown.
+    pub zoom: PathBuf,
+    /// The app's own settings.
+    pub preferences: PathBuf,
+    /// Which sections of a page are open.
+    pub sections: PathBuf,
 }
 
 impl gpui::Global for Places {}
@@ -74,6 +80,9 @@ impl Places {
             cards: data.join("cards"),
             transmitters: data.join("transmitters.txt"),
             windows: data.join("windows.txt"),
+            zoom: data.join("zoom.txt"),
+            sections: data.join("sections.txt"),
+            preferences: data.join("preferences.txt"),
         }
     }
 
@@ -201,13 +210,13 @@ pub struct Radio {
     pub events: Receiver<Event>,
 }
 
-/// Switches a radio on, waits for its first screen, and brings the buttons SW1
-/// to SW6 back to how they were.
+/// Switches a radio on, waits for its first screen, and brings the buttons
+/// back to how they were, except those that are `None`.
 fn switch_on(
     firmware: &Firmware,
     card: &Path,
     controls: &Controls,
-    buttons: &[bool],
+    buttons: &[Option<bool>],
 ) -> Result<Radio> {
     let options = StartOptions {
         card: card.to_owned(),
@@ -235,7 +244,7 @@ fn switch_on(
 
 /// Pressing a button can turn others in its group off, so this turns buttons on
 /// first and then looks again for ones to turn off.
-fn restore_buttons(simulator: &Simulator, wanted: &[bool]) -> Result<()> {
+fn restore_buttons(simulator: &Simulator, wanted: &[Option<bool>]) -> Result<()> {
     if wanted.is_empty() {
         return Ok(());
     }
@@ -247,7 +256,7 @@ fn restore_buttons(simulator: &Simulator, wanted: &[bool]) -> Result<()> {
     for turning_on in [true, false] {
         for (button, on) in (0..).zip(wanted.iter().copied()) {
             let now = simulator.buttons().get(usize::from(button)).copied();
-            if on == turning_on && now == Some(!on) {
+            if on == Some(turning_on) && now == Some(!turning_on) {
                 for down in [true, false] {
                     simulator.set_button(button, down).map_err(text)?;
                     sleep(SHORTEST_PRESS);
@@ -321,7 +330,17 @@ impl Session {
         controls: &Controls,
         buttons: &[bool],
     ) -> Result<Radio> {
-        switch_on(firmware, self.card.path(), controls, buttons)
+        // A switch that is a button too, and that is down, brings itself back.
+        let is_down = |index: usize| {
+            let switch = u8::try_from(index + 1).ok();
+            let switch = switch.and_then(|number| self.radio.button_switch(number));
+            let number = switch.and_then(|switch| self.radio.switch_number(switch));
+            number.is_some_and(|number| controls.switch(Switch(number)) != Position::Up)
+        };
+        let buttons = buttons.iter().copied().enumerate();
+        let buttons = buttons.map(|(index, on)| (!is_down(index)).then_some(on));
+        let buttons: Vec<_> = buttons.collect();
+        switch_on(firmware, self.card.path(), controls, &buttons)
     }
 
     pub fn model_path(&self) -> PathBuf {
@@ -413,11 +432,9 @@ pub mod tests {
     use std::fs;
     use std::sync::LazyLock;
 
-    use tx_workshop_model::{Amount, Limit, MixEdit, OutputEdit, T15, TX16S_MK3};
-    use tx_workshop_simulator::{Position, Switch};
-
     use super::*;
     use crate::test_card::TestCard;
+    use tx_workshop_model::{Amount, Limit, MixEdit, OutputEdit, T15, TX16S_MK3};
 
     pub static STAND_IN: LazyLock<Vec<u8>> = LazyLock::new(|| {
         wat::parse_str(include_str!("../../simulator/tests/stand_in.wat")).unwrap()
@@ -611,6 +628,9 @@ pub mod tests {
             cache: folder.join("cache"),
             transmitters: folder.join("transmitters.txt"),
             windows: folder.join("windows.txt"),
+            zoom: folder.join("zoom.txt"),
+            sections: folder.join("sections.txt"),
+            preferences: folder.join("preferences.txt"),
         };
         let chosen = folder.join("chosen.wasm");
         fs::write(&chosen, &*STAND_IN).unwrap();
@@ -636,6 +656,9 @@ pub mod tests {
             cache: folder.join("cache"),
             transmitters: folder.join("transmitters.txt"),
             windows: folder.join("windows.txt"),
+            zoom: folder.join("zoom.txt"),
+            sections: folder.join("sections.txt"),
+            preferences: folder.join("preferences.txt"),
         };
         // Where the app kept the T15's before it knew other radios.
         fs::create_dir_all(&places.modules).unwrap();

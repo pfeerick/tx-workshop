@@ -6,10 +6,11 @@ use std::rc::Rc;
 
 use tx_workshop_model::{
     Action, Adjustment, CHANNELS, MAX_FILE_NAME_BYTES, MAX_HAPTIC_PATTERN, Model, Module, Part,
-    PlainAction, Reading, Repeat, ResetTarget, Sound, Source, SourceKind, SpecialFunction,
-    SpecialFunctionEdit, TrainerControl,
+    PlainAction, RadioType, Reading, Repeat, ResetTarget, Sound, Source, SourceKind,
+    SpecialFunction, SpecialFunctionEdit, TrainerControl,
 };
 
+use crate::buttons;
 use crate::describe::{self, Described};
 use crate::document::Document;
 use crate::entry_form::{self, Control, Layout};
@@ -71,9 +72,24 @@ fn sound(sound: Sound) -> &'static str {
     }
 }
 
+/// The radios that call their backlight this.
+const BRIGHTNESS: [&str; 9] = [
+    "bumblebee",
+    "gx12",
+    "n14",
+    "t14",
+    "t20",
+    "t20v2",
+    "tpros",
+    "tprov2",
+    "v14",
+];
+
 /// The function by the name that the radio shows, and what that means if the
 /// name doesn't say it.
-fn function(action: &Action) -> (&'static str, &'static str) {
+fn function(action: &Action, radio: &RadioType) -> (&'static str, &'static str) {
+    // Some names are shorter where the screen is.
+    let is_narrow = radio.screen.0 < 200;
     match action {
         Action::None => ("---", "choose a function"),
         Action::Plain(action) => {
@@ -83,12 +99,17 @@ fn function(action: &Action) -> (&'static str, &'static str) {
             };
             (plain(*action), more)
         }
+        Action::OverrideChannel { .. } if is_narrow => ("Overr.", "override a channel"),
+        Action::PlayTrack { .. } if is_narrow => ("Ply Trk", "play a track"),
+        Action::PlayValue { .. } if is_narrow => ("Play Val", "play a value"),
+        Action::RunScript { .. } if is_narrow => ("Lua", "a script"),
         Action::OverrideChannel { .. } => ("Override", "a channel"),
         Action::Trainer(_) => ("Trainer", ""),
         Action::Reset(_) => ("Reset", ""),
         Action::SetTimer { .. } => ("Set", "a timer"),
         Action::AdjustVariable { .. } => ("Adjust", "a global variable"),
         Action::Volume(_) => ("Volume", ""),
+        Action::Backlight(_) if BRIGHTNESS.contains(&radio.board) => ("Brightness", ""),
         Action::Backlight(_) => ("Backlight", ""),
         Action::SetFailsafe(_) => ("Set Failsafe", ""),
         Action::PlaySound { .. } => ("Play Sound", ""),
@@ -99,6 +120,7 @@ fn function(action: &Action) -> (&'static str, &'static str) {
         Action::RunLights { .. } => ("RGB leds", "a light script"),
         Action::Haptic { .. } => ("Haptic", ""),
         Action::Log { .. } => ("SD Logs", ""),
+        Action::ShowScreen { .. } if !radio.has_colour_screen => ("Set Screen", ""),
         Action::ShowScreen { .. } => ("Set Main Screen", ""),
         Action::PressButton { .. } => ("Push CS", "press a button"),
         _ => ("Unknown", ""),
@@ -106,8 +128,8 @@ fn function(action: &Action) -> (&'static str, &'static str) {
 }
 
 /// The function, for the list to choose it from.
-fn function_label(action: &Action) -> String {
-    match (action, function(action)) {
+fn function_label(action: &Action, radio: &RadioType) -> String {
+    match (action, function(action, radio)) {
         (Action::Unknown { function, .. }, _) => format!("Unknown: {function}"),
         (_, (name, "")) => name.into(),
         (_, (name, more)) => format!("{name} ({more})"),
@@ -270,10 +292,14 @@ pub fn action(action: &Action, model: &Described) -> String {
         Action::PressButton {
             button,
             tenths: time,
-        } => format!("SW{button} for {} s", tenths(*time)),
+        } => format!(
+            "{} for {} s",
+            buttons::label(*button, model.radio),
+            tenths(*time)
+        ),
         _ => String::new(),
     };
-    let (name, _) = function(action);
+    let (name, _) = function(action, model.radio);
     match settings.as_str() {
         "" => name.into(),
         settings => format!("{name}: {settings}"),
@@ -451,15 +477,15 @@ fn choices(now: &Action, model: &Described) -> Vec<Choice<Action>> {
     all.extend(others.map(Action::Plain));
     all.retain(|action| model.hardware.offers(action));
     let choices = all.into_iter().map(|action| {
-        let name = function_label(&action);
-        match name == function_label(now) {
+        let name = function_label(&action, model.radio);
+        match name == function_label(now, model.radio) {
             true => Choice::new(name, now.clone()),
             false => Choice::new(name, action),
         }
     });
     let mut choices: Vec<_> = choices.collect();
     choices.sort_by_key(|choice| choice.label.to_lowercase());
-    form::with_current(choices, now.clone(), || function_label(now))
+    form::with_current(choices, now.clone(), || function_label(now, model.radio))
 }
 
 fn form(document: &Document, number: u8) -> Layout {
@@ -798,7 +824,9 @@ fn settings(document: &Document, now: &Action, set: Set) -> Vec<Control> {
             )]
         }
         Action::PressButton { button, tenths } => {
-            let buttons = numbers(1, 6, &|number| format!("SW{number}"));
+            let buttons = numbers(1, model.radio.button_count(), &|number| {
+                buttons::label(number, model.radio)
+            });
             vec![
                 Control::choose("Button", shown(buttons, button), &button, {
                     let set = set.clone();
@@ -936,5 +964,12 @@ mod tests {
         assert!(has(&names("keyLockEnabled: 1\n"), "No Keys"));
         let mk3 = names("board: tx16smk3\n");
         assert!(has(&mk3, "RGB leds") && !has(&mk3, "Audio Amp Off"));
+
+        // One without colour has names of its own.
+        let own = ["Set Screen", "Brightness", "Ply Trk", "Lua (", "Overr."];
+        let gx12 = names("board: gx12\n");
+        assert!(own.iter().all(|name| has(&gx12, name)), "{gx12:?}");
+        assert!(!own.iter().any(|name| has(&t15, name)), "{t15:?}");
+        assert!(!has(&gx12, "No Touch"));
     }
 }

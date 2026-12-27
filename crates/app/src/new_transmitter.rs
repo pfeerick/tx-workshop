@@ -125,8 +125,9 @@ impl NewTransmitterForm {
         let name = cx.new(|cx| {
             form::text_state(String::new(), Some(NAME_LIMIT), window, cx).placeholder(radio.name)
         });
-        let radios = RadioType::ALL.iter();
-        let radios = radios.map(|radio| Choice::new(radio.name, *radio));
+        let mut radios = RadioType::ALL.to_vec();
+        radios.sort_by_key(|radio| radio.name.to_lowercase());
+        let radios = radios.iter().map(|radio| Choice::new(radio.name, *radio));
         let radios = form::select(radios, Some(radio), true, window, cx);
         let made = lists(radio, &choices, window, cx);
         let general = vec![

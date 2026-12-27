@@ -8,8 +8,8 @@ use gpui::{
 };
 use gpui_component::{Sizable, select::Select};
 use tx_workshop_model::{
-    Amount, INPUTS, InputEdit, InputLine, InputLineId, InputTrim, MAX_INPUT_NAME_BYTES,
-    MAX_INPUT_PERCENT, MAX_SCALE, Model, Side, Source, SourceKind, Switch, SwitchKind,
+    Amount, INPUTS, InputEdit, InputLine, InputLineId, InputTrim, MAX_INPUT_PERCENT,
+    MAX_NAME_BYTES, MAX_SCALE, Model, Side, Source, SourceKind, Switch, SwitchKind,
 };
 
 use crate::curve_field::{CurveEvent, CurveField, with_amount};
@@ -152,7 +152,8 @@ impl InputEditor {
             (Field::Name, line.name.clone()),
             (Field::Scale, line.scale.to_string()),
         ];
-        let mut inputs = Inputs::default();
+        let radio = document.read(cx).hardware().radio;
+        let mut inputs = Inputs::new(MAX_NAME_BYTES, radio);
         for (field, text) in texts {
             subscriptions.push(inputs.add(field, text, window, cx, Self::type_in));
         }
@@ -211,7 +212,8 @@ impl InputEditor {
         let id = self.id;
         let result = match (field, line.input) {
             (Field::InputName, Some(input)) => {
-                let name = form::name(text, MAX_INPUT_NAME_BYTES);
+                let radio = self.document.read(cx).hardware().radio;
+                let name = form::name(text, radio.input_name_bytes);
                 let change =
                     name.map(|name| move |model: &mut Model| model.set_input_name(input, &name));
                 self.document.update(cx, |document, cx| {
