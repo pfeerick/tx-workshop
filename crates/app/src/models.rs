@@ -25,6 +25,7 @@ use tx_workshop_model::{
 
 use crate::form::{self, Limit, hint, labelled};
 use crate::labels;
+use crate::radio_group::RadioGroup;
 use crate::workspace::MainWindow;
 
 /// What a card has, besides the open model.
@@ -138,6 +139,7 @@ pub fn screen(
     open: Option<&str>,
     selected: Option<&str>,
     ticked: &[String],
+    settings: Option<Entity<RadioGroup>>,
     cx: &mut Context<MainWindow>,
 ) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
@@ -292,7 +294,7 @@ pub fn screen(
         .size_full()
         .items_start()
         .when(card.has_labels, |screen| {
-            screen.child(labels::column(card, ticked, cx))
+            screen.child(labels::column(card, ticked, settings, cx))
         })
         .child(list)
 }

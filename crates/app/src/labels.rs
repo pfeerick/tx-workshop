@@ -20,6 +20,7 @@ use tx_workshop_model::{LabelLanguage, ModelOrder};
 
 use crate::form::{self, Limit, hint, labelled};
 use crate::models::{self, Action, CardChange, CardModels, FormEvent, menu_item};
+use crate::radio_group::RadioGroup;
 use crate::workspace::{MainWindow, sentence};
 
 /// The name that the radio has for it.
@@ -67,6 +68,7 @@ impl Render for DraggedLabel {
 pub fn column(
     card: &CardModels,
     ticked: &[String],
+    settings: Option<Entity<RadioGroup>>,
     cx: &mut Context<MainWindow>,
 ) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
@@ -183,6 +185,13 @@ pub fn column(
                     }),
                 ),
         )
+        .children(settings.map(|settings| {
+            v_flex()
+                .gap_1()
+                .child("On the radio")
+                .child(hint("Changes are for the simulated radio only.", cx))
+                .child(settings)
+        }))
 }
 
 fn label_menu(

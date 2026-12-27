@@ -12,7 +12,10 @@ use gpui::{
     App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, RenderImage, ScrollHandle,
     SharedString, Subscription, Task, WeakEntity, Window, prelude::*,
 };
-use tx_workshop_model::{ButtonKind, Hardware, KnobType, Model, Part, RadioSettings, SwitchLetter};
+use tx_workshop_model::{
+    ButtonKind, Hardware, KnobType, Model, Part, RadioChange, RadioFile, RadioSettings,
+    SwitchLetter,
+};
 use tx_workshop_simulator::{
     Analog, Controls, Event, Firmware, Key, Position, Screen, Switch, fixed_position,
 };
@@ -20,10 +23,12 @@ use tx_workshop_simulator::{
 use crate::describe;
 use crate::document::Document;
 use crate::parts;
+use crate::radio_document::RadioDocument;
 use crate::session::{
-    Places, Radio, RadioChanges, Readback, Result, SHORTEST_PRESS, Sent, Session, Snapshot,
+    Places, Radio, RadioChanges, Readback, Result, SHORTEST_PRESS, Seen, Sent, Session, Snapshot,
 };
 use crate::simulators::Simulators;
+use crate::workspace::sentence;
 use crate::zoom::{self, Zoom, Zooms};
 
 const REFRESH: Duration = Duration::from_millis(33);
@@ -81,7 +86,9 @@ struct OpenModel {
     /// The card's folder.
     folder: PathBuf,
     document: Entity<Document>,
-    _observer: Subscription,
+    /// The radio's own settings.
+    radio: Entity<RadioDocument>,
+    _observers: [Subscription; 2],
 }
 
 pub struct SimulatorPanel {
@@ -103,6 +110,12 @@ pub struct SimulatorPanel {
     /// What someone changed on the radio.
     radio_changes: Option<RadioChanges>,
     pub(crate) other_model: Option<String>,
+    /// The radio's own settings, as the simulated radio has them.
+    radio_settings: Option<RadioFile>,
+    /// Those that someone changed there and not in the app.
+    pub(crate) changed_settings: Vec<RadioChange>,
+    /// Whether the app has edits of them that the simulated radio hasn't got.
+    pub(crate) has_new_settings: bool,
     pub(crate) sync: Sync,
     /// The channels that were changed on the radio, in words.
     pub(crate) changed: String,
@@ -174,6 +187,9 @@ impl SimulatorPanel {
             error: None,
             radio_changes: None,
             other_model: None,
+            radio_settings: None,
+            changed_settings: Vec::new(),
+            has_new_settings: false,
             sync: Sync::Same,
             changed: String::new(),
             generation: 0,
@@ -221,7 +237,9 @@ impl SimulatorPanel {
 
     /// Whether switching the radio off for good would lose someone's changes.
     pub fn has_radio_changes(&self) -> bool {
-        self.radio_changes.is_some() && matches!(self.sync, Sync::RadioChanged | Sync::BothChanged)
+        let model = self.radio_changes.is_some()
+            && matches!(self.sync, Sync::RadioChanged | Sync::BothChanged);
+        model || !self.changed_settings.is_empty()
     }
 
     fn table<'a>(&self, cx: &'a App) -> Option<&'a Model> {
@@ -246,9 +264,10 @@ impl SimulatorPanel {
     pub fn show_model(
         &mut self,
         opened: Option<(PathBuf, Entity<Document>)>,
-        settings: &RadioSettings,
+        radio: &Entity<RadioDocument>,
         cx: &mut Context<Self>,
     ) {
+        let settings = &radio.read(cx).settings().clone();
         let path = opened
             .as_ref()
             .map(|(_, document)| document.read(cx).model().path().to_owned());
@@ -270,19 +289,28 @@ impl SimulatorPanel {
             self.controls.set_analog(self.throttle(), -1024);
         }
         self.model = opened.map(|(folder, document)| OpenModel {
-            _observer: cx.observe(&document, |this, _, cx| this.compare(cx)),
+            _observers: [
+                cx.observe(&document, |this, _, cx| this.compare(cx)),
+                cx.observe(radio, |this, radio, cx| {
+                    let settings = radio.read(cx).settings().clone();
+                    this.show_settings(&settings, cx);
+                    this.compare_settings(cx);
+                }),
+            ],
             folder,
             document,
+            radio: radio.clone(),
         });
         self.show_settings(settings, cx);
         self.compare(cx);
+        self.compare_settings(cx);
         if stays_on {
             self.start(cx);
         }
     }
 
     /// Follows the settings that decide how the switches work.
-    pub fn show_settings(&mut self, settings: &RadioSettings, cx: &mut Context<Self>) {
+    fn show_settings(&mut self, settings: &RadioSettings, cx: &mut Context<Self>) {
         self.show_radio(settings);
         for switch in SwitchLetter::ALL {
             self.spring_back(switch, cx);
@@ -313,6 +341,9 @@ impl SimulatorPanel {
         self.busy = None;
         self.radio_changes = None;
         self.other_model = None;
+        self.radio_settings = None;
+        self.changed_settings.clear();
+        self.has_new_settings = false;
         drop_later(self.session.take(), cx);
     }
 
@@ -355,6 +386,7 @@ impl SimulatorPanel {
                     this.busy = None;
                     done(this, result, cx);
                     this.compare(cx);
+                    this.compare_settings(cx);
                 } else {
                     drop_later(result, cx);
                 }
@@ -392,18 +424,20 @@ impl SimulatorPanel {
         let Some(model) = &self.model else { return };
         let folder = model.folder.clone();
         let table = model.document.read(cx).model().clone();
+        let settings = model.radio.read(cx).file().clone();
         let (firmware, changes) = self.simulators.read(cx).firmware(self.hardware.radio);
         let places = self.places.clone();
         let controls = self.controls.clone();
         let radio = self.hardware.radio;
         self.radio_changes = None;
         self.other_model = None;
+        self.radio_settings = None;
         drop_later(self.session.take(), cx);
         self.run(
             SWITCHING_ON,
             move || -> Result<_> {
                 let firmware = firmware.map_or_else(|| places.load(radio), Ok)?;
-                let session = Session::prepare(&folder, &table, radio)?;
+                let session = Session::prepare(&folder, &table, &settings, radio)?;
                 let radio = session.switch_on(&firmware, &controls, &[])?;
                 Ok((firmware, session, radio))
             },
@@ -467,11 +501,11 @@ impl SimulatorPanel {
             "Switching off",
             move || {
                 let stopped = radio.simulator.stop().map_err(|error| error.to_string());
-                (stopped, session.map(|session| session.read_back()))
+                (stopped, session.map(|session| session.look()))
             },
             |this, (stopped, read), cx| {
-                if let Some(Ok(read)) = read {
-                    this.take_readback(read);
+                if let Some(Ok(seen)) = read {
+                    this.take_readback(seen);
                 }
                 if let Err(error) = stopped {
                     this.fail(
@@ -486,20 +520,35 @@ impl SimulatorPanel {
 
     /// Restarts the radio with the table's model. `approved` is what the radio
     /// has that the person agreed to lose. When the radio is off, there is
-    /// nothing to send them to, so this only drops the radio's changes.
-    pub fn send(&mut self, approved: Option<Box<Model>>, cx: &mut Context<Self>) {
+    /// nothing to send them to, so this only drops the radio's changes. The
+    /// radio's settings go with it, and `discard_settings` drops what was changed
+    /// in them on the radio.
+    pub fn send(
+        &mut self,
+        approved: Option<Box<Model>>,
+        discard_settings: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy.is_some() {
             return;
         }
         let Some(radio) = self.radio.take() else {
-            self.radio_changes = None;
-            self.compare(cx);
+            if discard_settings {
+                self.radio_settings = None;
+                self.compare_settings(cx);
+            } else {
+                self.radio_changes = None;
+                self.compare(cx);
+            }
             return;
         };
-        let (Some(mut session), Some(firmware), Some(table)) = (
+        let settings = self.model.as_ref();
+        let settings = settings.map(|model| model.radio.read(cx).file().clone());
+        let (Some(mut session), Some(firmware), Some(table), Some(settings)) = (
             self.session.clone(),
             self.firmware.clone(),
             self.table(cx).cloned(),
+            settings,
         ) else {
             self.radio = Some(radio);
             return;
@@ -511,11 +560,14 @@ impl SimulatorPanel {
         self.run(
             "Restarting the radio",
             move || {
-                let result = session.send(radio, &firmware, &table, approved.as_deref());
-                (session, result)
+                let settings = (&settings, discard_settings);
+                let result = session.send(radio, &firmware, &table, approved.as_deref(), settings);
+                let settings = session.settings().ok();
+                (session, settings, result)
             },
-            |this, (session, result), cx| {
+            |this, (session, settings, result), cx| {
                 this.session = Some(session);
+                this.radio_settings = settings;
                 this.radio_changes = None;
                 match result {
                     Ok((radio, sent)) => {
@@ -542,7 +594,11 @@ impl SimulatorPanel {
     #[cfg(test)]
     pub fn prepare(&mut self, folder: &std::path::Path, table: &Model) {
         let radio = self.hardware.radio;
-        self.session = Some(Session::prepare(folder, table, radio).unwrap());
+        let settings = tx_workshop_model::Card::open(folder)
+            .unwrap()
+            .radio_file()
+            .unwrap();
+        self.session = Some(Session::prepare(folder, table, &settings, radio).unwrap());
     }
 
     /// The labels of the model that the radio was given.
@@ -641,10 +697,10 @@ impl SimulatorPanel {
         // What it had saved before may still hold changes.
         self.run(
             "Reading the radio's changes",
-            move || session.read_back(),
-            move |this, read, cx| {
-                if let Ok(read) = read {
-                    this.take_readback(read);
+            move || session.look(),
+            move |this, seen, cx| {
+                if let Ok(seen) = seen {
+                    this.take_readback(seen);
                 }
                 this.fail(format!("The simulated radio stopped working. {reason}"), cx);
             },
@@ -652,10 +708,13 @@ impl SimulatorPanel {
         );
     }
 
-    fn take_readback(&mut self, read: Readback) {
+    fn take_readback(&mut self, seen: Seen) {
+        if seen.settings.is_some() {
+            self.radio_settings = seen.settings;
+        }
         self.other_model = None;
         self.radio_changes = None;
-        match read {
+        match seen.model {
             Readback::Same => {}
             Readback::Changed(changes) => self.radio_changes = Some(changes),
             Readback::OtherModel(name) => self.other_model = Some(name),
@@ -710,6 +769,41 @@ impl SimulatorPanel {
         cx.notify();
     }
 
+    /// Works out how the radio's own settings compare with those in the app.
+    fn compare_settings(&mut self, cx: &mut Context<Self>) {
+        let (Some(model), Some(session)) = (&self.model, &self.session) else {
+            return;
+        };
+        let mine = model.radio.read(cx).file();
+        let sent = &session.sent_settings;
+        let radio = self.radio_settings.as_ref().unwrap_or(sent);
+        self.changed_settings = mine.changes_in_simulator(sent, radio);
+        self.has_new_settings = !radio.changes_in_simulator(sent, mine).is_empty();
+        cx.notify();
+    }
+
+    /// Makes the changes to the radio's own settings in the app too.
+    pub(crate) fn use_settings(&mut self, cx: &mut Context<Self>) {
+        let (Some(model), Some(session), Some(theirs)) =
+            (&self.model, &mut self.session, &self.radio_settings)
+        else {
+            return;
+        };
+        let changes = std::mem::take(&mut self.changed_settings);
+        let result = (model.radio).update(cx, |radio, cx| {
+            cx.notify();
+            radio.edit(|file| file.take_over(&changes, theirs))
+        });
+        let result = result.and_then(|()| session.sent_settings.take_over(&changes, theirs));
+        if let Err(error) = result {
+            self.fail(
+                format!("These settings can't be used. {}", sentence(&error)),
+                cx,
+            );
+        }
+        self.compare_settings(cx);
+    }
+
     /// Asks for the radio's changes to be put in the table.
     pub(crate) fn ask_to_use(&mut self, cx: &mut Context<Self>) {
         if let Some(changes) = self.radio_changes.clone() {
@@ -726,7 +820,11 @@ impl SimulatorPanel {
     /// Drops the changes made on the radio, which the person has seen named.
     pub(crate) fn discard_radio_changes(&mut self, cx: &mut Context<Self>) {
         let approved = self.radio_changes.clone().map(|changes| changes.model);
-        self.send(approved, cx);
+        self.send(approved, false, cx);
+    }
+
+    pub(crate) fn discard_settings(&mut self, cx: &mut Context<Self>) {
+        self.send(None, true, cx);
     }
 
     // The controls
@@ -1040,7 +1138,7 @@ async fn watch(this: WeakEntity<SimulatorPanel>, cx: &mut AsyncApp) {
         let before = seen.clone();
         let look = cx.background_spawn(async move {
             let now = session.snapshot();
-            let read = (now != before).then(|| session.read_back());
+            let read = (now != before).then(|| session.look());
             (now, read)
         });
         let (now, read) = look.await;
@@ -1048,12 +1146,13 @@ async fn watch(this: WeakEntity<SimulatorPanel>, cx: &mut AsyncApp) {
             None => {}
             // Probably still being written, so look again next time.
             Some(Err(_)) => {}
-            Some(Ok(read)) => {
+            Some(Ok(seen_now)) => {
                 let updated = this.update(cx, |this, cx| {
                     if this.generation == generation {
                         seen = now;
-                        this.take_readback(read);
+                        this.take_readback(seen_now);
                         this.compare(cx);
+                        this.compare_settings(cx);
                     }
                 });
                 if updated.is_err() {
@@ -1378,6 +1477,75 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn the_radios_settings_go_both_ways(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.change_radio("stickMode: 1", "stickMode: 1\nspeakerVolume: 9");
+        let file = card.folder.join("RADIO/radio.yml");
+        let on_card = fs::read(&file).unwrap();
+        let (_main, panel, cx) = open(&card, true, cx);
+        let radio = panel.read_with(cx, |panel, _| panel.model.as_ref().unwrap().radio.clone());
+        let volume = |cx: &mut VisualTestContext| {
+            radio.read_with(cx, |radio, _| {
+                let settings = radio.settings();
+                let volume = settings.setting(&["speakerVolume"]).unwrap();
+                volume.control.as_ref().unwrap().value()
+            })
+        };
+        let set = |volume: i32, cx: &mut VisualTestContext| {
+            radio.update(cx, |radio, cx| {
+                let volume = tx_workshop_model::RadioValue::Number(volume);
+                radio.set(&["speakerVolume".into()], &volume).unwrap();
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        // An unsaved change is on the radio from the start.
+        set(12, cx);
+        switch_on(&panel, cx);
+        let theirs = panel.read_with(cx, |panel, _| {
+            let model = panel.session.as_ref().unwrap().model_path();
+            let folder = model.ancestors().nth(2).unwrap();
+            folder.join("RADIO/radio.yml")
+        });
+        let text = fs::read_to_string(&theirs).unwrap();
+        assert!(text.contains("speakerVolume: 12"), "{text}");
+        panel.read_with(cx, |panel, _| {
+            assert!(!panel.has_new_settings && panel.changed_settings.is_empty());
+        });
+
+        // Then the radio saves another one.
+        fs::write(
+            &theirs,
+            text.replace("speakerVolume: 12", "speakerVolume: 15"),
+        )
+        .unwrap();
+        wait_until("the change", &panel, cx, |panel| {
+            !panel.changed_settings.is_empty()
+        });
+        assert!(panel.read_with(cx, |panel, _| panel.has_radio_changes()));
+        panel.update(cx, |panel, cx| panel.use_settings(cx));
+        cx.run_until_parked();
+        assert_eq!(volume(cx), Some(tx_workshop_model::RadioValue::Number(15)));
+        assert!(!panel.read_with(cx, |panel, _| panel.has_radio_changes()));
+
+        // One in the app needs the radio to restart.
+        set(3, cx);
+        assert!(panel.read_with(cx, |panel, _| panel.has_new_settings));
+        panel.update(cx, |panel, cx| panel.send(None, false, cx));
+        wait_until("the restart", &panel, cx, |panel| {
+            panel.busy.is_none() && !panel.has_new_settings
+        });
+        let text = fs::read_to_string(&theirs).unwrap();
+        assert!(text.contains("speakerVolume: 3"), "{text}");
+        assert!(panel.read_with(cx, |panel, _| panel.is_on()));
+        assert_eq!(
+            fs::read(&file).unwrap(),
+            on_card,
+            "the card stays as it was"
+        );
+    }
+
+    #[gpui::test]
     async fn an_output_from_the_radio_joins_edited_mixes(cx: &mut TestAppContext) {
         let card = TestCard::new();
         card.write(&format!(
@@ -1645,6 +1813,8 @@ mod tests {
     async fn an_mk3_has_its_own_controls_and_module(cx: &mut TestAppContext) {
         let card = TestCard::new();
         card.change_radio("board: t15", "board: tx16smk3");
+        let sliders = "   SL1:\n      type: slider\n   SL2:\n      type: slider\n";
+        card.change_radio("switchConfig:", &format!("{sliders}switchConfig:"));
         // The T15's module is there, and is of no use to this radio.
         let (_main, panel, cx) = open(&card, true, cx);
         assert!(!panel.read_with(cx, |panel, cx| panel.is_ready(cx)));

@@ -1,6 +1,6 @@
 # TX Workshop
 
-TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and edits the radio's models, shows the radio's settings read-only, and runs the models in a simulated radio. It knows the 49 radios that EdgeTX has a simulator for, such as the Jumper T15, the RadioMaster TX16S and the RadioMaster GX12. It runs on Windows, Linux and macOS, on x64 and arm64.
+TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and edits the radio's models, and runs them in a simulated radio, where you can also try other radio settings. It never writes those settings to a card that you open. It knows the 49 radios that EdgeTX has a simulator for, such as the Jumper T15, the RadioMaster TX16S and the RadioMaster GX12. It runs on Windows, Linux and macOS, on x64 and arm64.
 
 **This is an independent project. It is not part of EdgeTX, and the EdgeTX project does not endorse or support it.** It is written from scratch and contains no code from EdgeTX, OpenTX or Companion.
 
@@ -23,7 +23,7 @@ Development has just started. The app can already:
 - set up the internal and external transmitter module, the failsafe and the trainer
 - set up telemetry sensors, also calculated ones, and the signal alarms and climb tones
 - ask which version to keep if the radio changed the same part of the model too
-- show the radio's own settings, read-only, in the order of the radio's menus
+- show the radio's own settings, its global functions included, in the order of the radio's menus. You can change them for the simulated radio, but not on the card
 - follow the computer's light or dark mode, or always use one of them
 - run the model in a simulated radio next to the table, with its screen, keys, sticks, switches, knobs, buttons and channel outputs. It can have a window of its own, and the radio's screen can be zoomed in
 - send the edited model to the simulated radio, and take over what was changed on it

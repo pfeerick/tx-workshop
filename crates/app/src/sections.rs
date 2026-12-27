@@ -8,30 +8,38 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::{fs, io};
 
+use crate::document::Document;
+use crate::entry_table::{EntryTable, Page};
+use crate::form;
+use crate::global_functions::GlobalFunctions;
+use crate::radio_document::{self, RadioDocument};
+use crate::radio_group::{self, RadioGroup};
+use crate::session::Places;
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement, Render, ScrollHandle,
     SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Sizable, h_flex, scroll::ScrollableElement, v_flex,
+    ActiveTheme, Icon, IconName, Sizable, button::Button, h_flex, scroll::ScrollableElement, v_flex,
 };
-use tx_workshop_model::{RadioSettings, Setting};
-
-use crate::document::Document;
-use crate::entry_table::{EntryTable, Page};
-use crate::form;
-use crate::session::Places;
 
 const MODEL: &str = "model";
 const RADIO: &str = "radio";
+const RADIO_SETUP: &str = "Radio setup";
+const GLOBAL_FUNCTIONS: &str = "Global functions";
 /// Open until the person folds or opens something.
 const FIRST_OPEN: &str = "model Name and labels";
 
 enum Body {
     /// Part of the model, to edit.
     Table(Entity<EntryTable>),
-    /// To read only.
-    Settings(Vec<Setting>),
+    /// Some of the radio's settings.
+    Settings(Entity<RadioGroup>),
+    /// The radio's global functions, in a table that follows them.
+    Functions {
+        table: Entity<EntryTable>,
+        _source: Entity<GlobalFunctions>,
+    },
 }
 
 struct Section {
@@ -49,10 +57,11 @@ impl gpui::Global for OpenSections {}
 pub struct SectionPage {
     /// Tells the sections of this page from others with the same title.
     name: &'static str,
-    note: Option<&'static str>,
+    /// For the page with the radio's settings.
+    radio: Option<Entity<RadioDocument>>,
     sections: Vec<Section>,
     scroll: ScrollHandle,
-    _observer: Option<Subscription>,
+    _observer: Subscription,
 }
 
 /// The open sections. A file that isn't there is from before the first change.
@@ -71,16 +80,6 @@ fn write(file: &Path, open: &BTreeSet<String>) -> io::Result<()> {
     fs::write(file, lines.concat())
 }
 
-fn sections_of(settings: &RadioSettings) -> Vec<Section> {
-    let groups = settings.groups().iter();
-    let sections = groups.map(|group| Section {
-        page: Some(group.page),
-        title: group.title,
-        body: Body::Settings(group.settings.clone()),
-    });
-    sections.collect()
-}
-
 impl SectionPage {
     /// For parts of the model, each with its title.
     pub fn of_model(
@@ -96,21 +95,69 @@ impl SectionPage {
         });
         let sections = sections.collect();
         let observer = cx.observe(document, |_, _, cx| cx.notify());
-        let mut this = SectionPage::new(MODEL, None, sections, Some(observer), cx);
+        let mut this = SectionPage::new(MODEL, None, sections, observer, cx);
         this.show(window, cx);
         this
     }
 
-    pub fn of_radio(settings: &RadioSettings, cx: &mut App) -> SectionPage {
-        let note = "These can only be changed on the radio.";
-        SectionPage::new(RADIO, Some(note), sections_of(settings), None, cx)
+    pub fn of_radio(radio: &Entity<RadioDocument>, cx: &mut Context<Self>) -> SectionPage {
+        let observer = cx.observe(radio, |this, _, cx| {
+            this.follow_radio(cx);
+            cx.notify();
+        });
+        let mut this = SectionPage::new(RADIO, Some(radio.clone()), Vec::new(), observer, cx);
+        this.follow_radio(cx);
+        this
+    }
+
+    /// Makes a section for each group of the radio's settings that hasn't got
+    /// one yet.
+    fn follow_radio(&mut self, cx: &mut Context<Self>) {
+        let Some(radio) = self.radio.clone() else {
+            return;
+        };
+        let groups = radio.read(cx).settings().groups().iter();
+        let mut groups: Vec<_> = groups.map(|group| (group.page, group.title)).collect();
+        // This has its own table, also for a radio that has none yet.
+        let has_table = radio.read(cx).file().can_edit_global_functions();
+        if has_table && !groups.iter().any(|(_, title)| *title == GLOBAL_FUNCTIONS) {
+            let trainer = groups.iter().position(|(_, title)| *title == "Trainer");
+            let setup = groups.iter().rposition(|(page, _)| *page == RADIO_SETUP);
+            let place = trainer.or(setup.map(|last| last + 1));
+            groups.insert(
+                place.unwrap_or(groups.len()),
+                (RADIO_SETUP, GLOBAL_FUNCTIONS),
+            );
+        }
+        let mut old = std::mem::take(&mut self.sections);
+        for (page, title) in groups {
+            let old = old
+                .iter()
+                .position(|section| section.title == title)
+                .map(|i| old.remove(i));
+            self.sections.push(old.unwrap_or_else(|| Section {
+                page: Some(page),
+                title,
+                body: match has_table && title == GLOBAL_FUNCTIONS {
+                    true => {
+                        let functions = cx.new(|cx| GlobalFunctions::new(radio.clone(), cx));
+                        let table = functions.read(cx).table.clone();
+                        Body::Functions {
+                            table,
+                            _source: functions,
+                        }
+                    }
+                    false => Body::Settings(cx.new(|cx| RadioGroup::new(radio.clone(), title, cx))),
+                },
+            }));
+        }
     }
 
     fn new(
         name: &'static str,
-        note: Option<&'static str>,
+        radio: Option<Entity<RadioDocument>>,
         sections: Vec<Section>,
-        observer: Option<Subscription>,
+        observer: Subscription,
         cx: &mut App,
     ) -> SectionPage {
         if !cx.has_global::<OpenSections>() {
@@ -119,17 +166,23 @@ impl SectionPage {
         }
         SectionPage {
             name,
-            note,
+            radio,
             sections,
             scroll: ScrollHandle::new(),
             _observer: observer,
         }
     }
 
-    /// Shows the radio's settings again after they changed.
-    pub fn set_settings(&mut self, settings: &RadioSettings, cx: &mut Context<Self>) {
-        self.sections = sections_of(settings);
-        cx.notify();
+    #[cfg(test)]
+    pub fn group(&self, title: &str) -> Option<Entity<RadioGroup>> {
+        let section = self
+            .sections
+            .iter()
+            .find(|section| section.title == title)?;
+        match &section.body {
+            Body::Settings(group) => Some(group.clone()),
+            _ => None,
+        }
     }
 
     /// The titles, for a list to jump from, with the page that each starts.
@@ -172,7 +225,7 @@ impl SectionPage {
 
     fn get_ready(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         // A field with an error keeps what was typed.
-        if let Body::Table(table) = &self.sections[index].body
+        if let Body::Table(table) | Body::Functions { table, .. } = &self.sections[index].body
             && !table.read(cx).has_errors(cx)
         {
             table.update(cx, |table, cx| table.show(window, cx));
@@ -193,7 +246,7 @@ impl SectionPage {
     fn tables(&self) -> impl Iterator<Item = (usize, &Entity<EntryTable>)> {
         let sections = self.sections.iter().enumerate();
         sections.filter_map(|(index, section)| match &section.body {
-            Body::Table(table) => Some((index, table)),
+            Body::Table(table) | Body::Functions { table, .. } => Some((index, table)),
             Body::Settings(_) => None,
         })
     }
@@ -233,28 +286,27 @@ impl SectionPage {
         let open = self.is_open(index, cx);
         let muted = cx.theme().muted_foreground;
         let (summary, warnings) = match &section.body {
-            Body::Table(table) => {
+            Body::Table(table) | Body::Functions { table, .. } => {
                 let (summary, warnings) = table.read(cx).summary(cx);
                 // The first entry can have the same name as the section.
                 let start = format!("{title}: ");
                 let summary = summary.strip_prefix(&start).unwrap_or(&summary);
                 (summary.to_owned(), warnings)
             }
-            Body::Settings(settings) => (summary(settings), Vec::new()),
+            Body::Settings(group) => {
+                let summary = radio_group::summary(group.read(cx).settings(cx));
+                (summary, Vec::new())
+            }
         };
         let warning = (!warnings.is_empty()).then(|| {
             let id = SharedString::from(format!("section-warning-{title}"));
             form::sign(id, warnings.join(" "), cx)
         });
         let body = open.then(|| match &section.body {
-            Body::Table(table) => div().pl_6().child(table.clone()).into_any_element(),
-            Body::Settings(settings) => {
-                let mut rows = Vec::new();
-                for setting in settings {
-                    add_rows(setting, 0, &mut rows, cx);
-                }
-                v_flex().px_3().pb_3().children(rows).into_any_element()
+            Body::Table(table) | Body::Functions { table, .. } => {
+                div().pl_6().child(table.clone()).into_any_element()
             }
+            Body::Settings(group) => div().px_3().pb_3().child(group.clone()).into_any_element(),
         });
         let label = SharedString::from(format!("{title}: {summary}"));
         let chevron = match open {
@@ -321,93 +373,60 @@ impl Render for SectionPage {
         let titles = self.titles().into_iter().enumerate();
         let sections = titles.map(|(index, (heading, _))| self.section(index, heading, cx));
         let sections: Vec<_> = sections.collect();
-        let muted = cx.theme().muted_foreground;
-        v_flex()
-            .size_full()
-            .min_w_0()
-            .children(self.note.map(|note| {
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .text_color(muted)
-                    .child(note)
-            }))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        v_flex()
-                            .id(self.name)
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .children(sections),
-                    )
-                    .vertical_scrollbar(&self.scroll),
-            )
-    }
-}
-
-/// The settings inside another one on one line, or `None` if they have some of
-/// their own.
-fn on_one_line(setting: &Setting) -> Option<String> {
-    let children = &setting.children;
-    if children.is_empty() || children.iter().any(|child| !child.children.is_empty()) {
-        return None;
-    }
-    if let [child] = children.as_slice() {
-        return Some(child.value.clone());
-    }
-    let children = children.iter().filter(|child| !child.value.is_empty());
-    let parts = children.map(|child| format!("{} {}", child.label, child.value));
-    Some(parts.collect::<Vec<_>>().join(", "))
-}
-
-fn summary(settings: &[Setting]) -> String {
-    let is_simple = settings.iter().all(|setting| setting.children.is_empty());
-    let parts = settings.iter().map(|setting| {
-        if setting.children.is_empty() {
-            return format!("{} {}", setting.label, setting.value);
-        }
-        let inside = on_one_line(setting).unwrap_or_else(|| summary(&setting.children));
-        format!("{}: {inside}", setting.label)
-    });
-    let parts: Vec<_> = parts.collect();
-    parts.join(if is_simple { ", " } else { "; " })
-}
-
-/// Adds a row for the setting, and one for each setting nested in it.
-fn add_rows(setting: &Setting, depth: u8, rows: &mut Vec<AnyElement>, cx: &App) {
-    let inside = on_one_line(setting);
-    let value = inside.clone().unwrap_or_else(|| setting.value.clone());
-    let row = h_flex()
-        .items_start()
-        .gap_4()
-        .py_1p5()
-        .pl(px(24.))
-        .border_t_1()
-        .border_color(cx.theme().border)
-        .child(
+        let note = self.radio.clone().map(|radio| radio_note(&radio, cx));
+        v_flex().size_full().min_w_0().children(note).child(
             div()
-                .w(px(240.))
-                .flex_none()
-                .pl(px(18.) * f32::from(depth))
-                .when(depth > 0, |label| {
-                    label.text_color(cx.theme().muted_foreground)
-                })
-                .child(setting.label.clone()),
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    v_flex()
+                        .id(self.name)
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .children(sections),
+                )
+                .vertical_scrollbar(&self.scroll),
         )
-        .child(div().flex_1().min_w_0().child(value));
-    rows.push(row.into_any_element());
-    if inside.is_none() {
-        for child in &setting.children {
-            add_rows(child, depth + 1, rows, cx);
-        }
     }
+}
+
+/// Says what happens to changes of the radio's settings.
+fn radio_note(radio: &Entity<RadioDocument>, cx: &App) -> gpui::Div {
+    let changes = radio.read(cx).file().changes();
+    let note = "Changes here are for the simulated radio only. The app doesn't save them to the \
+                card, so they are gone when you close it.";
+    let line = v_flex()
+        .flex_1()
+        .min_w_0()
+        .text_color(cx.theme().muted_foreground)
+        .child(note)
+        .when(!changes.is_empty(), |line| {
+            line.child(format!("Changed: {}", radio_document::names(&changes)))
+        });
+    let discard = (!changes.is_empty()).then(|| {
+        let radio = radio.clone();
+        Button::new("discard-radio-settings")
+            .small()
+            .outline()
+            .label("Undo all")
+            .debug_selector(|| "discard-radio-settings".into())
+            .on_click(move |_, _, cx| {
+                radio.update(cx, |radio, cx| {
+                    radio.discard();
+                    cx.notify();
+                });
+            })
+    });
+    h_flex()
+        .px_3()
+        .py_2()
+        .gap_3()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(line)
+        .children(discard)
 }
 
 #[cfg(test)]
@@ -425,24 +444,5 @@ mod tests {
             assert_eq!(read(&file), open);
         }
         fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[test]
-    fn sums_up_settings() {
-        let text =
-            b"beepMode: mode_all\nspeakerVolume: 9\nswitchConfig:\n  SA:\n    type: 3POS\n    \
-                     name: \"\"\n  SF:\n    type: TOGGLE\n    name: Trn\n";
-        let settings = RadioSettings::from_bytes(text);
-        let summaries = settings
-            .groups()
-            .iter()
-            .map(|group| summary(&group.settings));
-        assert_eq!(
-            summaries.collect::<Vec<_>>(),
-            [
-                "Mode All, Volume 9 of 23",
-                "SA: Type 3POS; SF: Type Toggle, Name Trn"
-            ]
-        );
     }
 }

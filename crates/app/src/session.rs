@@ -9,7 +9,7 @@ use std::sync::mpsc::Receiver;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use tx_workshop_model::{Card, Model, NewCard, Overwrite, Part, RadioType};
+use tx_workshop_model::{Card, Error, Model, NewCard, Overwrite, Part, RadioFile, RadioType};
 use tx_workshop_simulator::{
     Controls, Event, Firmware, ModuleStore, Position, Simulator, StartOptions, Switch, WorkingCard,
 };
@@ -283,6 +283,13 @@ pub enum Readback {
     OtherModel(String),
 }
 
+/// What the radio's copy of the card holds.
+pub struct Seen {
+    pub model: Readback,
+    /// The radio's own settings, unless they can't be read.
+    pub settings: Option<RadioFile>,
+}
+
 /// What came of sending the model to the radio. In each case it runs again.
 pub enum Sent {
     Done,
@@ -300,23 +307,34 @@ pub struct Session {
     /// The model that the radio was given, or that it has and the person has
     /// dealt with. `None` if the app can't edit any part of it.
     pub sent: Option<Model>,
+    /// The same for the radio's own settings.
+    pub sent_settings: RadioFile,
     radio: &'static RadioType,
 }
 
 impl Session {
     /// Copies the card, and on the copy selects the table's model and puts the
     /// table's edits in it.
-    pub fn prepare(folder: &Path, table: &Model, radio: &'static RadioType) -> Result<Session> {
+    pub fn prepare(
+        folder: &Path,
+        table: &Model,
+        settings: &RadioFile,
+        radio: &'static RadioType,
+    ) -> Result<Session> {
         let card = WorkingCard::copy_of(folder).map_err(text)?;
         let file = table.path().file_name().unwrap_or_default();
         let mut session = Session {
             card: Arc::new(card),
             file: file.to_string_lossy().into_owned(),
             sent: None,
+            sent_settings: settings.clone(),
             radio,
         };
         Card::open(session.card.path())
-            .and_then(|card| card.select_for_simulator(&session.file))
+            .and_then(|card| {
+                card.select_for_simulator(&session.file)?;
+                card.use_settings_for_simulator(settings)
+            })
             .map_err(text)?;
         if !parts::editable(table).is_empty() {
             session.write(table)?;
@@ -362,6 +380,33 @@ impl Session {
         Ok(())
     }
 
+    /// The radio's own settings, as it has them now.
+    pub fn settings(&self) -> std::result::Result<RadioFile, Error> {
+        Card::open(self.card.path())?.radio_file()
+    }
+
+    /// Gives the radio its settings again with the edits of `mine`. It has to be
+    /// off. What was changed on the radio stays there, unless `discard` says
+    /// otherwise.
+    fn write_settings(&mut self, mine: &RadioFile, discard: bool) -> Result<()> {
+        let radio = self.settings().map_err(text)?;
+        let sent = &self.sent_settings;
+        let theirs = mine.changes_in_simulator(sent, &radio);
+        let is_same = radio.changes_in_simulator(sent, mine).is_empty();
+        if is_same && (theirs.is_empty() || !discard) {
+            return Ok(());
+        }
+        let mut new = mine.clone();
+        if !discard {
+            new.take_over(&theirs, &radio).map_err(text)?;
+        }
+        Card::open(self.card.path())
+            .and_then(|card| card.use_settings_for_simulator(&new))
+            .map_err(text)?;
+        self.sent_settings = mine.clone();
+        Ok(())
+    }
+
     /// The files as they are, to tell cheaply whether the radio wrote any.
     pub fn snapshot(&self) -> Snapshot {
         let read = |path: PathBuf| std::fs::read(path).ok();
@@ -369,6 +414,13 @@ impl Session {
             read(self.model_path()),
             read(self.card.path().join("RADIO").join("radio.yml")),
         ])
+    }
+
+    pub fn look(&self) -> Result<Seen> {
+        Ok(Seen {
+            model: self.read_back()?,
+            settings: self.settings().ok(),
+        })
     }
 
     /// Reads the radio's copy of the model. The radio changes some settings by
@@ -393,13 +445,14 @@ impl Session {
 
     /// Restarts the radio with the table's model. If that would lose changes
     /// made on the radio, other than the `approved` ones, it restarts
-    /// with its own.
+    /// with its own. The radio's settings go with it.
     pub fn send(
         &mut self,
         radio: Radio,
         firmware: &Firmware,
         table: &Model,
         approved: Option<&Model>,
+        (settings, discard): (&RadioFile, bool),
     ) -> Result<(Radio, Sent)> {
         let controls = radio.simulator.controls();
         let buttons = radio.simulator.buttons();
@@ -415,10 +468,13 @@ impl Session {
                 Sent::Conflict(changes)
             }
             _ => {
-                self.write(table)?;
+                if self.sent.is_some() {
+                    self.write(table)?;
+                }
                 Sent::Done
             }
         };
+        self.write_settings(settings, discard)?;
         let radio = self.switch_on(firmware, &controls, &buttons)?;
         Ok((radio, outcome))
     }
@@ -439,6 +495,14 @@ pub mod tests {
     pub static STAND_IN: LazyLock<Vec<u8>> = LazyLock::new(|| {
         wat::parse_str(include_str!("../../simulator/tests/stand_in.wat")).unwrap()
     });
+
+    fn settings(card: &TestCard) -> RadioFile {
+        Card::open(&card.folder).unwrap().radio_file().unwrap()
+    }
+
+    fn prepare(card: &TestCard, table: &Model) -> Result<Session> {
+        Session::prepare(&card.folder, table, &settings(card), &T15)
+    }
 
     fn firmware() -> Firmware {
         Firmware::load(&STAND_IN, None).unwrap()
@@ -465,7 +529,7 @@ pub mod tests {
         let card = TestCard::new();
         let original = card.read();
         let table = with_weight(&card.model(), 70);
-        let mut session = Session::prepare(&card.folder, &table, &T15).unwrap();
+        let mut session = prepare(&card, &table).unwrap();
         let text = fs::read_to_string(session.model_path()).unwrap();
         assert_eq!(text, original.replacen("weight: 100", "weight: 70", 1));
 
@@ -482,7 +546,9 @@ pub mod tests {
             sleep(Duration::from_millis(5));
         }
         let table = with_weight(&table, 60);
-        let (radio, sent) = session.send(radio, &firmware, &table, None).unwrap();
+        let (radio, sent) = session
+            .send(radio, &firmware, &table, None, (&settings(&card), false))
+            .unwrap();
         assert!(matches!(sent, Sent::Done));
         assert_eq!(radio.simulator.buttons(), [false, true]);
         assert_eq!(radio.simulator.controls().switch(Switch(0)), Position::Down);
@@ -494,14 +560,16 @@ pub mod tests {
     #[test]
     fn mixes_changed_on_the_radio_are_not_overwritten_unasked() {
         let card = TestCard::new();
-        let mut session = Session::prepare(&card.folder, &card.model(), &T15).unwrap();
+        let mut session = prepare(&card, &card.model()).unwrap();
         let firmware = firmware();
         let radio = session
             .switch_on(&firmware, &Controls::new(2, 6), &[])
             .unwrap();
         change_on_radio(&session, "weight: 50", "weight: 25");
         let table = with_weight(&card.model(), 70);
-        let (radio, sent) = session.send(radio, &firmware, &table, None).unwrap();
+        let (radio, sent) = session
+            .send(radio, &firmware, &table, None, (&settings(&card), false))
+            .unwrap();
         let Sent::Conflict(shown) = sent else {
             panic!("the change on the radio was overwritten");
         };
@@ -509,13 +577,25 @@ pub mod tests {
         // It changes once more while the question is open.
         change_on_radio(&session, "weight: 25", "weight: 26");
         let (radio, sent) = session
-            .send(radio, &firmware, &table, Some(&shown.model))
+            .send(
+                radio,
+                &firmware,
+                &table,
+                Some(&shown.model),
+                (&settings(&card), false),
+            )
             .unwrap();
         let Sent::Conflict(shown) = sent else {
             panic!("the second change on the radio was overwritten");
         };
         let (_radio, sent) = session
-            .send(radio, &firmware, &table, Some(&shown.model))
+            .send(
+                radio,
+                &firmware,
+                &table,
+                Some(&shown.model),
+                (&settings(&card), false),
+            )
             .unwrap();
         assert!(matches!(sent, Sent::Done));
         assert!(matches!(session.read_back(), Ok(Readback::Same)));
@@ -525,7 +605,7 @@ pub mod tests {
     fn tells_the_radios_own_clean_up_from_a_change() {
         let card = TestCard::new();
         card.write(&card.read().replace("srcRaw: SA", "srcRaw: SL1"));
-        let session = Session::prepare(&card.folder, &card.model(), &T15).unwrap();
+        let session = prepare(&card, &card.model()).unwrap();
         change_on_radio(&session, "srcRaw: SL1", "srcRaw: NONE");
         assert!(matches!(session.read_back(), Ok(Readback::Same)));
         // A real change that arrives together with the clean-up.
@@ -545,7 +625,7 @@ pub mod tests {
         let max = |tenths| OutputEdit::Max(Limit::Tenths(tenths));
         table.edit_output(1, max(500)).unwrap();
         table.set_input_name(0, "Bank").unwrap();
-        let mut session = Session::prepare(&card.folder, &table, &T15).unwrap();
+        let mut session = prepare(&card, &table).unwrap();
         let copy = Model::open(session.model_path()).unwrap();
         assert!(parts::differing(&copy, &table).is_empty());
 
@@ -556,14 +636,18 @@ pub mod tests {
         change_on_radio(&session, "max: -500", "max: -400");
         let table = with_weight(&table, 70);
         // The table has other mixes, but the output is what would be lost.
-        let (radio, sent) = session.send(radio, &firmware, &table, None).unwrap();
+        let (radio, sent) = session
+            .send(radio, &firmware, &table, None, (&settings(&card), false))
+            .unwrap();
         let Sent::Conflict(changes) = sent else {
             panic!("the change on the radio was overwritten");
         };
         assert_eq!(changes.parts, [Part::Outputs]);
         let mut table = table;
         parts::take(&mut table, &changes.parts, &changes.model).unwrap();
-        let (_radio, sent) = session.send(radio, &firmware, &table, None).unwrap();
+        let (_radio, sent) = session
+            .send(radio, &firmware, &table, None, (&settings(&card), false))
+            .unwrap();
         assert!(matches!(sent, Sent::Done));
         let copy = Model::open(session.model_path()).unwrap();
         assert_eq!(copy.outputs()[1].max, Limit::Tenths(600));
@@ -578,7 +662,7 @@ pub mod tests {
         card.write(&format!("{}{odd}", card.read()));
         let table = with_weight(&card.model(), 70);
         assert!(table.problem(Part::Outputs).is_some());
-        let session = Session::prepare(&card.folder, &table, &T15).unwrap();
+        let session = prepare(&card, &table).unwrap();
         let copy = fs::read_to_string(session.model_path()).unwrap();
         assert!(copy.contains(odd) && copy.contains("weight: 70"));
         assert!(matches!(session.read_back(), Ok(Readback::Same)));
@@ -595,7 +679,7 @@ pub mod tests {
         let original = format!("checksum: 123\n{original}");
         fs::write(&settings, &original).unwrap();
         let table = Model::open(card.folder.join("MODELS/model12.yml")).unwrap();
-        let session = Session::prepare(&card.folder, &with_weight(&table, 70), &T15).unwrap();
+        let session = prepare(&card, &with_weight(&table, 70)).unwrap();
         assert!(session.model_path().ends_with("model12.yml"));
         assert!(matches!(session.read_back(), Ok(Readback::Same)));
         let copy = fs::read_to_string(session.card.path().join("RADIO/radio.yml")).unwrap();
@@ -609,7 +693,7 @@ pub mod tests {
     #[test]
     fn notices_another_model_on_the_radio() {
         let card = TestCard::new();
-        let session = Session::prepare(&card.folder, &card.model(), &T15).unwrap();
+        let session = prepare(&card, &card.model()).unwrap();
         let radio = session.card.path().join("RADIO/radio.yml");
         let text = fs::read_to_string(&radio).unwrap();
         fs::write(&radio, text.replace("model1.yml", "model2.yml")).unwrap();

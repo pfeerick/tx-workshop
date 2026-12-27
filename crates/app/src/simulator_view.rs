@@ -21,6 +21,7 @@ use tx_workshop_model::{self as model, KnobType, RadioType, SwitchLetter};
 use tx_workshop_simulator::{Analog, Key, Position, fixed_position, position_of};
 
 use crate::buttons;
+use crate::radio_document;
 use crate::simulator_panel::{Drag, PanelEvent, Press, SimulatorPanel, Sync};
 use crate::zoom::Zoom;
 
@@ -98,11 +99,15 @@ impl Render for SimulatorPanel {
         self.sharpen(scale, cx);
         let error = self.error.clone().map(|error| note(error, true, cx));
         let (top, rest) = if self.is_ready(cx) {
-            let top = v_flex().gap_3().children(self.sync_note(cx)).child(
-                h_flex()
-                    .justify_center()
-                    .child(self.radio_screen(screen_size, screen_room, cx)),
-            );
+            let top = v_flex()
+                .gap_3()
+                .children(self.sync_note(cx))
+                .children(self.settings_note(cx))
+                .child(h_flex().justify_center().child(self.radio_screen(
+                    screen_size,
+                    screen_room,
+                    cx,
+                )));
             let rest = v_flex()
                 .gap_3()
                 .children(self.keys(cx))
@@ -348,21 +353,13 @@ impl SimulatorPanel {
         if busy || !(self.is_on() || has_changes) {
             return None;
         }
-        let row = |text: SharedString, buttons: Vec<Button>| {
-            v_flex()
-                .gap_2()
-                .p_2()
-                .rounded(cx.theme().radius)
-                .bg(cx.theme().accent)
-                .child(text)
-                .child(h_flex().gap_2().children(buttons))
-                .into_any_element()
-        };
+        let row = |text: SharedString, buttons| question(text, buttons, cx);
         let changed = match self.changed.as_str() {
             "" => "The model was changed on the radio".to_owned(),
             changed => format!("The {changed} were changed on the radio"),
         };
         match self.sync {
+            Sync::Same if self.has_new_settings || !self.changed_settings.is_empty() => None,
             Sync::Same => Some(
                 div()
                     .text_xs()
@@ -415,6 +412,52 @@ impl SimulatorPanel {
                 ],
             )),
         }
+    }
+
+    /// Says how the radio's own settings compare with those in the app.
+    fn settings_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.busy.is_some() {
+            return None;
+        }
+        if !self.changed_settings.is_empty() {
+            let names = radio_document::names(&self.changed_settings);
+            let both = self
+                .changed_settings
+                .iter()
+                .any(|change| change.is_conflict);
+            let more = match both {
+                true => " You changed some of them here too, in another way.",
+                false => "",
+            };
+            let text = format!("The radio's settings were changed on the radio: {names}.{more}");
+            let buttons = vec![
+                Button::new("use-settings")
+                    .small()
+                    .primary()
+                    .label("Use in the app")
+                    .debug_selector(|| "use-settings".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.use_settings(cx))),
+                Button::new("discard-settings")
+                    .small()
+                    .outline()
+                    .label("Discard")
+                    .on_click(cx.listener(|this, _, _, cx| this.discard_settings(cx))),
+            ];
+            return Some(question(text.into(), buttons, cx));
+        }
+        // Sending the table's changes sends these too.
+        if !self.is_on() || !self.has_new_settings || self.sync == Sync::TableChanged {
+            return None;
+        }
+        let text = "The simulated radio doesn't have your changes to the radio's settings yet. It \
+                    only reads them when it starts.";
+        let restart = Button::new("restart")
+            .small()
+            .primary()
+            .label("Restart the radio")
+            .debug_selector(|| "restart".into())
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Send)));
+        Some(question(text.into(), vec![restart], cx))
     }
 
     /// The radio's screen, in a part that scrolls if there isn't room for it.
@@ -1124,4 +1167,15 @@ fn momentary(
         // A screen reader's click presses and lets go of the mouse, but only if
         // the button says that it takes clicks.
         .on_click(|_, _, _| {})
+}
+
+fn question(text: SharedString, buttons: Vec<Button>, cx: &App) -> AnyElement {
+    v_flex()
+        .gap_2()
+        .p_2()
+        .rounded(cx.theme().radius)
+        .bg(cx.theme().accent)
+        .child(text)
+        .child(h_flex().gap_2().children(buttons))
+        .into_any_element()
 }
