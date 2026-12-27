@@ -11,7 +11,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, Focusable, HitboxBehavior, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render,
-    SharedString, Styled, Subscription, Window, canvas, div, prelude::*, px,
+    SharedString, Styled, Subscription, Window, canvas, div, prelude::*, px, rgb,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Sizable,
@@ -124,6 +124,8 @@ pub struct Control {
     kind: Kind,
     /// How wide its list or field is.
     width: Pixels,
+    /// A colour to show next to a list, as `0xRRGGBB`.
+    swatch: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -219,7 +221,13 @@ impl Control {
             name: None,
             kind,
             width,
+            swatch: None,
         }
+    }
+
+    pub fn with_swatch(mut self, colour: u32) -> Control {
+        self.swatch = Some(colour);
+        self
     }
 
     /// Shows a name that isn't known beforehand in place of the title.
@@ -396,6 +404,24 @@ impl Control {
                 change(Source { inverted, kind })
             },
         )
+    }
+
+    /// A list of sources for something that can't have an inverted one.
+    pub fn plain_source<C>(
+        title: &'static str,
+        document: &Document,
+        source: &Source,
+        change: impl Fn(Source) -> C + 'static,
+    ) -> Control
+    where
+        C: FnOnce(&mut Model) -> Result<(), Error> + 'static,
+    {
+        let names = document.source_names();
+        let sources = (document.model()).logical_source_choices(document.hardware());
+        let sources = sources.into_iter().filter(|source| !source.inverted);
+        let choices = sources.map(|source| Choice::new(names.label(&source), source));
+        let choices = form::with_current(choices.collect(), source.clone(), || names.label(source));
+        Control::choose(title, choices, source, change)
     }
 
     /// A list of switches. `none` is what having no switch is called.
@@ -764,6 +790,10 @@ impl EntryForm {
                         .w(control.width)
                         .accessibility_label(title),
                 )
+                .children(control.swatch.map(|colour| {
+                    let square = div().size_5().flex_none().rounded_sm().border_1();
+                    square.border_color(cx.theme().border).bg(rgb(colour))
+                }))
                 .children(check.as_ref().map(|check| self.checkbox(title, check, cx)))
                 .into_any_element(),
             (Kind::Check(check), State::Check) => h_flex()
@@ -907,10 +937,12 @@ mod tests {
     use tx_workshop_model::{Card, Part};
 
     use super::*;
+    use crate::card_files::CardFiles;
     use crate::test_card::TestCard;
     use crate::{
         buttons, checks, curves, features, flight_modes, global_variables, heli, logical_switches,
-        mixer_scripts, model_settings, modules, special_functions, telemetry, timers, usb,
+        main_screens, mixer_scripts, model_settings, modules, special_functions, telemetry,
+        telemetry_screens, timers, usb,
     };
 
     fn layout(document: &Document, page: &Page, number: u8) -> Layout {
@@ -1001,7 +1033,9 @@ mod tests {
                 // Model setup leaves it out.
                 continue;
             }
-            let first = Document::new(card.model(), &settings);
+            let mut first = Document::new(card.model(), &settings);
+            let opened = Card::open(&card.folder).unwrap();
+            first.set_files(CardFiles::read(&opened, &settings));
             for (name, change) in changes(&layout(&first, page, number), 40) {
                 let mut chosen = first.clone();
                 (chosen.edit(change)).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -1103,6 +1137,30 @@ mod tests {
         for number in telemetry::NUMBERS {
             check_offered_on(&card, &telemetry::PAGE, number);
         }
+    }
+
+    #[test]
+    fn everything_offered_for_main_screens_can_be_chosen() {
+        check_offered_for(&main_screens::SCREEN, 0);
+    }
+
+    #[test]
+    fn everything_offered_for_widgets_can_be_chosen() {
+        let card = TestCard::new();
+        card.add_widgets();
+        check_offered_on(&card, &main_screens::WIDGET, 0);
+    }
+
+    #[test]
+    fn everything_offered_for_the_top_bar_can_be_chosen() {
+        check_offered_for(&main_screens::WIDGET, 80);
+    }
+
+    #[test]
+    fn everything_offered_for_telemetry_screens_can_be_chosen() {
+        let card = TestCard::new();
+        card.add_widgets();
+        check_offered_on(&card, &telemetry_screens::PAGE, 1);
     }
 
     #[test]

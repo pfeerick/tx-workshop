@@ -4,7 +4,7 @@
 
 use tx_workshop_model::{
     MAX_SCRIPT_LINKS, MAX_SCRIPT_NAME_BYTES, MixerScript, MixerScriptEdit, Model, Part,
-    ScriptInput, ScriptState, ScriptValue, Source, SourceKind,
+    ScriptInput, ScriptState, ScriptValue, SourceKind,
 };
 
 use crate::describe::Described;
@@ -283,14 +283,7 @@ fn form(document: &Document, number: u8) -> Layout {
                 })
             }
             ScriptValue::Source(source) => {
-                let sources = (document.model()).logical_source_choices(document.hardware());
-                let sources = sources.into_iter().filter(|source| !source.inverted);
-                let sources = sources.map(|source| Choice::new(model.names.label(&source), source));
-                let sources: Vec<Choice<Source>> =
-                    form::with_current(sources.collect(), source.clone(), || {
-                        model.names.label(source)
-                    });
-                Control::choose(title, sources, source, move |source| {
+                Control::plain_source(title, document, source, move |source| {
                     set(MixerScriptEdit::Source(place, source))
                 })
             }

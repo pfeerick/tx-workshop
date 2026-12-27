@@ -6,6 +6,7 @@ use tx_workshop_model::{
     Error, Hardware, InputLineId, MixId, Model, Page, PageChoice, Part, RadioSettings, SourceNames,
 };
 
+use crate::card_files::CardFiles;
 use crate::describe::{self, Described, InputRow, Line, OutputRow};
 use crate::parts;
 
@@ -53,6 +54,8 @@ pub struct Document {
     hidden_pages: Vec<Page>,
     /// All labels on the card, in the radio's order.
     card_labels: Vec<String>,
+    /// The rest of the card.
+    files: CardFiles,
     described: Described,
     undo: Vec<Model>,
     redo: Vec<Model>,
@@ -74,6 +77,7 @@ impl Document {
             hardware: settings.hardware().clone(),
             hidden_pages: hidden_pages(settings),
             card_labels: Vec::new(),
+            files: CardFiles::none(settings.hardware().radio),
             undo: Vec::new(),
             redo: Vec::new(),
             typing: None,
@@ -86,6 +90,14 @@ impl Document {
 
     pub fn set_card_labels(&mut self, labels: Vec<String>) {
         self.card_labels = labels;
+    }
+
+    pub fn files(&self) -> &CardFiles {
+        &self.files
+    }
+
+    pub fn set_files(&mut self, files: CardFiles) {
+        self.files = files;
     }
 
     pub fn model(&self) -> &Model {

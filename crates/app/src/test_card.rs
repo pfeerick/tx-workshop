@@ -102,6 +102,30 @@ impl TestCard {
         self.write(&format!("{}{scripts}", self.read()));
     }
 
+    /// Puts a widget with every kind of setting on the card, one that only
+    /// running it would explain, and a script for telemetry screens.
+    pub fn add_widgets(&self) {
+        let write = |path: &str, text: &str| {
+            let path = self.folder.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let all = r#"
+            local options = {
+              { "Volts", SOURCE, 1 }, { "Cells", VALUE, 3, 1, 12 }, { "Big", BOOL, 1 },
+              { "Text", STRING, "Hi" }, { "Shade", COLOR, RED }, { "Size", TEXT_SIZE, 0 },
+              { "Side", ALIGNMENT, 0 }, { "Lap", TIMER, 0 }, { "Steps", SLIDER, 4, 1, 8 },
+              { "Pick", CHOICE, 2, { "One", "Two" } }, { "Look", FILE, "", "/IMAGES" },
+              { "When", SWITCH, 0 }
+            }
+            return { name = "Cells", options = options }
+        "#;
+        write("WIDGETS/Cells/main.lua", all);
+        write("WIDGETS/Odd/main.lua", "return make()\n");
+        write("IMAGES/plane.png", "");
+        write("SCRIPTS/TELEMETRY/gps.lua", "");
+    }
+
     /// Changes the radio's settings.
     pub fn change_radio(&self, from: &str, to: &str) {
         let path = self.folder.join("RADIO/radio.yml");

@@ -28,11 +28,13 @@ use tx_workshop_model::{
 };
 
 use crate::app::{APP_NAME, Settings, open_window};
+use crate::card_files::CardFiles;
 use crate::describe;
 use crate::document::Document;
 use crate::entry_table::EntryTable;
 use crate::input_table::InputTable;
 use crate::labels::{self, LabelForm};
+use crate::main_screens::MainScreens;
 use crate::mix_table::MixTable;
 use crate::model_picker::ModelList;
 use crate::models::{self, Action, CardChange, CardModels, ModelForm};
@@ -45,6 +47,7 @@ use crate::session::{Places, RadioChanges};
 use crate::simulator_panel::{PanelEvent, SimulatorPanel};
 use crate::simulator_window::SimulatorWindow;
 use crate::simulators::{Simulators, SimulatorsView};
+use crate::telemetry_screens;
 use crate::transmitter_form::{FormEvent, TransmitterForm};
 use crate::transmitters::{self, Found, Transmitter};
 use crate::window_place::{Keeper, Which};
@@ -92,6 +95,8 @@ enum Screen {
     SpecialFunctions,
     Scripts,
     Telemetry,
+    MainScreens,
+    TelemetryScreens,
     Models,
     Settings,
 }
@@ -125,9 +130,20 @@ const SCREENS: [(&str, &[(&str, Screen)]); 4] = [
             ("Special functions", Screen::SpecialFunctions),
             ("Mixer scripts", Screen::Scripts),
             ("Telemetry", Screen::Telemetry),
+            ("Main screens", Screen::MainScreens),
+            ("Telemetry screens", Screen::TelemetryScreens),
         ],
     ),
 ];
+
+/// Whether a radio has what a screen is for.
+fn has_screen(radio: &RadioType, screen: Screen) -> bool {
+    match screen {
+        Screen::MainScreens => radio.has_colour_screen,
+        Screen::TelemetryScreens => !radio.has_colour_screen,
+        _ => true,
+    }
+}
 
 /// Next to the simulator in a small window, a table scrolls sideways.
 const SMALLEST_TABLE: Pixels = px(720.);
@@ -172,7 +188,8 @@ model_screen!(
     InputTable => refresh_editor,
     MixTable => refresh_editor,
     OutputTable => refresh_editor,
-    EntryTable => show
+    EntryTable => show,
+    MainScreens => show
 );
 
 impl ModelScreen for Entity<SectionPage> {
@@ -248,6 +265,7 @@ struct Question {
 struct Contents {
     card: Card,
     models: CardModels,
+    files: CardFiles,
     chosen: Option<String>,
     settings: RadioSettings,
     model: Result<Model, Error>,
@@ -267,6 +285,7 @@ impl Contents {
             .and_then(Model::open);
         Ok(Contents {
             models: CardModels::read(&card, &settings),
+            files: CardFiles::read(&card, &settings),
             card,
             chosen,
             settings,
@@ -950,6 +969,10 @@ impl MainWindow {
         }
         labels::still_there(&mut self.ticked_labels, &contents.models);
         let card_labels = contents.models.list.labels.clone();
+        let files = contents.files;
+        if !has_screen(contents.settings.hardware().radio, self.screen) {
+            self.screen = Screen::Setup;
+        }
         let settings = contents.settings.clone();
         let model = contents.model.map_err(|error| sentence(&error));
         self.open = Some(Open {
@@ -964,11 +987,12 @@ impl MainWindow {
                 let document = cx.new(|_| {
                     let mut document = Document::new(model, &settings);
                     document.set_card_labels(card_labels);
+                    document.set_files(files);
                     document
                 });
                 let setup = setup_page(&document, window, cx);
                 OpenModel {
-                    screens: screens(&document, &setup, cx),
+                    screens: screens(&document, &setup, window, cx),
                     setup,
                     _observer: cx.observe_in(&document, window, |this, _, window, cx| {
                         window.set_window_edited(this.has_changes(cx));
@@ -1044,7 +1068,11 @@ impl MainWindow {
         if let Ok(model) = &open.model {
             // The form shows them the next time it opens.
             let labels = open.models.list.labels.clone();
-            (model.document).update(cx, |document, _| document.set_card_labels(labels));
+            let files = contents.files.clone();
+            (model.document).update(cx, |document, _| {
+                document.set_card_labels(labels);
+                document.set_files(files);
+            });
         }
         let same_model = match (&open.model, &contents.model) {
             (Ok(open), Ok(new)) => open.document.read(cx).model().path() == new.path(),
@@ -1639,7 +1667,14 @@ impl MainWindow {
         let mut groups = Vec::new();
         for (title, screens) in SCREENS {
             let mut items = Vec::new();
+            let radio = self
+                .open
+                .as_ref()
+                .map(|open| open.settings.hardware().radio);
             for (label, screen) in screens {
+                if radio.is_some_and(|radio| !has_screen(radio, *screen)) {
+                    continue;
+                }
                 let (label, screen) = (*label, *screen);
                 let selected = self.screen == screen;
                 let item = h_flex()
@@ -2236,6 +2271,7 @@ fn setup_page(
 fn screens(
     document: &Entity<Document>,
     setup: &Entity<SectionPage>,
+    window: &mut Window,
     cx: &mut Context<MainWindow>,
 ) -> Rc<[(Screen, Box<dyn ModelScreen>)]> {
     let entries = [
@@ -2246,15 +2282,18 @@ fn screens(
         (Screen::SpecialFunctions, &special_functions::PAGE),
         (Screen::Scripts, &mixer_scripts::PAGE),
         (Screen::Telemetry, &telemetry::PAGE),
+        (Screen::TelemetryScreens, &telemetry_screens::PAGE),
     ];
     let inputs = cx.new(|cx| InputTable::new(document.clone(), cx));
     let mixes = cx.new(|cx| MixTable::new(document.clone(), cx));
     let outputs = cx.new(|cx| OutputTable::new(document.clone(), cx));
+    let main_screens = cx.new(|cx| MainScreens::new(document.clone(), window, cx));
     let mut screens: Vec<(Screen, Box<dyn ModelScreen>)> = vec![
         (Screen::Setup, Box::new(setup.clone())),
         (Screen::Inputs, Box::new(inputs)),
         (Screen::Mixes, Box::new(mixes)),
         (Screen::Outputs, Box::new(outputs)),
+        (Screen::MainScreens, Box::new(main_screens)),
     ];
     for (screen, page) in entries {
         let table = cx.new(|cx| EntryTable::new(document.clone(), page, cx));
@@ -2276,9 +2315,10 @@ pub fn sentence(error: &Error) -> SharedString {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point};
     use tx_workshop_model::{
-        Amount, Limit, MixEdit, ModelOrder, OutputEdit, PageChoice, SetupEdit, T15, TrimStep,
+        Amount, Limit, MixEdit, ModelOrder, OutputEdit, PageChoice, ScreenEdit, ScreenLayout,
+        SetupEdit, T15, TopBarEdit, TrimStep, WidgetEdit, WidgetValue,
     };
 
     use super::*;
@@ -2611,6 +2651,116 @@ pub(crate) mod tests {
         change_labels(&main, CardChange::DeleteLabel("Wings".into()), cx);
         assert_eq!(shown(cx).len(), 3);
         assert_eq!(open_file(&main, cx), "model1.yml");
+    }
+
+    #[gpui::test]
+    async fn sets_up_main_screens(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.add_widgets();
+        let (main, cx) = open(&card, cx);
+        assert!(cx.debug_bounds("screen-Main screens").is_some());
+        assert!(cx.debug_bounds("screen-Telemetry screens").is_none());
+        click("screen-Main screens", cx);
+
+        let screens = |cx: &mut VisualTestContext| {
+            document(&main, cx).read_with(cx, |document, _| {
+                let screens = document.described().main_screens.iter();
+                screens.map(|own| own.layout.unwrap()).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(screens(cx), [ScreenLayout::TwoAndOne]);
+        click("add-screen", cx);
+        assert_eq!(
+            screens(cx),
+            [ScreenLayout::TwoAndOne, ScreenLayout::TwoByTwo]
+        );
+        click("screen-earlier", cx);
+        assert_eq!(
+            screens(cx),
+            [ScreenLayout::TwoByTwo, ScreenLayout::TwoAndOne]
+        );
+
+        // Its first two places have the numbers 0 and 1.
+        document(&main, cx).update(cx, |document, cx| {
+            let types = document.files().widgets.clone();
+            let edit = ScreenEdit::Widget(0, WidgetEdit::Choose("Cells".into()));
+            (document.edit(|model| model.edit_main_screen(0, &edit, &types))).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let names = |cx: &mut VisualTestContext| {
+            document(&main, cx).read_with(cx, |document, _| {
+                let widgets = document.described().main_screens[0].widgets.iter();
+                let names = widgets.map(|own| own.as_ref().map(|own| own.name.clone()));
+                names.collect::<Vec<_>>()
+            })
+        };
+        let cells = Some("Cells".to_owned());
+        assert_eq!(names(cx), [cells.clone(), None, None, None]);
+        let [from, to] = ["place-0", "place-1"].map(|id| cx.debug_bounds(id).unwrap().center());
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            from + point(px(9.), px(9.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(names(cx), [None, cells, None, None]);
+
+        // The form shows the place that the widget went to.
+        type_in("field-Setting 2", "13", cx);
+        assert!(main.read_with(cx, |main, cx| {
+            main.model().unwrap().screen_with_errors(cx) == Some(Screen::MainScreens)
+        }));
+        type_in("field-Setting 2", "6", cx);
+        let value = document(&main, cx).read_with(cx, |document, _| {
+            let widget = document.described().main_screens[0].widgets[1].clone();
+            widget.unwrap().values[1].clone()
+        });
+        assert_eq!(value, Some(WidgetValue::Number(6)));
+
+        click("remove-screen", cx);
+        assert_eq!(screens(cx), [ScreenLayout::TwoAndOne]);
+        cx.dispatch_action(crate::app::Undo);
+        cx.run_until_parked();
+        assert_eq!(screens(cx).len(), 2);
+    }
+
+    #[gpui::test]
+    async fn a_place_in_the_top_bar_stays_chosen_when_it_grows(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (main, cx) = open(&card, cx);
+        click("screen-Main screens", cx);
+        let sizes = |cx: &mut VisualTestContext| {
+            document(&main, cx).read_with(cx, |document, _| {
+                let places = document.described().top_bar.iter();
+                places.map(|own| own.size).collect::<Vec<_>>()
+            })
+        };
+        let last = 80 + u8::try_from(sizes(cx).len()).unwrap() - 1;
+        click(format!("place-{last}").leak(), cx);
+        document(&main, cx).update(cx, |document, cx| {
+            let types = document.files().widgets.clone();
+            let edit = TopBarEdit::Size(usize::from(last - 80), 2);
+            (document.edit(|model| model.edit_top_bar(&edit, &types))).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(sizes(cx), [1, 1, 1, 1, 2]);
+        assert!(cx.debug_bounds("choice-Size").is_some());
+    }
+
+    #[gpui::test]
+    async fn a_radio_without_colour_has_telemetry_screens(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.change_radio("board: t15", "board: gx12");
+        let (_main, cx) = open(&card, cx);
+        assert!(cx.debug_bounds("screen-Main screens").is_none());
+        click("screen-Telemetry screens", cx);
+        click("telemetry-screen-1", cx);
+        assert!(cx.debug_bounds("choice-Type").is_some());
     }
 
     #[gpui::test]
