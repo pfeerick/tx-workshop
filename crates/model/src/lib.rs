@@ -26,6 +26,7 @@ mod item;
 mod logical_switch;
 mod mix;
 mod model;
+mod module_type;
 mod names;
 mod output;
 mod part;
@@ -72,6 +73,7 @@ pub use mix::{
     FLIGHT_MODES, MAX_NAME_BYTES, MAX_PERCENT, MAX_TIME, Mix, MixEdit, MixId, Multiplex, TimeUnit,
 };
 pub use model::{CHANNELS, DiskState, MAX_MIXES, Model, Overwrite, SaveOutcome};
+pub use module_type::{Access, ModuleBay, ModuleSupport, ModuleType};
 pub use names::{
     Knob, Position, Reading, Source, SourceKind, SourceNames, Stick, Support, Switch, SwitchKind,
     SwitchLetter, TrimButton,

@@ -5,7 +5,7 @@
 use std::fmt;
 
 use crate::names::{Source, SourceKind, SourceNames};
-use crate::radios::{Hardware, RadioType, T15};
+use crate::radios::{Hardware, OtherSettings, RadioType, T15};
 use crate::text::{Line, Node, encode, find, in_each, join_lines, parse, split_lines};
 
 /// Settings that can identify a person.
@@ -150,7 +150,16 @@ impl RadioSettings {
                         },
                     )),
             ),
-            hardware: Hardware::new(radio, set, text("keyLockEnabled").as_deref() == Some("1")),
+            hardware: Hardware::new(
+                radio,
+                set,
+                OtherSettings {
+                    has_key_lock: text("keyLockEnabled").as_deref() == Some("1"),
+                    internal_module: text("internalModule"),
+                    has_module_on_aux_port: in_each(&lines, &nodes, "serialPort", "mode")
+                        .any(|(_, mode)| mode == "EXT_MODULE"),
+                },
+            ),
         }
     }
 

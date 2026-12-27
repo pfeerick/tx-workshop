@@ -922,7 +922,7 @@ fn is_writable_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::radios::Hardware;
+    use crate::radios::{Hardware, OtherSettings};
 
     #[test]
     fn source_names_survive_a_round_trip() {
@@ -981,7 +981,8 @@ mod tests {
 
     #[test]
     fn switch_names_survive_a_round_trip() {
-        for switch in Hardware::new(&T15, |_, _, _| None, false).switch_choices() {
+        for switch in Hardware::new(&T15, |_, _, _| None, OtherSettings::default()).switch_choices()
+        {
             assert_eq!(Switch::parse(&switch.to_string()), switch);
             assert!(switch.is_writable());
         }
@@ -1025,7 +1026,7 @@ mod tests {
                 };
                 Some(value.to_owned())
             };
-            let hardware = Hardware::new(radio, set, false);
+            let hardware = Hardware::new(radio, set, OtherSettings::default());
             for switch in hardware.switch_choices() {
                 let name = switch.to_string();
                 assert_eq!(Switch::parse(&name), switch);
