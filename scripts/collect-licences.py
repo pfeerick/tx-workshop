@@ -4,8 +4,9 @@
 
 package.sh runs this. Usage: collect-licences.py TARGET OUTPUT.html
 
-It copies the licence files that each library was published with. A library that
-was published without one gets the standard text from packaging/licences/.
+It copies the licence files that each library was published with, including those
+for other people's work inside it, such as icons. A library that was published
+without its own licence gets the standard text from packaging/licences/.
 """
 
 import html
@@ -22,11 +23,16 @@ LICENCE_FILE = re.compile(
     r"^(un)?licen[cs]e|^copying|^copyright|^notice|^authors|^third-?party", re.IGNORECASE
 )
 # Source code whose name happens to match, and files that aren't in the app.
-SKIPPED_SUFFIXES = {".rs", ".py", ".sh", ".toml", ".json", ".spdx"}
+SKIPPED_SUFFIXES = {".rs", ".py", ".sh", ".toml", ".json", ".spdx", ".svg", ".png"}
 SKIPPED_FOLDERS = {"tests", "test", "benches", "examples", "test_fonts", "fuzz"}
 
-# Which standard text to use, in this order, when a library allows several.
-STANDARD_TEXTS = ["Apache-2.0", "MIT", "MPL-2.0"]
+# Words that show a file holds this licence. The order says which standard text
+# to use when a library allows several.
+STANDARD_TEXTS = {
+    "Apache-2.0": "terms and conditions for use, reproduction, and distribution",
+    "MIT": "permission is hereby granted, free of charge",
+    "MPL-2.0": "mozilla public license",
+}
 
 STYLE = """
 body { font-family: system-ui, sans-serif; line-height: 1.5; max-width: 50rem; margin: 2rem auto; padding: 0 1rem; }
@@ -78,11 +84,24 @@ def licence_files(package):
     return sorted(files)
 
 
+def licence_names(package):
+    return re.findall(r"[\w.+-]+", package["license"] or "")
+
+
+def has_own_licence(package, texts):
+    """Whether these files hold the library's own licence, not just someone else's."""
+    names = licence_names(package)
+    if any(name not in STANDARD_TEXTS for name in names):
+        # Another licence is allowed too, and any of these files could be it.
+        return bool(texts)
+    joined = " ".join(" ".join(texts).lower().split())
+    return any(STANDARD_TEXTS[name] in joined for name in names) if names else bool(texts)
+
+
 def standard_text(package):
     expression = package["license"] or ""
-    names = re.split(r"\s+OR\s+|/", expression.strip("()"))
     for name in STANDARD_TEXTS:
-        if name in names:
+        if name in licence_names(package):
             return (ROOT / "packaging/licences" / f"{name}.txt").read_text("utf-8")
     sys.exit(
         f"{package['name']} {package['version']} ({expression}) has no licence file. "
@@ -90,18 +109,18 @@ def standard_text(package):
     )
 
 
-def describe(package, has_file):
+def describe(package, has_own):
     name, version = package["name"], package["version"]
     text = (
         f'<a href="https://crates.io/crates/{name}/{version}">{name} {version}</a>'
         f" ({html.escape(package['license'] or 'see below')})"
     )
-    if not has_file:
+    if not has_own:
         authors = [re.sub(r"\s*<.*>", "", author) for author in package["authors"]]
         copyright_holders = ", ".join(authors) or f"the {name} authors"
         text += (
             f". Copyright {html.escape(copyright_holders)}. It was published without"
-            " a licence file, so this is the standard text."
+            " its own licence file, so this page has the standard text."
         )
     return text
 
@@ -113,14 +132,16 @@ def main():
     packages = libraries(target)
     without_file = 0
     for package in packages:
-        files = licence_files(package)
-        texts = [path.read_text("utf-8", errors="replace") for path in files]
-        if not texts:
+        texts = [
+            path.read_text("utf-8", errors="replace") for path in licence_files(package)
+        ]
+        has_own = has_own_licence(package, texts)
+        if not has_own:
             without_file += 1
-            texts = [standard_text(package)]
+            texts.append(standard_text(package))
         for text in texts:
             entry = by_text.setdefault("\n".join(text.split()), (text, {}))
-            entry[1][package["id"]] = describe(package, bool(files))
+            entry[1][package["id"]] = describe(package, has_own)
 
     parts = [
         '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n',
@@ -139,7 +160,7 @@ def main():
         parts.append(f"</ul>\n<pre>{html.escape(text.strip())}</pre>\n")
     parts.append("</body>\n</html>\n")
     Path(output).write_text("".join(parts), "utf-8")
-    print(f"{len(packages)} libraries, {without_file} published without a licence file")
+    print(f"{len(packages)} libraries, {without_file} published without their own licence file")
 
 
 if __name__ == "__main__":
