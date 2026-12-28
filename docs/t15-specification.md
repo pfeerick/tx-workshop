@@ -526,6 +526,35 @@ Screens of 128 by 64 use shorter names for some: Overr., Ply Trk, Play Val and L
 - Tracks and music are `.wav` files in the language’s folder, such as `SOUNDS/en`. Function scripts are in `SCRIPTS/FUNCTIONS` and light scripts in `SCRIPTS/RGBLED` (S).
 - `DISABLE_KEYS` only works when the radio’s key lock setting is on (S).
 
+**The tones of `PLAY_SOUND`.** Each step is a tone and then a pause. The values are from the firmware (S). TX Workshop measured the sounds in all 49 simulators and found them the same on each (R). The same code runs on real radios, and the values were the same in 2.8.5, 2.10.6, 2.11.5 and 2.12.6 (S). No real radio was tested.
+
+| Sound | Steps: pitch, tone and pause, how many times |
+| --- | --- |
+| `Bp1` | 2250 Hz, 60 and 20 ms, once |
+| `Bp2` | 2250 Hz, 120 and 20 ms, once |
+| `Bp3` | 2250 Hz, 200 and 20 ms, once |
+| `Wrn1` | 2850 Hz, 120 and 40 ms, 3 times |
+| `Wrn2` | 3150 Hz, 120 and 40 ms, 3 times |
+| `Chee` | 3150 Hz and rising by 20 Hz every 10 ms, 80 and 20 ms, 3 times |
+| `Rata` | 3750 Hz, 40 and 80 ms, 11 times |
+| `Tick` | 3750 Hz, 40 and 400 ms, 3 times |
+| `Sirn` | 450 Hz and rising by 20 Hz every 10 ms, 160 and 40 ms, 3 times |
+| `Ring` | 3000 Hz, 40 and 20 ms, 11 times. Then 40 and 80 ms, twice. Then 40 and 20 ms, 11 times |
+| `SciF` | 2550 Hz and falling by 10 Hz every 10 ms, 80 and 20 ms, 3 times. Then 1950 Hz and rising by 10 Hz every 10 ms, 80 and 20 ms, 3 times. Then 2250 Hz, 80 and 20 ms, once |
+| `Robt` | 2250 Hz, 40 and 20 ms, twice. Then 1650 Hz, 120 and 20 ms, twice. Then 2550 Hz, 120 and 20 ms, twice |
+| `Chrp` | 3450 Hz, 40 and 20 ms, 3 times. Then 3870 Hz, 40 and 20 ms, 4 times |
+| `Tada` | 1650 Hz, 80 and 40 ms, once. Then 2850 Hz, 80 and 40 ms, once. Then 3450 Hz, 64 and 36 ms, 3 times |
+| `Crck` | 2550 Hz, 40 and 80 ms, 4 times. Then 40 and 160 ms, twice. Then 40 and 80 ms, 4 times |
+| `Alrm` | 1650 Hz, 32 and 68 ms, 3 times. Then 2250 Hz, 64 and 156 ms, twice. Then 1650 Hz, 64 and 76 ms, 3 times. Then 2250 Hz, 32 and 168 ms, twice |
+
+A rising or falling tone starts again from its first pitch each time. Three settings in `radio.yml` change the sounds (S):
+
+- **`speakerPitch`** is added to every pitch.
+- **`beepLength`** changes the tones but not the pauses: 0 is a third, 1 is half, 2 is normal, 3 is double and 4 is three times as long.
+- **`beepMode`:** with `mode_quiet` or `mode_alarms`, `PLAY_SOUND` is silent.
+
+The tones have some overtones, so a plain sine wave sounds a little softer than the radio.
+
 ## Mixer scripts
 
 A mixer script is a Lua program that reads inputs and gives outputs, which mixes can use as sources. The files are in `SCRIPTS/MIXES`. The model lists its scripts in `scriptsData`. The points marked R were seen in the simulated T15 and Boxer. None was tested on a real radio.
@@ -1276,6 +1305,23 @@ These matter when the radio is plugged into a computer as a joystick. The simula
 - A channel uses the buttons from `btn_num` to `btn_num` plus `switch_npos`, or one fewer for two or three positions in Companion mode. Keep the last at 31 or below.
 - Warn when two channels use the same button, axis or sim axis. The radio warns too, but allows it. It doesn’t warn about slider, dial and wheel, which can be used more than once.
 
+**What the computer sees when two channels share one.** All of this is S, the same in 2.12.6 and 3.1. It was not tried with a real radio and computer.
+
+| Shared | What the radio sends |
+| --- | --- |
+| Button | One button, and the latest change wins |
+| Axis | Both, as two separate axes of the same kind |
+| Sim axis, except direction pad | Both, as two separate sim axes of the same kind |
+| Direction pad | Only the channel with the highest number. The others are ignored. |
+
+- **Buttons:** a channel sets its buttons only when its own position changes, not all the time. So one channel can release a button that the other still holds down, and it stays released until one of them changes again. At the start every channel sets its buttons in order, so the highest number wins. SWEmul and Delta wait for their first change.
+- **Several positions:** each change sets all of the channel’s buttons, so it also releases shared ones that it isn’t using. In Companion mode with two positions that is only one button.
+- **Pulse and Delta** release their buttons after 0.2 seconds, even if another channel holds them. **SWEmul** switches the button to the opposite of what it is, whoever set it.
+- **Axes and sim axes:** the radio never combines them, and sends them in the order of the channels. What happens next depends on the computer and the program: it may show both, or use only one. The app can’t predict that, so the warning should say so.
+- **Slider, dial and wheel** are sent in the same way when used more than once.
+- **An axis and a sim axis** are never the same one, even with the same `param`.
+- **With `usbJoystickCircularCut`:** if two channels share an axis of a pair, only the one with the highest number is kept inside the circle.
+
 ## Screens and widgets
 
 Colour radios keep their main screens in `screenData` and the top bar in `topbarData`. Radios without colour have `screens` instead, described at the end of this section.
@@ -1591,6 +1637,7 @@ The app can show these as they are. What they do is S.
 This is for a later version. The values in the tables above are the ones to write.
 
 - **Remove the `checksum` line when saving.** The radio then accepts the file, and adds a new checksum when it next saves (R). The app doesn’t need to calculate one.
+- **Or write a new, correct one, as TX Workshop does.** Do this only if the old checksum fitted. Otherwise leave the line out, because a new checksum would hide the damage. The radio and the app can then both notice a file that gets damaged later. Work it out last, from the exact bytes that will be in the file. TX Workshop tried this in all 49 simulators: they accepted such files, and refused them with another number (R).
 - Never leave an old `checksum` line above changed settings. The radio then starts with default settings, and even creates and selects a new model (R).
 - `manuallyEdited: 1` also makes the radio accept a wrong checksum. It sets it back to 0 afterwards (R). Removing the line is simpler.
 - Keep a backup, and write to a temporary file first. Losing this file means losing the stick calibration.
@@ -1600,7 +1647,7 @@ This is for a later version. The values in the tables above are the ones to writ
 - Write only while the radio is off or connected as USB storage. A running radio overwrites the file with what it has in memory (S).
 - In the simulator, use the temporary copy as before. Don’t copy its `radio.yml` back, because it also contains the simulator’s own changes.
 
-**Checking a file for damage.** The checksum is a CRC-16 with polynomial 0x1021, starting from 0xFFFF, written as a decimal number. It covers every byte after the `checksum` line and its line ending. Firmware 2.8 to 2.12, 3.0.0-rc1, 3.0.0-rc2 and the development version all make and check it this way (R for 3.1, S for the rest).
+**Checking a file for damage.** The checksum is a CRC-16 with polynomial 0x1021, starting from 0xFFFF, written as a decimal number. It covers every byte after the `checksum` line and its line ending. Firmware 2.8 to 2.12, 3.0.0-rc1, 3.0.0-rc2 and the development version all make and check it this way (R for 3.1, and for one file from a real radio with 2.12.0. S for the rest).
 
 - **An undamaged file can fail the check.** Up to 2.11.8 and 2.12.5, the radio works out the checksum before it sets `manuallyEdited` back to 0 (S). If that setting was still 1, the saved file has `manuallyEdited: 0` but a checksum made for `manuallyEdited: 1`. So if a file fails, try again as if it said `1`. If that fits, the file is whole.
 - **This is rare.** It can happen only after someone wrote `manuallyEdited: 1` into the file, and the checksum was right or missing. It’s one more reason for the app not to write that setting.
@@ -1612,6 +1659,72 @@ This is for a later version. The values in the tables above are the ones to writ
 - **What needs a restart:** the serial ports are only set up when the radio starts. After changing `serialPort`, the user should switch the radio off and on.
 - **Without `checksum`:** 2.8, 2.10, 2.11, 2.12 and the development version of 27 December 2026 all accept the file (S for the older ones, R for the last). They skip the check when the line is missing and the file is longer than 25 bytes. So nothing warns about a file that was cut short.
 - **Finish the write.** Save under a temporary name, make sure everything is on the card, then rename. Tell the user to eject the card before pulling the cable. Don’t use the names `radio_new.yml` and `radio_error.yml`: the radio uses them itself, and loads `radio_new.yml` when `radio.yml` is missing or damaged (S).
+
+## Companion’s .etx files
+
+An `.etx` file holds a radio’s settings and all its models in one file. It is a plain zip with the same files as an SD card, in the same format. This section describes Companion 3.1. It is S, except the zip rules, which were tested with the zip library that Companion uses. We didn’t run Companion or have a real `.etx` file, so open a few saved files in Companion before relying on this.
+
+| File in the zip | What it is | Without it |
+| --- | --- | --- |
+| `RADIO/radio.yml` | The radio’s settings | Companion refuses the file |
+| `MODELS/model1.yml` and so on | One file for each model | It opens with no models |
+| `MODELS/labels.yml` | Labels, colour radios only | It opens. Labels come from the models |
+| `MODELS/` and a name with `.txt` | A model’s checklist, if it has one | It opens |
+| `IMAGES/` and the picture’s name | The models’ pictures | It opens |
+
+There is nothing else in it, not even a version file. The version is `semver` in `radio.yml` and in each model.
+
+**Model files:**
+
+- **Colour radios:** `model`, a number and `.yml`, as on the card. Gaps in the numbers are fine.
+- **Radios without colour:** Companion writes two digits, `model00.yml` to `model59.yml`. The number is the model’s place in the list. It also reads `model0.yml`. It skips a number above 59, and the second of two files with the same number, and shows a warning.
+- **Selected model:** `currModelFilename` in `radio.yml` on colour radios. Without colour, Companion goes by `currModel`, which is the number in the file name.
+- If one model file can’t be read, Companion refuses the whole `.etx` file.
+
+**`labels.yml`:** Companion writes only `Labels` and `Sort`, without `Models`, and reads only those two. It writes none for radios without colour.
+
+**Checklist:** Companion makes the name from the model’s name: small letters, with `_` for each space. `My Plane` gives `my_plane.txt`. It doesn’t look for a checklist named after the model’s file.
+
+**Pictures:**
+
+- **Which:** only those that a model names in `bitmap`, each once. If Companion can’t find one, it saves without it and shows a warning.
+- **Colour radios:** `bitmap` holds the full name with its ending, such as `plane.png`. The file is then `IMAGES/plane.png`. Companion offers `.bmp`, `.jpg` and `.png`. The radio also offers `.jpeg`.
+- **`x9d+2019` and `x9e`:** `bitmap` has no ending, such as `plane`, and the file is `IMAGES/plane.bmp`.
+- **128 by 64 radios** show no model picture.
+- **Capitals:** they don’t matter inside the zip or on the card, but they do on many Linux computers. Write the name exactly as in `bitmap`, and ignore capitals when looking for it.
+
+**Extra files** are ignored when opening, and are gone once Companion saves. Companion also writes every settings file anew, so settings that it doesn’t know are lost. TX Workshop should keep both.
+
+**What Companion checks in `radio.yml`:**
+
+- **`checksum`:** Companion writes one, worked out as in “Checking a file for damage”. If it is wrong, Companion shows an error message but still opens the file. If it is missing, Companion says nothing. So write a correct one or none.
+- **`board`:** the radio’s name, such as `t15`. If it is missing, or isn’t the radio of the current Companion profile, Companion asks whether to go on. No refuses the file.
+- **`semver`:** if it is newer than Companion, it asks whether to go on, for `radio.yml` and again for each model. So keep the `semver` that is there, and don’t raise it.
+
+**Calibration:** `calib` and `txVoltageCalibration` in the `.etx` file belong to the radio it came from. When putting a file’s settings on a card, keep the card’s own values, as Companion does.
+
+**Older versions:**
+
+| Companion | Difference |
+| --- | --- |
+| Before 2.8 | Could hold `.bin` files instead of `.yml`. Companion 3.1 can’t open those. |
+| 2.8 to 2.10 | Finds model files only if the capitals are exactly `MODELS/model1.yml` |
+| 2.8.5 | `labels.yml` has only `Labels`, without `Sort` |
+| 2.8 to 2.11 | No checklists and no pictures |
+| 2.12 | Checklists, but no pictures |
+| 3.0.0-rc2 and 3.1 | Checklists and pictures |
+
+The `checksum` was there and worked the same in 2.8.0, 2.10.6, 2.11.5 and 2.12.6.
+
+**Rules for the zip**, tested with the library:
+
+- Compress with deflate, the usual way, or store without compression. LZMA, bzip2 and passwords don’t work.
+- `RADIO`, `MODELS` and `IMAGES` must be at the top, with nothing before them. A folder around them, or `./` in front, makes the files impossible to find.
+- Use `/` between folder and file, never a backslash.
+- The order of the files doesn’t matter, and entries for folders are allowed but not needed.
+- Use each name once. With two files of the same name, one was ignored.
+- Capitals in `RADIO/radio.yml` and `MODELS/labels.yml` didn’t matter, but write them as here.
+- A file damaged inside the zip counts as missing.
 
 ## Simulator module
 
@@ -1714,6 +1827,13 @@ The first version doesn’t need these. They show what is possible, and trim but
 Waiting also makes spoken messages last as long as on a real radio, so repeated ones don’t overlap (S).
 
 **Voice files:** EdgeTX publishes its sound packs at https://github.com/EdgeTX/edgetx-sdcard-sounds/releases. The files go in a folder for the language under `SOUNDS` on the card, such as `SOUNDS/en`, which must match `ttsLanguage` in `radio.yml`. EdgeTX’s manual gives the format as mono PCM `.wav`, 8 or 16 bits, at 8, 16 or 32 kHz. A card from a working radio normally has them already, so include `SOUNDS` in the simulator’s temporary copy and offer the download only if the folder is missing. How the downloads are packed, their licence and how to choose one are under Sound packs below.
+
+**8-bit files don’t play properly on a real radio either.** The manual is wrong here. The radio’s firmware reads every PCM file as 16-bit, so it takes two 8-bit samples as one. That gives double speed and noise, as TX Workshop heard in the simulated T15 (R there). The same code runs on real radios, and it was the same in 2.8.5, 2.10.6, 2.11.5 and 2.12.6 (S). No real radio was tested.
+
+- **What works:** mono 16-bit PCM at 8, 16 or 32 kHz.
+- **Other rates**, such as 11.025, 22.05, 44.1 and 48 kHz, are refused and stay silent (S).
+- **Stereo** isn’t noticed, so it should play at half speed (S).
+- **Compressed `.wav` files** stay silent (S).
 
 On the real GX12 card, track files are directly in `SOUNDS/en`. The radio’s own messages are in `SOUNDS/en/SYSTEM`, and those for scripts in `SOUNDS/en/SCRIPTS`.
 
