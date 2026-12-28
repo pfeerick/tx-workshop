@@ -3,6 +3,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 
 /// The most that a card's file system stores in one name, and in a whole path.
 const LONGEST: usize = 255;
@@ -35,7 +36,7 @@ impl CardPath {
     }
 
     /// The same for paths that are one file on a card, where capital and small
-    /// letters are the same.
+    /// letters are the same. macOS also gives the accents of letters on their own.
     pub fn key(&self) -> String {
         key(&self.0)
     }
@@ -63,7 +64,7 @@ impl fmt::Display for CardPath {
 
 /// [`CardPath::key`] for a path that can be anything.
 pub fn key(path: &str) -> String {
-    path.to_lowercase()
+    path.nfc().collect::<String>().to_lowercase()
 }
 
 fn is_safe_name(name: &str) -> bool {

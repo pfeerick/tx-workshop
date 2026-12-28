@@ -162,6 +162,11 @@ mod tests {
         for path in ["SCRIPTS", "SCRIPTS/TOOLS/info.lua/more"] {
             assert!(matches!(find(path), Err(Error::InTheWay(_))), "{path}");
         }
+        // As macOS gives it.
+        fs::create_dir_all(card.path().join("Ga\u{308}rten")).unwrap();
+        let mut lookup = Lookup::new(card.path());
+        let place = lookup.find(&path("g\u{e4}rten"));
+        assert!(matches!(place, Err(Error::InTheWay(_))));
         if link(card.path(), &card.path().join("SOUNDS")) {
             let mut lookup = Lookup::new(card.path());
             let result = lookup.find(&path("SOUNDS/en/a.wav"));
