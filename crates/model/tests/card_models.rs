@@ -192,6 +192,10 @@ fn finds_the_checklist_that_the_radio_shows() {
     folder.write("model5.yml", "header:\n   name: \"\"\n");
     folder.write(".txt", "=Nothing\n");
     assert_eq!(shown("model5.yml"), None);
+    // Companion writes these for models without a checklist.
+    folder.write("My Glider.txt", "\0");
+    assert_eq!(shown("model1.yml"), None);
+    folder.write("My Glider.txt", "=Wings\n");
 
     // Not on a card, but in a folder of the app.
     card.set_checklists_by_file(true).unwrap();
