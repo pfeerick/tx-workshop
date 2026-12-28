@@ -635,7 +635,7 @@ const GROUPS: &[(&str, &str, Contents)] = &[
             (
                 "backlightColor",
                 "Color",
-                Number(|_| Scale::plain(0, 20, RadioUnit::None)),
+                Number(|_| Scale::plain(0, 20, RadioUnit::Mix(20))),
             ),
             ("backlightSrc", "Control", SOURCE),
             ("keysBacklight", "Keys backlight", OnOff),
@@ -910,7 +910,11 @@ const GROUPS: &[(&str, &str, Contents)] = &[
             (
                 "txVoltageCalibration",
                 "Battery calibration",
-                Number(|_| Scale::plain(-127, 127, RadioUnit::None)),
+                Number(|file| {
+                    let steps = file.radio.calibration_steps();
+                    let unit = steps.map_or(RadioUnit::None, RadioUnit::Correction);
+                    Scale::plain(-127, 127, unit)
+                }),
             ),
             ("disableRtcWarning", "Check RTC voltage", OffOn),
             ("noJitterFilter", "ADC filter", OffOn),
@@ -1136,7 +1140,7 @@ fn is_offered_inside(file: &File, list: &str, entry: &str, key: &str) -> bool {
 }
 
 /// What to tell a person before they change a setting.
-fn caution(path: &[&str]) -> Option<&'static str> {
+fn caution(radio: &RadioType, path: &[&str]) -> Option<&'static str> {
     Some(match path {
         ["internalModule"] => {
             "It must be the transmitter that is built into the radio. With another one, no model \
@@ -1154,10 +1158,14 @@ fn caution(path: &[&str]) -> Option<&'static str> {
             "FrSky ACCESS receivers are registered with this ID. Write the old one down before you \
              change it: receivers that are registered already may need it."
         }
-        ["txVoltageCalibration"] => {
-            "Set it on the radio if you can, because that shows the voltage. With a wrong value, \
-             the radio warns of a low battery too early or too late."
-        }
+        ["txVoltageCalibration"] => match radio.calibration_steps() {
+            Some(_) => {
+                "Set it on the radio if you can, with a voltmeter beside it, because this program \
+                 can't show the voltage. With a wrong value, the radio warns of a low battery too \
+                 early or too late."
+            }
+            None => "This changes nothing on this radio, because it has a separate voltage sensor.",
+        },
         ["currModelFilename" | MODEL_NUMBER] => {
             "The radio starts with this model. Check that it is the one you want before you fly."
         }
@@ -1619,7 +1627,7 @@ impl Fields<'_> {
             value: kind.text(file, &[key], &raw),
             children: self.inside(&[key]),
             path: vec![key.to_owned()],
-            caution: control.as_ref().and_then(|_| caution(&[key])),
+            caution: control.as_ref().and_then(|_| caution(file.radio, &[key])),
             control,
             is_on_radio: is_offered(file, key),
         })
@@ -1728,7 +1736,7 @@ impl Fields<'_> {
             value: kind.text(file, path, &raw),
             children: Vec::new(),
             path: path.iter().map(|key| (*key).to_owned()).collect(),
-            caution: control.as_ref().and_then(|_| caution(path)),
+            caution: control.as_ref().and_then(|_| caution(file.radio, path)),
             control,
             is_on_radio,
         }
