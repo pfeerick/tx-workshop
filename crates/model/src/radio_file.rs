@@ -14,6 +14,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::slice;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::checksum;
@@ -21,12 +22,15 @@ use crate::error::Error;
 use crate::item::{aligned, normal_number};
 use crate::model::{Model, Overwrite};
 use crate::names::{Switch, SwitchKind};
-use crate::radio::{RadioSettings, Setting, given_names, with_selected_model};
+use crate::on_card::OnCard;
+use crate::radio::{
+    MODEL_NUMBER, RadioSettings, Setting, given_names, number_of_model, with_selected_model,
+};
 use crate::radio_backup::{RadioBackup, RadioBackups};
 use crate::radio_control::{RadioControl, RadioValue};
 use crate::radio_fields::{
-    File, Kind, NO_PAGE, NO_TWO_ALIKE, Which, in_use, kind_of, port_mode, settings_of, unused_port,
-    usual,
+    File, Kind, NO_PAGE, NO_TWO_ALIKE, SELECTED_MODEL, Which, in_use, kind_of, port_mode,
+    settings_of, unused_port, usual,
 };
 use crate::radio_trial::RadioTrial;
 use crate::radios::RadioType;
@@ -105,6 +109,11 @@ fn belonging(key: &str) -> &'static [&'static str] {
         "internalModule" | "internalModuleBaudrate" => MODULE,
         _ => &[],
     }
+}
+
+/// Whether this is the model that the radio starts with.
+pub(crate) fn is_selected_model(unit: &[String]) -> bool {
+    matches!(unit, [key] if SELECTED_MODEL.contains(&key.as_str()))
 }
 
 fn unit_of(path: &[String]) -> Unit {
@@ -220,6 +229,8 @@ pub struct RadioFile {
     lines: Vec<Line>,
     /// The card's mixer scripts, for the names of their sources.
     pub(crate) script_files: Option<Vec<ScriptFile>>,
+    /// `None` if it isn't known which card the file is of.
+    pub(crate) on_card: Option<Arc<OnCard>>,
 }
 
 /// Leaves out the contents, which can identify a person.
@@ -246,6 +257,7 @@ impl RadioFile {
             lines: split_lines(&bytes),
             disk: bytes,
             script_files: None,
+            on_card: None,
         }
     }
 
@@ -263,7 +275,8 @@ impl RadioFile {
         let nodes = parse(&self.lines);
         let is_clear = self.is_clear(&nodes);
         let is_good = |key: &str| find(&nodes, key).is_none() || can_edit(&nodes, key);
-        let mut settings = RadioSettings::read(&self.lines, Which::All, &|key| {
+        let card = self.on_card.as_deref();
+        let mut settings = RadioSettings::read(&self.lines, card, Which::All, &|key| {
             is_clear && can_edit(&nodes, key) && changed_with(key).is_none_or(is_good)
         });
         settings.set_script_files(self.script_files.clone());
@@ -291,6 +304,21 @@ impl RadioFile {
         }
         *self = new;
         Ok(())
+    }
+
+    /// Makes a file in the card's `MODELS` the model that the radio starts with.
+    /// This changes the same setting as [`set`](Self::set) does for `Selected
+    /// model`.
+    pub fn select_model(&mut self, file: &str) -> Result<(), Error> {
+        let settings = self.settings();
+        let mut keys = SELECTED_MODEL.into_iter();
+        let key = keys.find(|key| settings.setting(&[key]).is_some());
+        let key = key.ok_or(NOT_THERE)?;
+        let code = match number_of_model(file).filter(|_| key == MODEL_NUMBER) {
+            Some(number) => number.to_string(),
+            None => file.to_owned(),
+        };
+        self.set(&[key], &RadioValue::Choice(code))
     }
 
     /// The global functions, which work with every model. Unused ones are
@@ -443,6 +471,7 @@ impl RadioFile {
             changes.extend(more.filter(|change| !has_unit(&self.changes(), &change.unit)));
             new.take_over(&changes, self)?;
         }
+        new.check_selected_model(&on_disk)?;
         let mut bytes = new.to_bytes();
         if bytes != on_disk {
             bytes = checksum::renewed(&on_disk, bytes);
@@ -486,15 +515,12 @@ impl RadioFile {
             return Err(Error::BadValue("this copy is of another radio"));
         }
         let old = RadioSettings::from_bytes(&bytes);
-        let models = self.path.ancestors().nth(2).map(|card| card.join("MODELS"));
-        let is_there = |model: &str| {
-            let models = models.as_ref();
-            models.is_some_and(|models| models.join(model).is_file())
-        };
         let now = [&there.disk, &self.disk].map(|file| RadioSettings::from_bytes(file));
         let mut now = now.iter().filter_map(|settings| settings.selected_model());
-        if !old.selected_model().is_some_and(is_there)
-            && let Some(model) = now.find(|model| is_there(model))
+        if !old
+            .selected_model()
+            .is_some_and(|model| self.has_model(model))
+            && let Some(model) = now.find(|model| self.has_model(model))
         {
             bytes = with_selected_model(&bytes, model).unwrap_or(bytes);
         }
@@ -508,6 +534,9 @@ impl RadioFile {
     /// `simulated` what it has now. `before` is what the setting is here, and
     /// `after` in the simulated radio.
     ///
+    /// The selected model only counts between copies of the same file, because a
+    /// simulated radio has the model selected that a person has open.
+    ///
     /// Nothing counts if the simulated file [is damaged](Self::is_damaged), for
     /// example because the simulator stopped while it wrote it.
     pub fn changes_in_simulator(
@@ -520,6 +549,10 @@ impl RadioFile {
         }
         let (sent_facts, theirs) = (sent.facts(), simulated.facts());
         let mut changed = differences(&sent_facts, &theirs);
+        if sent.path != self.path || simulated.path != self.path {
+            // A simulator has the model selected that a person has open.
+            changed.retain(|change| !is_selected_model(&change.unit));
+        }
         if let Some(radio) = sent.radio() {
             // The radio can write a function in another way than it was given.
             let given = sent.section(&SPECIAL_FUNCTION_DATA);
@@ -641,6 +674,7 @@ impl RadioFile {
     pub(crate) fn with_bytes(&self, bytes: Vec<u8>) -> RadioFile {
         RadioFile {
             script_files: self.script_files.clone(),
+            on_card: self.on_card.clone(),
             ..RadioFile::from_bytes(&self.path, bytes)
         }
     }
@@ -688,6 +722,24 @@ impl RadioFile {
         let is_edited =
             || self.with_file(|file| file.get("manuallyEdited")).as_deref() == Some("1");
         self.disk.contains(&0) || (checksum::fits(&self.disk) == Some(false) && !is_edited())
+    }
+
+    /// Refuses to select a model that was deleted in the meantime.
+    fn check_selected_model(&self, on_disk: &[u8]) -> Result<(), Error> {
+        let (new, old) = (self.settings(), RadioSettings::from_bytes(on_disk));
+        match new.selected_model() {
+            Some(model) if old.selected_model() != Some(model) && !self.has_model(model) => {
+                let reason = "the model that you selected is no longer on the card";
+                Err(Error::BadValue(reason))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the file is of a card with this model.
+    fn has_model(&self, file: &str) -> bool {
+        let card = self.path.ancestors().nth(2);
+        card.is_some_and(|card| card.join("MODELS").join(file).is_file())
     }
 
     /// Whether this can be what the radio made of `before`.
@@ -747,6 +799,7 @@ impl RadioFile {
             lines: &self.lines,
             nodes: &nodes,
             names: &given_names(radio, &self.lines, &nodes),
+            card: self.on_card.as_deref(),
         })
     }
 

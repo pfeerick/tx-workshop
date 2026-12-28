@@ -2,12 +2,14 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::colour::ThemeColours;
 use crate::error::Error;
 use crate::labels::LabelLanguage;
 use crate::model::Model;
 use crate::model_list::Index;
+use crate::on_card::{self, OnCard};
 use crate::radio::{self, RadioSettings};
 use crate::radio_file::RadioFile;
 use crate::radios::RadioType;
@@ -100,6 +102,7 @@ impl Card {
     pub fn radio_file(&self) -> Result<RadioFile, Error> {
         let mut file = RadioFile::open(self.settings_path())?;
         file.script_files = ScriptFile::read_all(&self.folder);
+        file.on_card = Some(Arc::new(OnCard::read(self)));
         Ok(file)
     }
 
@@ -183,16 +186,8 @@ impl Card {
     /// The colours of the theme that the radio's settings name. They are those
     /// of the radio's own theme if the card doesn't have that one.
     pub fn theme_colours(&self, settings: &RadioSettings) -> ThemeColours {
-        let folders = fs::read_dir(self.folder.join("THEMES"))
-            .into_iter()
-            .flatten()
-            .flatten();
-        let mut themes = folders
-            .filter(|folder| !folder.file_name().to_string_lossy().starts_with('.'))
-            .filter_map(|folder| fs::read(folder.path().join("theme.yml")).ok())
-            .map(|bytes| ThemeColours::read(&bytes));
-        let mut settings = settings.groups().iter().flat_map(|group| &group.settings);
-        let name = settings.find(|setting| setting.key == "selectedTheme");
+        let mut themes = on_card::themes(&self.folder).into_iter();
+        let name = settings.setting(&["selectedTheme"]);
         let own = name.and_then(|name| themes.find(|(own, _)| *own == name.value));
         own.map_or_else(ThemeColours::default, |(_, colours)| colours)
     }

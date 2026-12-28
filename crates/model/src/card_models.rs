@@ -16,11 +16,14 @@ use crate::curve::Curve;
 use crate::error::Error;
 use crate::input::InputEdit;
 use crate::item::check_name;
-use crate::model::Model;
+use crate::model::{Model, Overwrite};
 use crate::module_setup::{ModuleEdit, ModuleSetup};
 use crate::names::{Position, SourceKind, Stick};
 use crate::preflight::{CheckEdit, CheckedSwitch};
-use crate::radio::{RadioSettings, numbered_model, order_of_channels};
+use crate::radio::{NUMBERED_MODELS, RadioSettings, numbered_model, order_of_channels};
+use crate::radio_backup::RadioBackups;
+use crate::radio_file::RadioSaveOutcome;
+use crate::radio_trial::RadioTrial;
 use crate::radios::{Hardware, RadioType};
 use crate::setup::SetupEdit;
 use crate::special_function::Module;
@@ -135,6 +138,23 @@ impl Card {
         Ok(new_file)
     }
 
+    /// Makes another model the one that the radio starts with, and saves that in
+    /// the radio's settings, in the same way as
+    /// [`RadioFile::save`](crate::RadioFile::save). Changes there that aren't
+    /// saved yet stay out of it, and can still be saved afterwards.
+    ///
+    /// The setting `Selected model` in the radio's settings does the same.
+    pub fn select_model(
+        &self,
+        file: &str,
+        backups: &RadioBackups,
+        trial: Option<&RadioTrial>,
+    ) -> Result<RadioSaveOutcome, Error> {
+        let mut radio = self.radio_file()?;
+        radio.select_model(file)?;
+        radio.save(Overwrite::Ask, backups, trial)
+    }
+
     /// Moves a model to `MODELS/DELETED`, with the checklist that belongs to its
     /// file. [`restore_model`](Card::restore_model) brings it back. Refuses the
     /// model that is selected on the radio.
@@ -145,7 +165,7 @@ impl Card {
         let settings = self.settings_with_files()?;
         if (settings.selected_model()).is_some_and(|other| other.eq_ignore_ascii_case(file)) {
             return Err(Error::BadValue(
-                "this model is selected on the radio. Select another one there first",
+                "this model is selected on the radio. Select another one first",
             ));
         }
         let folder = self.deleted_folder();
@@ -282,9 +302,6 @@ impl Card {
 }
 
 const NO_ROOM: Error = Error::BadValue("the card has no room for another model");
-
-/// The most models on a radio that numbers them.
-const NUMBERED_MODELS: u8 = 60;
 
 fn first_number(settings: &RadioSettings) -> u32 {
     if settings.numbers_models() { 0 } else { 1 }
