@@ -24,6 +24,7 @@ tx-workshop-packs = { version = "0.1.0", path = "crates/packs" }
 tx-workshop-sound = { version = "0.1.0", path = "crates/sound" }
 tx-workshop-model = { version = "0.1.0", path = "crates/model" }
 tx-workshop-describe = { version = "0.1.0", path = "crates/describe" }
+tx-workshop-card = { version = "0.1.0", path = "crates/card" }
 tx-workshop-archive = { version = "0.1.0", path = "crates/archive" }
 tx-workshop-download = { version = "0.1.0", path = "crates/download" }
 

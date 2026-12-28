@@ -5,14 +5,13 @@
 
 use std::io::{Cursor, Write};
 use std::ops::ControlFlow;
-use std::path::Path;
 
 use jiff::civil::{DateTime, datetime};
+use tx_workshop_card::OnStep;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 use crate::pack::Pack;
-use crate::plan::OnStep;
 
 /// The date of every file in these zips. A zip counts seconds in twos.
 pub const DATE: DateTime = datetime(2026, 5, 4, 3, 2, 6, 0);
@@ -48,23 +47,6 @@ pub fn card(files: &[(&str, &str)]) -> tempfile::TempDir {
         std::fs::write(path, text).unwrap();
     }
     card
-}
-
-/// Makes a link to a folder. Returns `false` if this computer or its file system
-/// has none.
-pub fn link(to: &Path, link: &Path) -> bool {
-    #[cfg(unix)]
-    return std::os::unix::fs::symlink(to, link).is_ok();
-    #[cfg(windows)]
-    return std::os::windows::fs::symlink_dir(to, link).is_ok();
-}
-
-/// The same for a link to a file.
-pub fn link_file(to: &Path, link: &Path) -> bool {
-    #[cfg(unix)]
-    return std::os::unix::fs::symlink(to, link).is_ok();
-    #[cfg(windows)]
-    return std::os::windows::fs::symlink_file(to, link).is_ok();
 }
 
 /// For work that isn't cancelled.

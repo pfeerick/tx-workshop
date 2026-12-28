@@ -106,12 +106,12 @@ The tests of `crates/packs` make their own small packs, and download nothing. To
 cargo run -p tx-workshop-packs --example try_packs -- path/to/card t15 2.12.3 en_gb-libby
 ```
 
-A card has another file system than your computer. If you change how `crates/packs` writes, also run its tests on a card or an image of one. The tests make their folders in the one that `TMPDIR` names, or `TMP` on Windows. On macOS, for example:
+A card has another file system than your computer. If you change how `crates/card` writes, also run its tests on a card or an image of one. The tests make their folders in the one that `TMPDIR` names, or `TMP` on Windows. On macOS, for example:
 
 ```sh
 hdiutil create -size 200m -fs FAT32 -volname TESTCARD testcard.dmg
 hdiutil attach testcard.dmg
-TMPDIR=/Volumes/TESTCARD cargo test -p tx-workshop-packs
+TMPDIR=/Volumes/TESTCARD cargo test -p tx-workshop-card
 hdiutil detach /Volumes/TESTCARD
 ```
 
@@ -148,6 +148,7 @@ cargo deny check licenses bans sources
 | `crates/model` | Reads and edits model files, and reads the radio's settings. No user interface. |
 | `crates/describe` | Puts the settings of a model in words, for the screens, reports and comparisons. No user interface. |
 | `crates/archive` | Reads and writes zips, and refuses unsafe ones, for the other library crates |
+| `crates/card` | Changes files on a card so that nothing is lost if it is pulled out halfway, for the other library crates |
 | `crates/download` | Downloads a file, for the other library crates |
 | `crates/etx` | Opens and saves `.etx` files, without a user interface |
 | `crates/packs` | Gets EdgeTX's SD card and sound packs, and puts them on a card, without a user interface |

@@ -27,22 +27,27 @@
 mod card;
 mod error;
 mod known;
-mod lookup;
 mod pack;
 mod plan;
 mod releases;
 mod store;
 #[cfg(test)]
 mod test_files;
-mod write;
 
 pub use card::{FolderKind, card_version, folder_kind, has_voice};
 pub use error::{Error, Result};
 pub use known::Known;
 pub use pack::{Pack, PackFile};
-pub use plan::{Decision, Leftover, NewFile, OnStep, Plan, Steps};
+pub use plan::{Decision, Leftover, NewFile, Plan};
 pub use releases::{Kind, LANGUAGES, Offer, Release, Releases, Voice, voice_folder};
 pub use store::{OnProgress, PackStore, StoredPack};
 pub use tx_workshop_archive::CardPath;
+pub use tx_workshop_card::{OnStep, Recovered, Steps, Written, needs_recovery};
 pub use tx_workshop_download::Progress;
-pub use write::{Recovered, Written, needs_recovery, recover};
+
+/// Finishes a change that was interrupted, or undoes it if that isn't possible.
+/// `backups` is the same folder as for [`Plan::write`]. See
+/// [`tx_workshop_card::recover`].
+pub fn recover(card: &std::path::Path, backups: &std::path::Path) -> Result<Recovered> {
+    Ok(tx_workshop_card::recover(card, backups)?)
+}
