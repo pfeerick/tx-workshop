@@ -1184,6 +1184,10 @@ impl RadioFile {
         {
             bytes = with_selected_model(&bytes, model).unwrap_or(bytes);
         }
+        if checksum::fits_as_if_edited(&bytes) {
+            // The simulator can have newer firmware, which refuses that.
+            bytes = checksum::renewed(&bytes, bytes.clone());
+        }
         fs::write(&path, &bytes).map_err(|e| Error::io(&path, e))?;
         Ok(RadioFile::from_bytes(path, bytes))
     }

@@ -1474,6 +1474,13 @@ fn a_copy_from_older_firmware_can_be_put_back() {
     let copy = backups.all().unwrap().remove(1);
     card.open().restore(&copy, &backups).unwrap();
     assert_eq!(card.text(), with_checksum(&other));
+
+    // The simulated radio would start with settings of its own.
+    let unchanged = RadioFile::from_bytes("radio.yml", contents(&older));
+    let temporary = Card::open(&card.0).unwrap();
+    card.write(&older);
+    temporary.use_settings_for_simulator(&unchanged).unwrap();
+    assert_eq!(card.text(), by_radio);
 }
 
 #[test]
