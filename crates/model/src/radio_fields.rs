@@ -975,12 +975,15 @@ const GROUPS: &[(&str, &str, Contents)] = &[
             (
                 "antennaMode",
                 "Antenna",
-                Named(&[
-                    ("MODE_INTERNAL", "Internal"),
-                    ("MODE_ASK", "Ask"),
-                    ("MODE_PER_MODEL", "Per model"),
-                    ("MODE_EXTERNAL", "External"),
-                ]),
+                Listed(|file, _| {
+                    let modes = [
+                        ("MODE_INTERNAL", "Internal"),
+                        ("MODE_ASK", "Ask"),
+                        ("MODE_PER_MODEL", "Per model"),
+                        ("MODE_EXTERNAL", file.radio.external_antenna()),
+                    ];
+                    modes.map(|(code, label)| choice(code, label)).into()
+                }),
             ),
         ]),
     ),
@@ -1114,7 +1117,7 @@ fn is_offered(file: &File, key: &str) -> bool {
         "pwrOnSpeed" | "disableMemoryWarning" => !radio.has_colour_screen,
         "pwrOffSpeed" => radio.has_power_off_delay(),
         "bluetoothMode" | "bluetoothName" => radio.has_bluetooth(),
-        "antennaMode" => radio.sets_antenna(),
+        "antennaMode" => !radio.modules.switchable_antenna.is_empty(),
         "internalModule" => !radio.internal_modules().is_empty(),
         "internalModuleBaudrate" => {
             let module = file.get("internalModule");
@@ -1166,6 +1169,11 @@ fn caution(radio: &RadioType, path: &[&str]) -> Option<&'static str> {
         }
         ["internalModuleBaudrate" | "uartSampleMode"] => {
             "It must suit the transmitter module. With a wrong one, no model can transmit."
+        }
+        ["antennaMode"] if radio.modules.switchable_antenna == [ModuleType::XjtPxx1] => {
+            "This only works with models that use the built-in XJT. The others use the internal \
+             antenna. Fit the external one before you choose it. Transmitting without one can \
+             damage the module."
         }
         ["antennaMode"] => {
             "Fit the external antenna before you choose it. Transmitting without one can damage \

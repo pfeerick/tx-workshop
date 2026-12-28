@@ -561,7 +561,10 @@ impl ModuleSetup {
                 "Lora, 12 channels",
             ])),
             S::Antenna if !hardware.offers_antenna(module) => None,
-            S::Antenna => Some(SettingValues::choices(["Internal", "Ask", "External"])),
+            S::Antenna => {
+                let external = hardware.radio.external_antenna();
+                Some(SettingValues::choices(["Internal", "Ask", external]))
+            }
             S::Region => Some(SettingValues::Choices(vec![
                 (1, "CE".to_owned()),
                 (2, "FCC".to_owned()),
@@ -1211,6 +1214,11 @@ mod tests {
         assert!(offered(&model, inside, antenna, "t15").is_empty());
         // The older radios have it only for their own XJT.
         assert!(offered(&model, inside, antenna, "x12s").is_empty());
+        let xjt = "   0:\n      type: TYPE_XJT_PXX1\n      antennaMode: MODE_PER_MODEL\n";
+        let xjt = Model::from_bytes("", format!("moduleData:\n{xjt}").into_bytes());
+        assert_eq!(offered(&xjt, inside, antenna, "x10"), names);
+        let names = ["Internal", "Ask", "Internal + External"];
+        assert_eq!(offered(&xjt, inside, antenna, "x12s"), names);
 
         assert_eq!(model.module(inside).value(antenna), Some(0));
         let edit = ModuleEdit::Setting(antenna, 2);

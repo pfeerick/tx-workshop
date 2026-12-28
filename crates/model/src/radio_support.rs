@@ -163,9 +163,12 @@ impl RadioType {
         ])
     }
 
-    /// Whether the settings can choose an antenna for the built-in transmitter.
-    pub(crate) fn sets_antenna(&self) -> bool {
-        self.board == "v12"
+    /// What the radio calls the external antenna of the built-in transmitter.
+    pub(crate) fn external_antenna(&self) -> &'static str {
+        match self.board {
+            "x12s" => "Internal + External",
+            _ => "External",
+        }
     }
 
     /// Whether the settings say how long to hold the power button.

@@ -440,6 +440,19 @@ fn choices_follow_the_radio() {
     for (board, has_it) in [("t15", false), ("x9d+2019", false), ("zorro", true)] {
         assert_eq!(control(&on(board), "invertLCD").is_some(), has_it);
     }
+    for (board, external, needs_xjt) in [
+        ("v12", "External", false),
+        ("x10", "External", true),
+        ("x10express", "External", true),
+        ("x12s", "Internal + External", true),
+    ] {
+        let file = on(board);
+        let modes = labels(&file, "antennaMode");
+        assert_eq!(modes, ["Internal", "Ask", "Per model", external], "{board}");
+        let settings = file.settings();
+        let caution = settings.setting(&["antennaMode"]).unwrap().caution.unwrap();
+        assert_eq!(caution.contains("XJT"), needs_xjt, "{board}");
+    }
     let sources = labels(&on("tx16smk3"), "volumeSrc");
     assert!(sources.iter().any(|label| label == "Ambient light"));
 
