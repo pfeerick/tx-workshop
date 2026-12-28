@@ -5,7 +5,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::connection::{OnProgress, Report, Stage};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, WriteError};
 use crate::file::FirmwareFile;
 use crate::firmware::Firmware;
 use crate::radio::Radio;
@@ -84,12 +84,42 @@ impl Uf2Drive {
         }
     }
 
-    /// Copies firmware to the radio. It can't be stopped once it has begun.
+    /// Copies firmware to the radio. It can't be stopped once it has begun. This
+    /// keeps no copy of what was there, so offer [`read`](Self::read) first.
     ///
     /// This returns when the computer has sent everything. Only the radio's screen
     /// says whether it is written, or [`has`](Self::has) after the radio was
     /// unplugged and its drive is there again.
-    pub fn write(&self, firmware: &Firmware, progress: OnProgress) -> Result<()> {
+    pub fn write(&self, firmware: &Firmware, progress: OnProgress) -> Result<(), WriteError> {
+        self.write_if(self.room(), firmware, progress)
+    }
+
+    /// The free space, if the computer says it.
+    fn room(&self) -> Option<u64> {
+        let disks = sysinfo::Disks::new_with_refreshed_list();
+        let mut disks = disks.iter();
+        let disk = disks.find(|disk| disk.mount_point() == self.folder)?;
+        Some(disk.available_space())
+    }
+
+    fn write_if(
+        &self,
+        room: Option<u64>,
+        firmware: &Firmware,
+        progress: OnProgress,
+    ) -> Result<(), WriteError> {
+        let mut is_changed = false;
+        let result = self.write_all(room, firmware, &mut is_changed, progress);
+        result.map_err(|error| WriteError { error, is_changed })
+    }
+
+    fn write_all(
+        &self,
+        room: Option<u64>,
+        firmware: &Firmware,
+        is_changed: &mut bool,
+        progress: OnProgress,
+    ) -> Result<()> {
         if firmware.radio() != self.radio {
             return Err(Error::OtherRadio {
                 firmware: firmware.radio().board,
@@ -101,10 +131,16 @@ impl Uf2Drive {
             return Err(Error::Gone);
         }
         let bytes = firmware.file().to_bytes();
+        // The radio writes each block as it arrives, so a copy that stops because
+        // the drive is full would leave it with half of its firmware.
+        if room.is_some_and(|room| room < bytes.len() as u64) {
+            return Err(Error::DriveFull);
+        }
         let mut report = Report::new(Stage::Writing, bytes.len(), true, progress)?;
         report.can_stop = false;
         let mut file = File::create(self.folder.join(NEW)).map_err(from_file)?;
         for piece in bytes.chunks(PIECE) {
+            *is_changed = true;
             file.write_all(piece).map_err(from_file)?;
             file.sync_all().map_err(from_file)?;
             report.add(piece.len())?;
@@ -116,7 +152,7 @@ impl Uf2Drive {
     /// copy of the drive, so ask only after the radio was unplugged.
     pub fn has(&self, firmware: &Firmware, progress: OnProgress) -> Result<bool> {
         match self.read(progress) {
-            Ok(file) => Ok(firmware.is_same_as(&file)),
+            Ok(file) => Ok(firmware.is_in(&file)),
             Err(Error::NoFirmware) => Ok(false),
             Err(error) => Err(error),
         }
@@ -142,6 +178,13 @@ mod tests {
 
     fn firmware(test: &TestFirmware) -> Firmware {
         Firmware::check(FirmwareFile::open(test.uf2()).unwrap()).unwrap()
+    }
+
+    fn unchanged(error: Error) -> Result<(), WriteError> {
+        Err(WriteError {
+            error,
+            is_changed: false,
+        })
     }
 
     fn drive(board: &str, current: &[u8]) -> tempfile::TempDir {
@@ -186,15 +229,13 @@ mod tests {
         assert!(fs::read(folder.path().join(NEW)).unwrap() == new.file().to_bytes());
 
         let other = found.write(&firmware(&TestFirmware::new("gx15")), &mut quietly);
-        assert!(matches!(
-            other,
-            Err(Error::OtherRadio {
-                firmware: "gx15",
-                radio: "tx15"
-            })
-        ));
+        let error = Error::OtherRadio {
+            firmware: "gx15",
+            radio: "tx15",
+        };
+        assert_eq!(other, unchanged(error));
         drop(folder);
-        assert_eq!(found.write(&new, &mut quietly), Err(Error::Gone));
+        assert_eq!(found.write(&new, &mut quietly), unchanged(Error::Gone));
     }
 
     #[test]
@@ -204,8 +245,23 @@ mod tests {
         let info = "UF2 Bootloader v2\r\nBoard-ID: gx15\r\n";
         fs::write(folder.path().join(INFO), info).unwrap();
         let new = firmware(&TestFirmware::new("tx15"));
-        assert_eq!(found.write(&new, &mut quietly), Err(Error::Gone));
+        assert_eq!(found.write(&new, &mut quietly), unchanged(Error::Gone));
         assert!(!folder.path().join(NEW).exists());
+    }
+
+    #[test]
+    fn a_drive_without_enough_room_gets_nothing() {
+        let folder = drive("tx15", &[]);
+        let found = Uf2Drive::at(folder.path()).unwrap();
+        let new = firmware(&TestFirmware::new("tx15"));
+        let size = new.file().to_bytes().len() as u64;
+        for room in [0, size - 1] {
+            let result = found.write_if(Some(room), &new, &mut quietly);
+            assert_eq!(result, unchanged(Error::DriveFull));
+            assert!(!folder.path().join(NEW).exists());
+        }
+        found.write_if(Some(size), &new, &mut quietly).unwrap();
+        assert!(folder.path().join(NEW).exists());
     }
 
     #[test]
@@ -214,7 +270,7 @@ mod tests {
         let found = Uf2Drive::at(folder.path()).unwrap();
         let new = firmware(&TestFirmware::new("tx15"));
         let result = found.write(&new, &mut |_| ControlFlow::Break(()));
-        assert_eq!(result, Err(Error::Cancelled));
+        assert_eq!(result, unchanged(Error::Cancelled));
         assert!(!folder.path().join(NEW).exists());
     }
 

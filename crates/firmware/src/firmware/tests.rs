@@ -144,6 +144,29 @@ fn uf2_files_with_other_parts_are_refused() {
     refused(|blocks| blocks.push(memory(0x5200_2000, &[0; 256])));
     refused(|blocks| blocks[256].address = 0x5200_2000);
     refused(|blocks| blocks[256].data = b"XXXX".to_vec());
+    // Blocks that this library would leave out, but not the radio's UF2 drive.
+    refused(|blocks| {
+        let mut other = blocks[5].clone();
+        other.flags = 1;
+        blocks.push(other);
+    });
+    refused(|blocks| {
+        let mut other = blocks[5].clone();
+        other.flags = 0x1000;
+        blocks.push(other);
+    });
+    refused(|blocks| {
+        let mut other = blocks[5].clone();
+        other.data.clear();
+        blocks.push(other);
+    });
+    // Without the note of what it is for, in one block or in all.
+    refused(|blocks| blocks[300].tags.clear());
+    refused(|blocks| {
+        for block in blocks {
+            block.tags.retain(|(tag, _)| *tag != 0x65_0d9d);
+        }
+    });
 }
 
 #[test]
@@ -153,7 +176,7 @@ fn what_was_read_from_an_h7_radio_becomes_the_same_file() {
     let radio = release.radio();
     let copy = Firmware::uf2(radio, release.internal(), release.external().unwrap()).unwrap();
     assert!(copy.file().to_bytes() == release.file().to_bytes());
-    assert!(copy.is_same_as(release.file()));
+    assert!(copy.is_in(release.file()));
 }
 
 #[test]
@@ -184,7 +207,91 @@ fn copies_of_other_firmware_can_go_back_to_the_same_radio() {
     assert!(copy(other[..1000].to_vec()).is_err());
     assert!(copy(vec![0xff; 1024 * 1024]).is_err());
 
-    assert!(copy(TestFirmware::new("gx12").bin(SMALL)).is_ok());
-    let wrong = copy(TestFirmware::new("boxer").bin(SMALL));
-    assert_eq!(wrong, Err(Unsuitable::Mixed("gx12".into(), "boxer".into())));
+    assert!(copy(whole(TestFirmware::new("gx12").bin(SMALL))).is_ok());
+    let boxer = TestFirmware::new("boxer");
+    let mixed = Err(Unsuitable::Mixed("gx12".into(), "boxer".into()));
+    assert_eq!(copy(whole(boxer.bin(SMALL))), mixed);
+    // Only the second half has a name.
+    let mut half = whole(boxer.bin(SMALL));
+    replace(&mut half[..SMALL], "edgetx-boxer", "anotherboxer");
+    assert_eq!(copy(half), mixed);
+}
+
+fn whole(mut bytes: Vec<u8>) -> Vec<u8> {
+    bytes.resize(1024 * 1024, 0xff);
+    bytes
+}
+
+#[test]
+fn copies_without_a_complete_firmware_are_refused() {
+    let radio = Radio::for_board("gx12").unwrap();
+    let copy =
+        |bytes: Vec<u8>| Firmware::check_copy(FirmwareFile::from_radio(INTERNAL, bytes), radio);
+    let new = TestFirmware::new("gx12").bin(SMALL);
+    // The copy itself is cut off.
+    let short = whole(new.clone())[..1024 * 1024 - 256].to_vec();
+    assert!(matches!(copy(short), Err(Unsuitable::Damaged(_))));
+    assert!(matches!(copy(new.clone()), Err(Unsuitable::Damaged(_))));
+    // Only the bootloader, and then a part of the firmware.
+    let part = |length: usize| copy(whole(new[..length].to_vec()));
+    assert_eq!(part(SMALL), Err(Unsuitable::Incomplete));
+    assert!(part(SMALL + 2048).is_err());
+    // The rest of an older one is behind it.
+    let older = TestFirmware {
+        version: "2.11.5",
+        ..TestFirmware::new("gx12")
+    };
+    let mut both = whole(older.bin(SMALL));
+    both[..SMALL + 4096].copy_from_slice(&new[..SMALL + 4096]);
+    assert_eq!(copy(both.clone()), Err(Unsuitable::Incomplete));
+    // The same when it is opened as a file.
+    assert_eq!(check(both.clone()), Err(Unsuitable::Incomplete));
+    // And behind another bootloader.
+    let other = |mut bytes: Vec<u8>| {
+        replace(&mut bytes[..SMALL], "edgetx-gx12", "another-one");
+        copy(bytes)
+    };
+    assert_eq!(other(both), Err(Unsuitable::Incomplete));
+    let part = whole(new[..SMALL + 100_000].to_vec());
+    assert!(matches!(other(part), Err(Unsuitable::Damaged(_))));
+    let good = other(whole(new)).unwrap();
+    assert_eq!(good.version(), "v2.12.6-rc1 (0123abcd)");
+}
+
+#[test]
+fn a_uf2_with_parts_of_two_versions_is_refused() {
+    let older = TestFirmware {
+        version: "2.11.5",
+        ..TestFirmware::new("tx15")
+    };
+    let mut blocks = TestFirmware::new("tx15").uf2_blocks();
+    blocks[..400].clone_from_slice(&older.uf2_blocks()[..400]);
+    for block in &mut blocks {
+        block.tags.retain(|(tag, _)| *tag != 0x9f_c7bc);
+    }
+    assert_eq!(check(uf2(&blocks)), Err(Unsuitable::Incomplete));
+}
+
+#[test]
+fn a_file_without_its_start_up_picture_is_incomplete() {
+    let mut bytes = TestFirmware::new("gx12").bin(SMALL);
+    assert!(check(bytes.clone()).is_ok());
+    replace(&mut bytes, "SPE\0", "\0\0\0\0");
+    assert!(matches!(check(bytes), Err(Unsuitable::Damaged(_))));
+    let mut colour = TestFirmware::new("tx16s").bin(128 * 1024);
+    replace(&mut colour, "SPE\0", "\0\0\0\0");
+    assert!(check(colour).is_ok());
+}
+
+#[test]
+fn a_radio_has_firmware_whatever_is_behind_it() {
+    let new = check(TestFirmware::new("gx12").bin(SMALL)).unwrap();
+    let mut memory = whole(new.file().to_bytes().to_vec());
+    memory[900_000] = 0;
+    let read = |bytes: &[u8]| FirmwareFile::from_radio(INTERNAL, bytes.to_vec());
+    assert!(new.is_in(&read(&memory)));
+    assert!(new.is_in(new.file()));
+    assert!(!new.is_in(&read(&memory[..100_000])));
+    memory[100_000] ^= 1;
+    assert!(!new.is_in(&read(&memory)));
 }

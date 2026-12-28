@@ -8,6 +8,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::connection::Stage;
 use crate::dfu::{Port, RequestError};
 use crate::error::{Error, Result};
 use crate::memory::Memory;
@@ -69,8 +70,22 @@ pub struct Radio {
     pub bad_cell: Option<u32>,
     /// The cable comes out at this request, counted from 0.
     pub unplug_at: Option<usize>,
+    /// The cable comes out while it erases or writes at this address.
+    pub unplug_while: Option<(Stage, u32)>,
+    /// It refuses this one request, counted from 0, and is fine afterwards.
+    pub refuse_at: Option<usize>,
+    /// Memory that loses power while it is erased or written can't be read any more
+    /// until it is erased.
+    pub loses_power_badly: bool,
+    /// What the radio does when such memory is read. It then does nothing else
+    /// until it is started again.
+    pub hangs: Option<RequestError>,
+    is_stuck: bool,
+    unreadable: Vec<Range<u32>>,
     /// Never comes back after a restart.
     pub stays_away: bool,
+    /// Comes back, but never gets ready.
+    pub never_ready: bool,
     pub problem: Option<Error>,
     /// Other devices in DFU mode.
     pub others: usize,
@@ -135,6 +150,7 @@ impl Radio {
                     return self.set_error(1);
                 };
                 bytes.fill(0xff);
+                (self.unreadable).retain(|place| !block.contains(&place.start));
                 self.erased.push(address);
             }
             Work::Write(address, new) => {
@@ -186,13 +202,56 @@ impl Radio {
         }
     }
 
+    fn stuck(&mut self) -> RequestError {
+        match self.hangs {
+            Some(RequestError::NoAnswer) => {
+                self.clock += Duration::from_secs(5);
+                RequestError::NoAnswer
+            }
+            _ => {
+                self.mode = Mode::Unplugged;
+                RequestError::Gone
+            }
+        }
+    }
+
+    pub fn is_unreadable(&self) -> bool {
+        !self.unreadable.is_empty()
+    }
+
+    fn unplug(&mut self) {
+        let place = match &self.work {
+            _ if !self.loses_power_badly || self.state != State::Busy => None,
+            Some(Work::Erase(address)) => self.block(*address),
+            Some(Work::Write(address, new)) if *address >= INTERNAL && *address < 0x2000_0000 => {
+                Some(*address..address + new.len() as u32)
+            }
+            Some(Work::Write(address, new)) if *address >= EXTERNAL => {
+                Some(*address..address + new.len() as u32)
+            }
+            _ => None,
+        };
+        self.unreadable.extend(place);
+        self.mode = Mode::Unplugged;
+    }
+
     /// Whether requests of a connection still reach it.
     fn check(&mut self, connection: usize) -> Result<(), RequestError> {
-        if self.unplug_at == Some(self.requests) {
-            self.mode = Mode::Unplugged;
+        let work = match self.work {
+            Some(Work::Erase(address)) => Some((Stage::Erasing, address)),
+            Some(Work::Write(address, _)) => Some((Stage::Writing, address)),
+            _ => None,
+        };
+        let is_wanted = self.state == State::Busy && work.is_some() && work == self.unplug_while;
+        if self.unplug_at == Some(self.requests) || is_wanted {
+            self.unplug();
         }
         self.requests += 1;
+        if self.refuse_at.is_some_and(|at| at + 1 == self.requests) {
+            return Err(RequestError::Refused);
+        }
         match self.mode {
+            _ if self.is_stuck => Err(self.stuck()),
             Mode::Processor | Mode::EdgeTx if self.connections == connection => Ok(()),
             _ => Err(RequestError::Gone),
         }
@@ -236,6 +295,10 @@ impl Radio {
     }
 
     fn status(&mut self) -> Result<Vec<u8>, RequestError> {
+        if self.never_ready && self.is_external() {
+            self.clock += Duration::from_secs(5);
+            return Err(RequestError::NoAnswer);
+        }
         let mut pause = 0u32;
         match self.state {
             State::DownloadSync => {
@@ -281,6 +344,15 @@ impl Radio {
                 }
                 let start = self.address + u32::from(value - 2) * u32::from(self.piece);
                 let place = start..start + u32::from(length);
+                let is_in = |bad: &Range<u32>| bad.start < place.end && place.start < bad.end;
+                if self.unreadable.iter().any(is_in) {
+                    if self.hangs.is_some() {
+                        self.is_stuck = true;
+                        return Err(self.stuck());
+                    }
+                    self.set_error(0x0e);
+                    return Err(RequestError::Refused);
+                }
                 let Some(bytes) = self.memory(&place).map(|bytes| bytes.to_vec()) else {
                     self.set_error(1);
                     return Err(RequestError::Refused);
@@ -322,7 +394,14 @@ impl TestBus {
             is_silent: false,
             bad_cell: None,
             unplug_at: None,
+            unplug_while: None,
+            refuse_at: None,
+            loses_power_badly: false,
+            hangs: None,
+            is_stuck: false,
+            unreadable: Vec::new(),
             stays_away: false,
+            never_ready: false,
             problem: None,
             others: 0,
             requests: 0,
@@ -346,6 +425,8 @@ impl TestBus {
     pub fn start_dfu_again(&self) {
         let mut radio = self.radio();
         radio.unplug_at = None;
+        radio.unplug_while = None;
+        radio.is_stuck = false;
         radio.mode = Mode::Processor;
         radio.connections += 1;
         radio.state = State::Idle;
@@ -403,6 +484,10 @@ impl Bus for TestBus {
 
     fn pause(&self, time: Duration) {
         self.radio().clock += time;
+    }
+
+    fn now(&self) -> Duration {
+        self.radio().clock
     }
 }
 

@@ -2,6 +2,20 @@
 
 //! Opens firmware files, and reads and writes a radio's firmware over USB. Has no
 //! user interface.
+//!
+//! To give a radio other firmware:
+//!
+//! 1. Get a file from a [`FirmwareStore`], or let the person choose one, and check it
+//!    with [`Firmware::check`].
+//! 2. Find the radio with [`ConnectedRadio::find`]. If it doesn't say which one it
+//!    is, ask the person. Or find the drive of one that has it with
+//!    [`Uf2Drive::find`].
+//! 3. Offer to read what it has, and keep that with [`Backups::keep`].
+//! 4. Write. An STM32H7 radio restarts after it was read over DFU, so its DFU mode
+//!    has to be started again before this.
+//!
+//! All of this takes a while, so it doesn't belong in the thread of the user
+//! interface.
 
 mod backups;
 mod connected;

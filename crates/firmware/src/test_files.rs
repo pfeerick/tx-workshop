@@ -148,6 +148,11 @@ impl TestFirmware {
         );
         let at = bytes.len() - 200;
         TestFirmware::put(&mut bytes, at, &end);
+        // Only radios without colour have a picture, but it does no harm in others.
+        let picture = bytes.len() - 200 - 1100;
+        TestFirmware::put(&mut bytes, picture, "SPS\0");
+        bytes[picture + 4..picture + 6].copy_from_slice(&[128, 64]);
+        TestFirmware::put(&mut bytes, picture + 6 + 1024, "SPE\0");
         bytes
     }
 
