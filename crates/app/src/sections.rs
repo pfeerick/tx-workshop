@@ -124,7 +124,7 @@ impl SectionPage {
         let Some(radio) = self.radio.clone() else {
             return;
         };
-        let groups = radio.read(cx).settings().groups().iter();
+        let groups = radio.read(cx).settings().shown_groups().iter();
         let mut groups: Vec<_> = groups.map(|group| (group.page, group.title)).collect();
         // This has its own table, also for a radio that has none yet.
         let has_table = radio.read(cx).file().can_edit_global_functions();

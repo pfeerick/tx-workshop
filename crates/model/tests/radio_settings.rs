@@ -29,6 +29,7 @@ statusLedReady: LED_COLOR_DEFAULT
 disableRtcWarning: 1
 modelHeliDisabled: 1
 modelCurvesDisabled: 0
+selectedTheme: "Night"
 mysterySetting: 42
 USBMode: 9
 switchConfig:
@@ -115,11 +116,33 @@ fn the_groups_go_by_page() {
     pages.dedup();
     let expected = [
         "Radio setup",
+        "Themes",
         "Hardware",
         "Other menus",
         "Not shown on the radio",
     ];
     assert_eq!(pages, expected);
+}
+
+#[test]
+fn some_settings_are_not_on_the_radio() {
+    let text = "board: t15\ncontrast: 20\nspeakerVolume: 9\nmysterySetting: 42\nswitchConfig:\n  \
+                SA:\n    type: 3POS\n  SR:\n    type: 2POS\n";
+    let shown = |text: &str| {
+        let settings = read(text);
+        let groups = settings.shown_groups().iter();
+        let keys = groups
+            .flat_map(|group| &group.settings)
+            .map(|s| s.key.clone());
+        keys.collect::<Vec<_>>()
+    };
+    assert_eq!(shown(text), ["speakerVolume", "SA", "board"]);
+    assert_eq!(get(&read(text), "contrast").value, "20");
+    assert_eq!(get(&read(text), "mysterySetting").value, "42");
+    // Nobody knows what another radio shows.
+    let other = text.replace("t15", "newradio");
+    let expected = ["speakerVolume", "contrast", "SA", "SR", "board"];
+    assert_eq!(shown(&other), expected);
 }
 
 #[test]

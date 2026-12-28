@@ -16,6 +16,7 @@ use gpui_component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     select::{Select, SelectEvent},
+    slider::{Slider, SliderEvent, SliderState},
     v_flex,
 };
 use tx_workshop_model::{RadioControl, RadioNumber, RadioUnit, RadioValue, Setting};
@@ -26,8 +27,9 @@ use crate::workspace::sentence;
 
 type Path = Vec<String>;
 
-/// The longest list of numbers to choose from. Others are typed.
-const LONGEST_LIST: i32 = 24;
+/// The most steps of a slider, so that each can be hit. Longer ranges are typed.
+const MOST_STEPS: i32 = 161;
+const SLIDER_WIDTH: f32 = 240.;
 
 pub struct RadioGroup {
     radio: Entity<RadioDocument>,
@@ -46,6 +48,13 @@ enum Field {
         list: Choices<Option<RadioValue>>,
         _subscription: Subscription,
     },
+    Slide {
+        number: RadioNumber,
+        slider: Entity<SliderState>,
+        /// Where the slider is while it is dragged. It is set when it is let go.
+        moving: Option<i32>,
+        _subscription: Subscription,
+    },
     Type {
         input: Entity<InputState>,
         /// What the setting was when the field was filled or last typed in.
@@ -55,7 +64,7 @@ enum Field {
     },
 }
 
-/// The values to choose from, unless the setting is better typed or ticked.
+/// The values to choose from, if the setting has a list.
 fn choices(control: &RadioControl) -> Option<Vec<(RadioValue, String)>> {
     match control {
         RadioControl::Choices { choices, .. } => Some(
@@ -68,18 +77,15 @@ fn choices(control: &RadioControl) -> Option<Vec<(RadioValue, String)>> {
                 })
                 .collect(),
         ),
-        RadioControl::Number(number) => {
-            let (low, high) = (*number.limits.start(), *number.limits.end());
-            let step = usize::try_from(number.step).ok().filter(|step| *step > 0)?;
-            ((high - low) / number.step < LONGEST_LIST).then(|| {
-                (low..=high)
-                    .step_by(step)
-                    .map(|value| (RadioValue::Number(value), number.unit.text(value)))
-                    .collect()
-            })
-        }
         _ => None,
     }
+}
+
+/// Whether to set a number with a slider. Volts are typed, as they have to be
+/// exact.
+fn slides(number: &RadioNumber) -> bool {
+    let steps = (number.limits.end() - number.limits.start()) / number.step.max(1);
+    steps < MOST_STEPS && number.unit != RadioUnit::Volts
 }
 
 /// The number as it is typed, without its unit.
@@ -208,7 +214,7 @@ impl RadioGroup {
     }
 
     pub fn settings<'a>(&self, cx: &'a App) -> &'a [Setting] {
-        let groups = self.radio.read(cx).settings().groups();
+        let groups = self.radio.read(cx).settings().shown_groups();
         let group = groups.iter().find(|group| group.title == self.title);
         group.map_or(&[], |group| &group.settings)
     }
@@ -346,6 +352,12 @@ impl RadioGroup {
             self.fields.insert(path, field);
             return;
         }
+        if let RadioControl::Number(number) = control
+            && slides(number)
+        {
+            self.prepare_slider(path, number, window, cx);
+            return;
+        }
         if let Some(Field::Type { value, .. }) = self.fields.get(&path)
             && *value == now
         {
@@ -375,6 +387,63 @@ impl RadioGroup {
             input,
             value: now,
             error: None,
+            _subscription: subscription,
+        };
+        self.fields.insert(path, field);
+    }
+
+    fn prepare_slider(
+        &mut self,
+        path: Path,
+        new: &RadioNumber,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (low, high) = (*new.limits.start() as f32, *new.limits.end() as f32);
+        let value = new.value.map_or(low, |value| value as f32);
+        if let Some(Field::Slide {
+            number,
+            slider,
+            moving,
+            ..
+        }) = self.fields.get_mut(&path)
+        {
+            // The same slider goes on, so that it stays in the hand or in reach
+            // of the keyboard.
+            if *number != *new && moving.is_none() {
+                *number = new.clone();
+                slider.update(cx, |slider, cx| {
+                    slider.set_min(low, window, cx);
+                    slider.set_max(high, window, cx);
+                    slider.set_step(new.step as f32, window, cx);
+                    slider.set_value(value, window, cx);
+                });
+            }
+            return;
+        }
+        let slider = cx.new(|_| {
+            let slider = SliderState::new().min(low).max(high);
+            slider.step(new.step as f32).default_value(value)
+        });
+        let subscription = cx.subscribe_in(&slider, window, {
+            let path = path.clone();
+            move |this, _, event, window, cx| {
+                let (SliderEvent::Change(to) | SliderEvent::Release(to)) = event;
+                let to = to.end().round() as i32;
+                let is_done = matches!(event, SliderEvent::Release(_));
+                if let Some(Field::Slide { moving, .. }) = this.fields.get_mut(&path) {
+                    *moving = (!is_done).then_some(to);
+                }
+                if is_done {
+                    this.set(path.clone(), RadioValue::Number(to), window, cx);
+                }
+                cx.notify();
+            }
+        });
+        let field = Field::Slide {
+            number: new.clone(),
+            slider,
+            moving: None,
             _subscription: subscription,
         };
         self.fields.insert(path, field);
@@ -443,6 +512,30 @@ impl RadioGroup {
                         .small()
                         .w(px(width))
                         .accessibility_label(name),
+                )
+                .into_any_element()
+            }
+            // There is only one number to choose.
+            Some(Field::Slide { number, .. })
+                if number.limits.start() == number.limits.end()
+                    && number.value == Some(*number.limits.start()) =>
+            {
+                area.child(text(setting.value.clone())).into_any_element()
+            }
+            Some(Field::Slide {
+                number,
+                slider,
+                moving,
+                ..
+            }) => {
+                let value = moving.map(|value| number.unit.text(value));
+                let slider = Slider::new(slider).accessibility_label(name);
+                area.child(
+                    h_flex()
+                        .min_h_6()
+                        .gap_4()
+                        .child(div().w(px(SLIDER_WIDTH)).flex_none().child(slider))
+                        .child(text(value.unwrap_or_else(|| setting.value.clone()))),
                 )
                 .into_any_element()
             }
