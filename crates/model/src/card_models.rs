@@ -32,6 +32,9 @@ use crate::storage::{read_settled, replace};
 /// Where the radio itself puts the models that it deletes.
 const DELETED: &str = "DELETED";
 
+/// A file in `MODELS` that says that checklists are named after files.
+const BY_FILE: &str = ".checklists-by-file";
+
 /// What a new model starts with, besides its inputs, mixes and checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewModel {
@@ -129,11 +132,22 @@ impl Card {
         if changes.resets_values {
             model.reset_stored_values()?;
         }
-        let checklists = [checklist(&source), source.with_file_name(old_name + ".txt")];
-        let checklist_text = checklists.iter().find_map(|path| fs::read(path).ok());
+        let shown = find_checklist(&source, &old_name)?;
+        let checklist_text = shown.and_then(|path| fs::read(path).ok());
         replace(&path, &model.to_bytes(), None)?;
         if let Some(text) = checklist_text {
-            replace(&checklist(&path), &text, None)?;
+            let own = checklist(&path);
+            let stem = own.file_stem().unwrap_or_default().to_string_lossy();
+            // Another model with the name of this file would show it.
+            let is_of_another = |model: &ModelEntry| model.name.eq_ignore_ascii_case(&stem);
+            let by_file = self.models_folder().join(BY_FILE).exists();
+            let own = match !by_file && self.models()?.iter().any(is_of_another) {
+                true => self.model_path(&format!("{}.txt", changes.name)).ok(),
+                false => Some(own),
+            };
+            if let Some(own) = own.filter(|own| !own.exists()) {
+                replace(&own, &text, None)?;
+            }
         }
         Ok(new_file)
     }
@@ -155,9 +169,44 @@ impl Card {
         radio.save(Overwrite::Ask, backups, trial)
     }
 
-    /// Moves a model to `MODELS/DELETED`, with the checklist that belongs to its
-    /// file. [`restore_model`](Card::restore_model) brings it back. Refuses the
-    /// model that is selected on the radio.
+    /// Whether a model has only the checklist that is named after its file, such as
+    /// `model1.txt`. It then keeps it with another name. Only for a folder of this
+    /// app, because a radio looks for one with the model's name first.
+    pub fn set_checklists_by_file(&self, by_file: bool) -> Result<(), Error> {
+        let path = self.models_folder().join(BY_FILE);
+        let done = match by_file {
+            true => fs::write(&path, ""),
+            false if path.exists() => fs::remove_file(&path),
+            false => Ok(()),
+        };
+        done.map_err(|e| Error::io(&path, e))
+    }
+
+    /// The file with the checklist that the radio shows for a model, if there is
+    /// one.
+    pub fn checklist(&self, file: &str) -> Result<Option<PathBuf>, Error> {
+        let path = self.model_path(file)?;
+        let bytes = fs::read(&path).map_err(|e| Error::io(&path, e))?;
+        find_checklist(&path, &Model::from_bytes(&path, bytes).name())
+    }
+
+    /// Those of [`model_files`](Card::model_files) that the radio takes for
+    /// models. It ignores the ones that aren't named `model` and a number.
+    pub fn numbered_model_files(&self) -> Result<Vec<String>, Error> {
+        let mut files = self.model_files()?;
+        files.retain(|file| {
+            let stem = file
+                .rsplit_once('.')
+                .map_or(file.as_str(), |(stem, _)| stem);
+            model_number(stem).is_some()
+        });
+        Ok(files)
+    }
+
+    /// Moves a model to `MODELS/DELETED`, with the checklist that is named after
+    /// its file, unless another model has it.
+    /// [`restore_model`](Card::restore_model) brings it back. Refuses the model
+    /// that is selected on the radio.
     ///
     /// Unlike the radio, this never replaces a model that was deleted before.
     pub fn delete_model(&self, file: &str) -> Result<(), Error> {
@@ -181,7 +230,22 @@ impl Card {
         };
         let mut names = [stem.to_owned()].into_iter().chain(others);
         let stem = names.find(is_free).unwrap_or_default();
-        move_model(&path, &folder.join(format!("{stem}.yml")))
+        // On a radio without colour, a model named MODEL01 has the file
+        // model00.yml, and its checklist can be model01.txt.
+        let own = checklist(&path);
+        let is_of_another = self.model_files()?.iter().any(|other| {
+            let shown = self.checklist(other).ok().flatten();
+            let is_own = |shown: PathBuf| {
+                let names = (shown.file_name(), own.file_name());
+                matches!(names, (Some(shown), Some(own)) if shown.eq_ignore_ascii_case(own))
+            };
+            !other.eq_ignore_ascii_case(file) && shown.is_some_and(is_own)
+        });
+        move_model(
+            &path,
+            &folder.join(format!("{stem}.yml")),
+            !is_of_another && own.is_file(),
+        )
     }
 
     /// The models in `MODELS/DELETED`, by the number that they had.
@@ -209,7 +273,8 @@ impl Card {
             Some(file) => file,
             None => self.new_file(&settings)?.0,
         };
-        move_model(&self.deleted_folder().join(name), &self.model_path(&file)?)?;
+        let from = self.deleted_folder().join(name);
+        move_model(&from, &self.model_path(&file)?, checklist(&from).is_file())?;
         Ok(file)
     }
 
@@ -338,14 +403,40 @@ fn checklist(model: &Path) -> PathBuf {
     model.with_extension("txt")
 }
 
-/// Moves a model and its checklist, or neither.
-fn move_model(from: &Path, to: &Path) -> Result<(), Error> {
+/// The checklist that the radio shows for a model. Seen in the simulated T15, GX12
+/// and X9E: it looks for one named after the model first, then for the same with
+/// `_` for each space, and then for one named after the file.
+fn find_checklist(model: &Path, name: &str) -> Result<Option<PathBuf>, Error> {
+    let folder = model.parent().unwrap_or(model);
+    let stem = model.file_stem().unwrap_or_default().to_string_lossy();
+    let mut names = vec![stem.into_owned()];
+    if !name.is_empty() && !folder.join(BY_FILE).exists() {
+        names.splice(..0, [name.to_owned(), name.replace(' ', "_")]);
+    }
+    let entries = fs::read_dir(folder).map_err(|e| Error::io(folder, e))?;
+    let mut there: Vec<_> = (entries.flatten())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    there.sort();
+    let wanted = names.into_iter().map(|name| name + ".txt");
+    let mut found = wanted.filter_map(|name| {
+        // Cards don't tell capitals from small letters, but this folder may have
+        // both.
+        let is_same = |there: &&String| there.eq_ignore_ascii_case(&name);
+        let exact = there.iter().find(|there| **there == name);
+        let found = exact.or_else(|| there.iter().find(is_same))?;
+        Some(folder.join(found)).filter(|path| path.is_file())
+    });
+    Ok(found.next())
+}
+
+/// Moves a model and the checklist that is named after its file, or neither.
+fn move_model(from: &Path, to: &Path, has_checklist: bool) -> Result<(), Error> {
     if !from.is_file() {
         let source = io::Error::new(io::ErrorKind::NotFound, "there is no such model");
         return Err(Error::io(from, source));
     }
     let checklists = (checklist(from), checklist(to));
-    let has_checklist = checklists.0.is_file();
     if has_checklist {
         fs::rename(&checklists.0, &checklists.1).map_err(|e| Error::io(&checklists.0, e))?;
     }
