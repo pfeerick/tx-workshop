@@ -81,7 +81,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Test
-        run: cargo test --workspace --locked
+        # All failures at once, because each round takes long.
+        run: cargo test --workspace --locked --no-fail-fast
       - name: Package
         run: scripts/package.sh
       - name: Check that the app starts

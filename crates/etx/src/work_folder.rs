@@ -70,6 +70,8 @@ fn is_leftover(folder: &Path) -> std::io::Result<bool> {
     // Without a lock, this makes one, and the folder goes some other day.
     let lock = File::options()
         .create(true)
+        // Windows doesn't lock a file that is only open for adding to it.
+        .read(true)
         .append(true)
         .open(folder.join(LOCK))?;
     let used = lock.metadata()?.modified()?;
