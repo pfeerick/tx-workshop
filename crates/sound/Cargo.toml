@@ -1,6 +1,6 @@
 [package]
 name = "tx-workshop-sound"
-description = "Plays a simulated radio's sound for TX Workshop"
+description = "Plays the sounds of radios for TX Workshop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 # With "realtime", the system plays sound before it does other work.
 cpal = { version = "0.18.2", features = ["realtime"] }
+tx-workshop-model.workspace = true
 tx-workshop-simulator.workspace = true
 
 [dev-dependencies]
