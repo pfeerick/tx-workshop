@@ -690,28 +690,35 @@ impl Described {
         if self.is_neutral {
             labels.sort_unstable();
         }
+        let mut general = vec![
+            name(&setup.name),
+            setting(
+                "labels",
+                "Labels",
+                match labels.is_empty() {
+                    true => NONE.into(),
+                    false => labels.join(", "),
+                },
+                labels.is_empty(),
+            ),
+        ];
+        if self.radio.has_model_pictures() {
+            let picture = match setup.picture.as_str() {
+                "" => NONE.into(),
+                // These radios leave out the only ending that they know.
+                own if self.is_neutral && !self.radio.has_colour_screen => format!("{own}.bmp"),
+                own => own.to_owned(),
+            };
+            let is_none = setup.picture.is_empty();
+            general.push(setting("picture", "Picture", picture, is_none));
+        }
         let throttle = &setup.throttle_source;
         let throttle_is_stick = matches!(
             throttle.kind,
             SourceKind::Stick(Stick::Throttle | Stick::Trigger)
         );
         vec![
-            group(
-                model_settings::GENERAL,
-                "Model",
-                vec![
-                    name(&setup.name),
-                    setting(
-                        "labels",
-                        "Labels",
-                        match labels.is_empty() {
-                            true => NONE.into(),
-                            false => labels.join(", "),
-                        },
-                        labels.is_empty(),
-                    ),
-                ],
-            ),
+            group(model_settings::GENERAL, "Model", general),
             group(
                 model_settings::TRIMS,
                 "Trims",

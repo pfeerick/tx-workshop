@@ -72,7 +72,7 @@ pub struct ComparedPart {
     /// Everything that at least one of the models uses, also what is the same.
     pub items: Vec<ComparedItem>,
     /// What else differs although the items don't, as the files call it, such
-    /// as `header.bitmap`. This is only known for models of the same radio in
+    /// as `header.later`. This is only known for models of the same radio in
     /// which everything has the same number.
     pub others: Vec<String>,
 }
