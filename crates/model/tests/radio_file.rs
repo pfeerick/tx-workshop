@@ -1715,6 +1715,21 @@ fn a_radio_without_colour_selects_by_number() {
     assert!(control(&file, "currModelFilename").is_some());
 }
 
+#[test]
+fn a_global_function_shows_the_screens_that_the_radio_can_have() {
+    for (board, screens) in [("t15", 1..=10), ("gx12", 0..=4)] {
+        let mut file = read(&RADIO.replace("board: t15", &format!("board: {board}")));
+        let mut show = |screen| {
+            let repeat = Repeat::Once;
+            let action = Action::ShowScreen { screen, repeat };
+            let edit = SpecialFunctionEdit::Action(action);
+            file.edit_global_function(1, edit).is_ok()
+        };
+        let shown: Vec<_> = (0..=20).filter(|screen| show(*screen)).collect();
+        assert_eq!(shown, Vec::from_iter(screens), "{board}");
+    }
+}
+
 /// The simulator runs the model that a person has open, whichever the radio has.
 #[test]
 fn a_simulated_radio_keeps_its_own_selected_model() {

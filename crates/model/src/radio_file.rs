@@ -45,8 +45,6 @@ use crate::storage::{read_all_settled, read_settled, replace};
 use crate::text::{Line, Node, Style, encode, find, insert_lines, join_lines, parse, split_lines};
 
 const GLOBAL_FUNCTIONS: &str = SPECIAL_FUNCTION_DATA.key;
-/// The most screens that any model can have.
-const MOST_SCREENS: u8 = 10;
 
 const fn list(
     key: &'static str,
@@ -413,7 +411,7 @@ impl RadioFile {
         }
         let limits = Limits {
             override_channel: 0,
-            screens: MOST_SCREENS,
+            screens: radio.screens_to_show(None),
             sensors: radio.sensors,
             buttons: 0,
             variables: Vec::new(),

@@ -160,6 +160,15 @@ pub fn format_of(number: u8, model: &Described) -> Format {
     Format::of_source(&SourceKind::GlobalVariable(number).into(), model)
 }
 
+/// One of [`RadioType::screens_to_show`], for the list to choose it from.
+pub fn screen(number: u8, radio: &RadioType) -> String {
+    match number {
+        number if radio.has_colour_screen => format!("Screen {number}"),
+        0 => "Main screen".into(),
+        number => format!("Telemetry screen {number}"),
+    }
+}
+
 pub fn repeat(repeat: Repeat) -> String {
     match repeat {
         Repeat::Once => "1x".into(),
@@ -265,7 +274,11 @@ pub fn settings(action: &Action, model: &Described) -> String {
         } => script(name, *keep_running),
         Action::Haptic { pattern, .. } => format!("pattern {pattern}"),
         Action::Log { interval } => format!("every {} s", tenths(*interval)),
-        Action::ShowScreen { screen, .. } => screen.to_string(),
+        // The function's name says already that it is a main screen.
+        Action::ShowScreen { screen: which, .. } if model.radio.has_colour_screen => {
+            which.to_string()
+        }
+        Action::ShowScreen { screen: which, .. } => screen(*which, model.radio).to_lowercase(),
         Action::PressButton {
             button,
             tenths: time,
