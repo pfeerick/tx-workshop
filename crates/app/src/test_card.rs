@@ -160,9 +160,13 @@ impl TestCard {
         fs::write(self.path(), text).unwrap();
     }
 
+    pub fn model_text(&self, name: &str) -> String {
+        MODEL.replace("Glider", name)
+    }
+
     /// Adds a model that isn't the selected one.
     pub fn add_model(&self, file: &str, name: &str) {
-        let text = MODEL.replace("Glider", name);
+        let text = self.model_text(name);
         fs::write(self.folder.join("MODELS").join(file), text).unwrap();
     }
 
