@@ -1599,6 +1599,38 @@ fn models_keep_the_owner_id_that_their_receivers_know() {
 }
 
 #[test]
+fn some_numbers_say_what_they_do() {
+    let value = |board: &str, key: &str, number: i32| {
+        let mut file = on(board);
+        file.set(&[key], &RadioValue::Number(number)).unwrap();
+        let settings = file.settings();
+        let setting = settings.setting(&[key]).unwrap();
+        (setting.value.clone(), setting.caution.unwrap_or_default())
+    };
+    let calibration = "txVoltageCalibration";
+    for (board, number, expected) in [
+        ("t15", 12, "+1.2%"),
+        ("t15", 0, "No correction"),
+        ("t15", -127, "-12.7%"),
+        ("x9e", 1, "+0.8%"),
+        ("x9e", -127, "-99.2%"),
+        ("v14", 12, "12"),
+    ] {
+        let (text, caution) = value(board, calibration, number);
+        assert_eq!(text, expected, "{board}");
+        assert_eq!(caution.contains("changes nothing"), board == "v14");
+    }
+    for (number, expected) in [
+        (0, "Only colour 1"),
+        (6, "6 of 20 towards colour 2"),
+        (10, "Half of each colour"),
+        (20, "Only colour 2"),
+    ] {
+        assert_eq!(value("x9e", "backlightColor", number).0, expected);
+    }
+}
+
+#[test]
 fn a_theme_of_the_card_can_be_chosen() {
     let card = TestCard::new("radio-themes");
     let theme = |folder: &str, name: &str| {

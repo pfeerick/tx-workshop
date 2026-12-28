@@ -122,6 +122,11 @@ pub enum RadioUnit {
     Minutes,
     /// The number is in tenths, and 10 changes nothing.
     Tenths,
+    /// Steps up or down, of which this many are 100%. 0 changes nothing.
+    Correction(i32),
+    /// How much of the second of two colours there is: 0 is only the first, and
+    /// this many is only the second.
+    Mix(i32),
 }
 
 impl RadioUnit {
@@ -143,6 +148,14 @@ impl RadioUnit {
                 _ => format!("{value} minutes"),
             },
             RadioUnit::Tenths => format!("{}.{} times", value / 10, value % 10),
+            RadioUnit::Correction(_) if value == 0 => "No correction".to_owned(),
+            RadioUnit::Correction(whole) => {
+                format!("{:+.1}%", f64::from(value) * 100.0 / f64::from(whole))
+            }
+            RadioUnit::Mix(_) if value == 0 => "Only colour 1".to_owned(),
+            RadioUnit::Mix(highest) if value == highest => "Only colour 2".to_owned(),
+            RadioUnit::Mix(highest) if value * 2 == highest => "Half of each colour".to_owned(),
+            RadioUnit::Mix(highest) => format!("{value} of {highest} towards colour 2"),
         }
     }
 }

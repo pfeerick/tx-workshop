@@ -94,6 +94,16 @@ impl RadioType {
         self.is_one_of(&["x9d+2019", "x9e"])
     }
 
+    /// How many steps of the battery calibration are 100% of the voltage. `None` if
+    /// they change nothing, because the radio has a separate sensor for it.
+    pub(crate) fn calibration_steps(&self) -> Option<i32> {
+        match self.board {
+            "v14" | "v14lcd" | "v16" => None,
+            "commando8" | "x7access" | "x9d+2019" | "x9e" => Some(128),
+            _ => Some(1000),
+        }
+    }
+
     /// Whether the settings have the ID that receivers are registered with. Such
     /// a radio fills in one of its own if there is none.
     pub(crate) fn has_owner_id(&self) -> bool {
