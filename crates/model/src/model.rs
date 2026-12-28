@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::io;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -114,7 +115,7 @@ pub enum DiskState {
 }
 
 /// A stretch of the file.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 enum Block {
     /// Something that can't be edited.
     Other(Vec<Line>),
@@ -290,7 +291,7 @@ static KINDS: [(Part, Kind); 65] = [
 /// inputs, as the radio writes them. That doesn't change what they do. The file
 /// is only written by [`save`](Model::save), and stays byte for byte the same
 /// apart from what was edited.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Model {
     path: PathBuf,
     /// The file as last read or written.
@@ -300,6 +301,16 @@ pub struct Model {
     blocks: Vec<Block>,
     problems: Vec<PartProblem>,
     ending: &'static str,
+}
+
+/// Leaves out the contents, which can identify a person.
+impl fmt::Debug for Model {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Model")
+            .field("path", &self.path)
+            .field("changed_parts", &self.changed_parts())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Model {
