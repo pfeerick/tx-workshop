@@ -3,14 +3,16 @@
 //! The window to change the start-up picture of a radio without colour. The picture
 //! is a part of the firmware, so it needs a firmware file and no card.
 
+mod text_tool;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, HitboxBehavior, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions,
-    Pixels, Point, PromptButton, PromptLevel, Render, RenderImage, SharedString, Styled,
-    Subscription, Task, Window, canvas, div, img, prelude::*, px, rgb,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, HitboxBehavior, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    PathPromptOptions, Pixels, Point, PromptButton, PromptLevel, Render, RenderImage, SharedString,
+    Styled, Subscription, Task, Window, canvas, div, img, prelude::*, px, rgb,
 };
 use gpui_component::{
     ActiveTheme, Disableable, IconName, Selectable, Sizable,
@@ -24,9 +26,11 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_splash::{
-    Background, CannotStore, Conversion, Editor, Fit, Format, Look, Original, Picture, Shape, Tool,
+    Background, CannotStore, Conversion, Editor, Fit, Format, Look, Original, Picture, Position,
+    Shape, Text, Tool,
 };
 
+use self::text_tool::Writing;
 use crate::app::{APP_NAME, Redo, Save, Undo, in_main_window, open_window, window_with};
 use crate::card_picture::for_screen;
 use crate::firmware_window;
@@ -108,6 +112,20 @@ struct Fitting {
     _change: Subscription,
 }
 
+/// What the mouse moves, from the dot where its button was pressed. The way counts
+/// from there, because what stops at an edge would otherwise lose the mouse.
+#[derive(Clone, Copy)]
+enum Moving {
+    Text {
+        from: (i32, i32),
+        place: (i32, i32),
+    },
+    Fitted {
+        from: (i32, i32),
+        conversion: Conversion,
+    },
+}
+
 /// What the picture on the screen was made for.
 struct Drawn {
     picture: Picture,
@@ -120,8 +138,12 @@ pub struct SplashWindow {
     open: Option<Open>,
     fitting: Option<Fitting>,
     tool: Tool,
-    /// The button that draws now.
+    writing: Option<Writing>,
+    /// The settings for the next text.
+    last_text: Text,
+    /// The button that draws or moves something now.
     drawing: Option<MouseButton>,
+    moving: Option<Moving>,
     drawn: Option<Drawn>,
     /// Reads or writes a file.
     job: Option<Task<()>>,
@@ -151,7 +173,16 @@ impl SplashWindow {
                 shade: 1,
                 width: 1,
             },
+            writing: None,
+            last_text: Text {
+                words: String::new(),
+                height: 10,
+                is_bold: false,
+                shade: 1,
+                has_edge: false,
+            },
             drawing: None,
+            moving: None,
             drawn: None,
             job: None,
             note: None,
@@ -286,6 +317,8 @@ impl SplashWindow {
                     read.map_err(|error| format!("This file can't be used: {error}"))?;
                 this.tool.shade = picture.format().black;
                 this.drawing = None;
+                this.moving = None;
+                this.writing = None;
                 this.fitting = None;
                 this.open = Some(Open {
                     opened,
@@ -338,6 +371,7 @@ impl SplashWindow {
         picture: Picture,
         cx: &mut Context<Self>,
     ) {
+        self.finish_text(cx);
         self.stop_drawing(cx);
         let darkness = cx.new(|_| {
             let slider = SliderState::new().min(-100.).max(100.).step(5.);
@@ -405,6 +439,7 @@ impl SplashWindow {
     }
 
     fn save_firmware(&mut self, cx: &mut Context<Self>) {
+        self.finish_text(cx);
         let picture = self.open.as_ref().map(|open| open.editor.picture());
         let fits = picture.is_some_and(|picture| picture.check().is_ok());
         if let Some(open) = self.open.as_ref().filter(|_| fits && self.can_save()) {
@@ -430,6 +465,7 @@ impl SplashWindow {
     }
 
     fn save_picture(&mut self, cx: &mut Context<Self>) {
+        self.finish_text(cx);
         if self.can_save() {
             self.ask_for_name("png", Self::write_picture, cx);
         }
@@ -470,6 +506,7 @@ impl SplashWindow {
     }
 
     fn change(&mut self, change: impl FnOnce(&mut Picture), cx: &mut Context<Self>) {
+        self.finish_text(cx);
         self.drawing = None;
         self.edit(|editor| editor.change(change), cx);
     }
@@ -479,6 +516,9 @@ impl SplashWindow {
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
+        if self.cancel_text(cx) {
+            return;
+        }
         self.drawing = None;
         self.edit(Editor::undo, cx);
     }
@@ -491,6 +531,24 @@ impl SplashWindow {
         if self.drawing.is_some() {
             return;
         }
+        let moving = match (&self.fitting, &self.writing) {
+            (Some(fitting), _) => Some(Moving::Fitted {
+                from: (x, y),
+                conversion: fitting.conversion,
+            }),
+            (None, Some(writing)) => Some(Moving::Text {
+                from: (x, y),
+                place: writing.place,
+            }),
+            (None, None) => None,
+        };
+        if moving.is_some() {
+            if button == MouseButton::Left {
+                self.drawing = Some(button);
+                self.moving = moving;
+            }
+            return;
+        }
         let mut tool = self.tool;
         if button == MouseButton::Right {
             tool.shade = 0;
@@ -500,11 +558,66 @@ impl SplashWindow {
     }
 
     fn drag(&mut self, (x, y): (i32, i32), cx: &mut Context<Self>) {
-        self.edit(|editor| editor.drag(x, y), cx);
+        match self.moving {
+            Some(Moving::Text { from, place }) => {
+                self.move_text((place.0 + x - from.0, place.1 + y - from.1), cx);
+            }
+            Some(Moving::Fitted { from, conversion }) => {
+                self.move_fitted(conversion, (x - from.0, y - from.1), cx);
+            }
+            None => self.edit(|editor| editor.drag(x, y), cx),
+        }
+    }
+
+    /// Moves another picture from where `before` has it.
+    fn move_fitted(
+        &mut self,
+        before: Conversion,
+        (right, down): (i32, i32),
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(open), Some(fitting)) = (&self.open, &self.fitting) else {
+            return;
+        };
+        let format = open.editor.format();
+        let position = fitting.original.moved(format, before, right, down);
+        self.convert(|conversion| conversion.position = position, cx);
+    }
+
+    /// Escape takes a text back, and the arrows move what can be moved. The fields
+    /// and sliders have their own use for the arrows.
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = &event.keystroke;
+        if keys.modifiers.modified() {
+            return;
+        }
+        if keys.key == "escape" && self.cancel_text(cx) {
+            self.focus.focus(window, cx);
+            return cx.stop_propagation();
+        }
+        let way = match &keys.key[..] {
+            "left" => (-1, 0),
+            "right" => (1, 0),
+            "up" => (0, -1),
+            "down" => (0, 1),
+            _ => return,
+        };
+        if let Some(fitting) = self
+            .fitting
+            .as_ref()
+            .filter(|_| self.focus.is_focused(window))
+        {
+            self.move_fitted(fitting.conversion, way, cx);
+            cx.stop_propagation();
+        }
     }
 
     fn stop_drawing(&mut self, cx: &mut Context<Self>) {
         self.drawing = None;
+        // What was moved can still be changed.
+        if self.moving.take().is_some() {
+            return;
+        }
         self.edit(Editor::release, cx);
     }
 
@@ -549,7 +662,14 @@ impl SplashWindow {
                         if phase.bubble() && draws && hitbox.is_hovered(window) {
                             let at = dot_at(event.position, bounds, dot);
                             this.update(cx, |this, cx| {
-                                this.focus.focus(window, cx);
+                                match &this.writing {
+                                    // For more words after moving them.
+                                    Some(writing) => {
+                                        writing.words.focus_handle(cx).focus(window, cx);
+                                    }
+                                    None => this.focus.focus(window, cx),
+                                }
+                                window.prevent_default();
                                 this.press(event.button, at, cx);
                             });
                         }
@@ -589,7 +709,8 @@ impl SplashWindow {
         let Some(open) = &self.open else {
             return self.start(cx).into_any_element();
         };
-        let Format { width, height, .. } = open.editor.format();
+        let format = open.editor.format();
+        let Format { width, height, .. } = format;
         let (room, scale) = (window.viewport_size(), window.scale_factor());
         let across = f32::from(room.width - SIDE_WIDTH) - 2. * GAP;
         let down = f32::from(room.height) - 2. * GAP - FOOT;
@@ -601,10 +722,22 @@ impl SplashWindow {
         let image = drawn.and_then(|drawn| drawn.image.clone());
         let problem = drawn.and_then(|drawn| drawn.problem);
         let size = |dots: u32| px((dots * dot) as f32 / scale);
-        let is_fitting = self.fitting.is_some();
-        let about = match is_fitting {
-            true => "This is how it will look. Change it on the left, then use it.",
-            false => "The left button draws, and the right button draws white.",
+        // Whether something can be moved here, and otherwise drawn.
+        let moves = match &self.fitting {
+            Some(fitting) => {
+                let (across, down) = fitting.original.can_move(format, fitting.conversion);
+                Some(across || down)
+            }
+            None => self.writing.as_ref().map(|_| true),
+        };
+        let about = match (&self.fitting, moves) {
+            (Some(_), Some(true)) => {
+                "This is how it will look. Drag the picture to move it, change it on the left, \
+                 and then use it."
+            }
+            (Some(_), _) => "This is how it will look. Change it on the left, then use it.",
+            (None, Some(_)) => "Type on the left, and drag the text to move it.",
+            (None, None) => "The left button draws, and the right button draws white.",
         };
         v_flex()
             .size_full()
@@ -620,11 +753,13 @@ impl SplashWindow {
                     .h(size(height))
                     .shadow_md()
                     .children(image.map(|image| img(image).size_full()))
-                    .when(!is_fitting, |place| {
-                        place
-                            .cursor_crosshair()
-                            .child(self.drawing_area(dot as f32 / scale, cx))
-                    }),
+                    .map(|place| match moves {
+                        None => place.cursor_crosshair(),
+                        Some(true) if self.moving.is_some() => place.cursor_grabbing(),
+                        Some(true) => place.cursor_grab(),
+                        Some(false) => place,
+                    })
+                    .child(self.drawing_area(dot as f32 / scale, cx)),
             )
             .child(
                 div()
@@ -706,6 +841,7 @@ impl SplashWindow {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.tool.shade = shade;
+                            this.change_text(|text| text.shade = shade, cx);
                             cx.notify();
                         }))
                 }))
@@ -724,12 +860,20 @@ impl SplashWindow {
                 .outline()
                 .label(name)
                 .debug_selector(move || format!("shape-{name}"))
-                .selected(self.tool.shape == shape)
+                .selected(self.writing.is_none() && self.tool.shape == shape)
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.finish_text(cx);
                     this.tool.shape = shape;
                     cx.notify();
                 }))
         });
+        let write = Button::new("Text")
+            .small()
+            .outline()
+            .label("Text")
+            .debug_selector(|| "shape-Text".into())
+            .selected(self.writing.is_some())
+            .on_click(cx.listener(|this, _, window, cx| this.start_text(window, cx)));
         let widths =
             (1..=MOST_WIDTH).map(|width| Radio::new(usize::from(width)).label(dots(width)));
         let width = RadioGroup::horizontal("splash-width")
@@ -740,6 +884,10 @@ impl SplashWindow {
                 this.tool.width = *index as u8 + 1;
                 cx.notify();
             }));
+        let move_what = match self.writing {
+            Some(_) => "Move the text",
+            None => "Move everything",
+        };
         let moves = [
             ("Left", IconName::ArrowLeft, (-1, 0)),
             ("Right", IconName::ArrowRight, (1, 0)),
@@ -747,7 +895,7 @@ impl SplashWindow {
             ("Down", IconName::ArrowDown, (0, 1)),
         ];
         let moves = moves.map(|(name, icon, (right, down))| {
-            let label = format!("Move everything {}", name.to_lowercase());
+            let label = format!("{move_what} {}", name.to_lowercase());
             Button::new(name)
                 .small()
                 .outline()
@@ -756,6 +904,9 @@ impl SplashWindow {
                 .accessibility_label(label.clone())
                 .tooltip(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some((x, y)) = this.writing.as_ref().map(|writing| writing.place) {
+                        return this.move_text((x + right, y + down), cx);
+                    }
                     this.change(|picture| picture.shift(right, down), cx);
                 }))
         });
@@ -767,16 +918,15 @@ impl SplashWindow {
             .gap_4()
             .child(labelled(
                 "Draw",
-                h_flex().flex_wrap().gap_1().children(shapes),
+                h_flex().flex_wrap().gap_1().children(shapes).child(write),
                 cx,
             ))
-            .child(labelled("Width", width, cx))
+            .map(|tools| match &self.writing {
+                Some(writing) => tools.child(self.text_settings(writing, format.black, cx)),
+                None => tools.child(labelled("Width", width, cx)),
+            })
             .child(labelled("Colour", self.shades(format, cx), cx))
-            .child(labelled(
-                "Move everything",
-                h_flex().gap_1().children(moves),
-                cx,
-            ))
+            .child(labelled(move_what, h_flex().gap_1().children(moves), cx))
             .child(
                 h_flex()
                     .flex_wrap()
@@ -840,9 +990,24 @@ impl SplashWindow {
             .child(hint("Lighter", cx).flex_none())
             .child(div().flex_1().child(darkness))
             .child(hint("Darker", cx).flex_none());
+        let format = self.open.as_ref().map(|open| open.editor.format());
+        let can_move = format.is_some_and(|format| {
+            let (across, down) = fitting.original.can_move(format, conversion);
+            across || down
+        });
+        let to_middle = Button::new("fitted-to-middle")
+            .small()
+            .outline()
+            .label("Back to the middle")
+            .debug_selector(|| "fitted-to-middle".into())
+            .disabled(!can_move || conversion.position == Position::MIDDLE)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.convert(|conversion| conversion.position = Position::MIDDLE, cx);
+            }));
         v_flex()
             .gap_4()
             .child(labelled("Size", fit, cx))
+            .child(h_flex().child(to_middle))
             .child(div().debug_selector(|| "splash-trim".into()).child(
                 check("splash-trim", "Leave out empty edges", conversion.trim).on_click(
                     cx.listener(|this, on: &bool, _, cx| {
@@ -1048,6 +1213,7 @@ impl Render for SplashWindow {
         h_flex()
             .size_full()
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
             .on_action(cx.listener(|this, _: &Save, _, cx| this.save_firmware(cx)))
@@ -1236,6 +1402,119 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(black(cx), 128 * 64 - 1);
         assert!(view.read_with(cx, |view, _| view.fitting.is_none()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn moves_a_large_picture(cx: &mut TestAppContext) {
+        let (folder, view, cx) = setup(cx);
+        let file = folder.join("gx12-0123abc.bin");
+        std::fs::write(&file, made_up_firmware()).unwrap();
+        view.update(cx, |view, cx| view.read_firmware(file, cx));
+        // For a wider screen, with a line at the left and one at the right. They have a gap,
+        // or they would be an empty edge.
+        let wide = image::RgbaImage::from_fn(212, 64, |x, y| {
+            let is_line = (x == 0 || x == 211) && y < 40;
+            image::Rgba(if is_line { [0, 0, 0, 255] } else { [255; 4] })
+        });
+        let path = folder.join("wide.png");
+        wide.save(&path).unwrap();
+        cx.run_until_parked();
+        view.update(cx, |view, cx| view.read_picture(path, cx));
+        cx.run_until_parked();
+        let black = |cx: &mut VisualTestContext| -> Vec<i32> {
+            view.read_with(cx, |view, _| {
+                let picture = &view.fitting.as_ref().unwrap().picture;
+                (0..128).filter(|x| picture.dot(*x, 9) == Some(1)).collect()
+            })
+        };
+        assert!(black(cx).is_empty());
+        // Not with the other button.
+        stroke((10., 30.), (120., 30.), MouseButton::Right, cx);
+        assert!(black(cx).is_empty());
+        stroke((10., 30.), (50., 30.), MouseButton::Left, cx);
+        assert!(black(cx).is_empty());
+        // It stops at its edge, and the arrows go on from there.
+        stroke((10., 30.), (90., 30.), MouseButton::Left, cx);
+        assert_eq!(black(cx), [0]);
+        cx.simulate_keystrokes("right left left");
+        assert!(black(cx).is_empty());
+        click("fitted-to-middle", cx);
+        stroke((100., 30.), (50., 30.), MouseButton::Left, cx);
+        assert_eq!(black(cx), [127]);
+        click("use-fitted", cx);
+        view.read_with(cx, |view, _| {
+            let editor = &view.open.as_ref().unwrap().editor;
+            assert_eq!(editor.picture().dot(127, 9), Some(1));
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn writes_a_text(cx: &mut TestAppContext) {
+        let (folder, view, cx) = setup(cx);
+        let file = folder.join("gx12-0123abc.bin");
+        std::fs::write(&file, made_up_firmware()).unwrap();
+        view.update(cx, |view, cx| view.read_firmware(file, cx));
+        cx.run_until_parked();
+        click("splash-clear", cx);
+        // The first and last column and row with black dots.
+        let black = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                let picture = view.open.as_ref().unwrap().editor.picture();
+                let dots = (0..64).flat_map(|y| (0..128).map(move |x| (x, y)));
+                let black: Vec<_> = dots
+                    .filter(|(x, y)| picture.dot(*x, *y) == Some(1))
+                    .collect();
+                let (xs, ys) = (black.iter().map(|at| at.0), black.iter().map(|at| at.1));
+                Some((xs.clone().min()?, xs.max()?, ys.clone().min()?, ys.max()?))
+            })
+        };
+        click("shape-Text", cx);
+        cx.simulate_input("HI");
+        cx.run_until_parked();
+        let (left, right, top, bottom) = black(cx).unwrap();
+        assert_eq!(bottom - top, 9);
+        assert!(left.abs_diff(127 - right) <= 2 && top.abs_diff(63 - bottom) <= 1);
+        // It can be dragged, and typing goes on.
+        stroke((60., 30.), (70., 40.), MouseButton::Left, cx);
+        let moved = (left + 10, right + 10, top + 10, bottom + 10);
+        assert_eq!(black(cx), Some(moved));
+        cx.simulate_input("H\u{1f600}");
+        cx.run_until_parked();
+        let longer = black(cx).unwrap();
+        assert!(longer.0 == moved.0 && longer.1 > moved.1);
+        assert!(cx.debug_bounds("text-missing").is_some());
+        click("move-Up", cx);
+        assert_eq!(black(cx).unwrap().2, moved.2 - 1);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(black(cx), None);
+        assert!(view.read_with(cx, |view, _| view.writing.is_none()));
+
+        // It is one step to undo once it is there.
+        click("shape-Text", cx);
+        cx.simulate_input("HI");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("put-text").is_none());
+        assert_eq!(black(cx), Some((left, right, top, bottom)));
+        cx.dispatch_action(Undo);
+        assert_eq!(black(cx), None);
+        cx.dispatch_action(Redo);
+        assert_eq!(black(cx), Some((left, right, top, bottom)));
+
+        // Another tool puts it there too, and undo takes back one that isn't.
+        click("shape-Text", cx);
+        cx.simulate_input("W");
+        click("shape-Line", cx);
+        assert!(view.read_with(cx, |view, _| view.writing.is_none()));
+        view.update(cx, |view, cx| view.undo(cx));
+        click("shape-Text", cx);
+        cx.simulate_input("W");
+        view.update(cx, |view, cx| view.undo(cx));
+        assert!(view.read_with(cx, |view, _| view.writing.is_none()));
+        assert_eq!(black(cx), Some((left, right, top, bottom)));
         std::fs::remove_dir_all(folder).unwrap();
     }
 

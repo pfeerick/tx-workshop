@@ -5,8 +5,9 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, Hsla, IntoElement, ParentElement,
-    Pixels, Render, Rgba, SharedString, Styled, Subscription, Window, div, prelude::*, px, rgb,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, Hsla, IntoElement, Length,
+    ParentElement, Render, Rgba, SharedString, Styled, Subscription, Window, div, prelude::*, px,
+    rgb,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable,
@@ -529,7 +530,7 @@ pub fn text_field(
 }
 
 pub fn text_field_of_width(
-    width: Pixels,
+    width: impl Into<Length> + Clone,
     input: &Entity<InputState>,
     title: &'static str,
     unit: &'static str,
