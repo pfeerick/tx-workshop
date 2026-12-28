@@ -185,12 +185,17 @@ impl RadioSettings {
             |purpose| in_each(lines, &nodes, "serialPort", "mode").any(|(_, mode)| mode == purpose);
         let is_on = |key| text(key).as_deref() == Some("1");
         let groups = groups(&file, which, can_edit);
+        let numbers_models = goes_by_number(&nodes, lines);
         RadioSettings {
             shown: shown(&groups, is_known),
             groups,
-            selected_model: text("currModelFilename")
-                .or_else(|| text(MODEL_NUMBER)?.parse().ok().map(numbered_model)),
-            numbers_models: text("currModelFilename").is_none() && text(MODEL_NUMBER).is_some(),
+            selected_model: match numbers_models {
+                true => text(MODEL_NUMBER)
+                    .and_then(|number| number.parse().ok())
+                    .map(numbered_model),
+                false => text("currModelFilename"),
+            },
+            numbers_models,
             board: text("board"),
             version: text("semver"),
             voice_language: text("ttsLanguage"),
@@ -404,14 +409,26 @@ pub(crate) fn order_of_channels(number: u8, radio: &RadioType) -> Option<String>
     Some(order)
 }
 
+/// Whether the file selects a model by its number. A file can also have the name of
+/// the model's file. Then radios with colour go by that name, but others by the
+/// number, even if both are for different models.
+pub(crate) fn goes_by_number(nodes: &[Node], lines: &[Line]) -> bool {
+    let has = |key| find(nodes, key).is_some();
+    let ignores_names = || {
+        let board = find(nodes, "board").map(|node| node.text(lines));
+        let radio = board.as_deref().and_then(RadioType::for_board);
+        radio.is_some_and(|radio| !radio.has_colour_screen)
+    };
+    has(MODEL_NUMBER) && (!has("currModelFilename") || ignores_names())
+}
+
 /// The contents of a `radio.yml` with another model selected. Leaves out its
 /// `checksum`, which would no longer match. `None` if the radio can't select
 /// this file, because it numbers its models and this has no such name.
 pub(crate) fn with_selected_model(bytes: &[u8], file: &str) -> Option<Vec<u8>> {
     let lines = split_lines(bytes);
     let nodes = parse(&lines);
-    let has = |key| find(&nodes, key).is_some();
-    if has(MODEL_NUMBER) && !has("currModelFilename") {
+    if goes_by_number(&nodes, &lines) {
         let number = (0..=u8::MAX).find(|number| numbered_model(*number) == file)?;
         return Some(with_settings(bytes, &[(MODEL_NUMBER, &number.to_string())]));
     }
@@ -466,6 +483,15 @@ mod tests {
         for other in ["model3.yml", "model256.yml", "other.yml"] {
             assert_eq!(with_selected_model(bytes, other), None);
         }
+        // A file saved by Companion 2.10 had both, for different models.
+        let both = b"board: gx12\ncurrModel: 3\ncurrModelFilename: model04.yml\n";
+        let settings = RadioSettings::from_bytes(both);
+        assert_eq!(settings.selected_model(), Some("model03.yml"));
+        assert!(settings.numbers_models());
+        let changed = with_selected_model(both, "model05.yml").unwrap();
+        let settings = RadioSettings::from_bytes(&changed);
+        assert_eq!(settings.selected_model(), Some("model05.yml"));
+
         assert_eq!(settings.voice_language(), None);
         let german = RadioSettings::from_bytes(b"ttsLanguage: \"de\"\n");
         assert_eq!(german.voice_language(), Some("de"));
