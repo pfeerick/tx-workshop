@@ -4,11 +4,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
+use tx_workshop_archive::{CardPath, key};
+
 use crate::error::{AtPath, Error, Result};
 use crate::known::Known;
 use crate::lookup::{Contents, Lookup, Place};
 use crate::pack::{Pack, PackFile, VERSION_FILE};
-use crate::path::{CardPath, key};
 
 /// How far something is: files when comparing, bytes when writing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,7 +146,7 @@ impl Plan {
             };
             let on_card = card.join(there.as_str());
             let old = Contents::of(&on_card).at(&on_card)?;
-            if old == file.contents() || is_personal(path) {
+            if old == Contents::from(file) || is_personal(path) {
                 plan.unchanged += 1;
                 continue;
             }

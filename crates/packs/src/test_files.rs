@@ -71,15 +71,3 @@ pub fn link_file(to: &Path, link: &Path) -> bool {
 pub fn no_steps() -> OnStep<'static> {
     Box::leak(Box::new(|_| ControlFlow::Continue(())))
 }
-
-/// Changes a zip into one that a proper program wouldn't write.
-pub fn replace_everywhere(bytes: &mut [u8], old: &[u8], new: &[u8]) {
-    assert_eq!(old.len(), new.len());
-    let places: Vec<_> = (0..=bytes.len() - old.len())
-        .filter(|place| bytes[*place..].starts_with(old))
-        .collect();
-    assert!(!places.is_empty());
-    for place in places {
-        bytes[place..place + new.len()].copy_from_slice(new);
-    }
-}
