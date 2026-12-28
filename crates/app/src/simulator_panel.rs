@@ -26,6 +26,7 @@ use tx_workshop_sound::{Player, Status, Volume};
 use crate::describe;
 use crate::document::Document;
 use crate::parts;
+use crate::previews::Previews;
 use crate::radio_document::RadioDocument;
 use crate::session::{
     Places, Radio, RadioChanges, Readback, Result, SHORTEST_PRESS, Seen, Sent, Session, Snapshot,
@@ -166,7 +167,7 @@ pub struct SimulatorPanel {
 }
 
 /// Why the radio can't be heard, if there is a reason.
-fn reason(status: Status) -> Option<SharedString> {
+pub fn why_silent(status: Status) -> Option<SharedString> {
     match status {
         Status::NoDevice => Some("No speakers or headphones found".into()),
         Status::Failed(reason) => Some(format!("The sound doesn't work: {reason}").into()),
@@ -198,6 +199,7 @@ impl SimulatorPanel {
         let blur = release_on_blur(&focus, window, cx);
         let modules = cx.observe(&simulators, |_, _, cx| cx.notify());
         let volume = Volume::load(&places.sound);
+        Previews::set_up(volume.clone(), cx);
         let volume_slider = cx.new(|_| {
             let percent = f32::from(volume.percent());
             (SliderState::new().min(0.).max(100.).step(5.)).default_value(percent)
@@ -685,7 +687,7 @@ impl SimulatorPanel {
         let no_sound = self
             .player
             .as_ref()
-            .and_then(|player| reason(player.status()));
+            .and_then(|player| why_silent(player.status()));
         if no_sound != self.no_sound {
             self.no_sound = no_sound;
             cx.notify();

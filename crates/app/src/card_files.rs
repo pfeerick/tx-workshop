@@ -27,7 +27,9 @@ pub struct CardFiles {
     pub theme: ThemeColours,
     /// The folder that the lists of tracks are for.
     voice_folder: &'static str,
-    card: Option<PathBuf>,
+    card: Option<Card>,
+    /// The files in the folder of the models' pictures.
+    pictures: Arc<Vec<String>>,
     /// One for each kind that could be read.
     lists: Arc<Vec<(FileKind, FileList)>>,
     /// The files in the folders that widgets name.
@@ -55,7 +57,8 @@ impl CardFiles {
             widget_files: Arc::new(widget_files.collect()),
             theme: card.theme_colours(settings),
             voice_folder: settings.voice_folder(),
-            card: Some(card.folder().to_owned()),
+            card: Some(card.clone()),
+            pictures: Arc::new(names_in(card.folder(), "/IMAGES")),
             lists: Arc::new(lists.collect()),
             widgets: Arc::new(widgets),
         }
@@ -68,6 +71,7 @@ impl CardFiles {
             theme: ThemeColours::default(),
             voice_folder: "",
             card: None,
+            pictures: Arc::default(),
             lists: Arc::default(),
             widget_files: Arc::default(),
         }
@@ -105,13 +109,18 @@ impl CardFiles {
 
     /// The model's picture, if the card has it.
     pub fn picture(&self, name: &str) -> Option<PathBuf> {
-        let list = self.list(FileKind::Picture)?;
-        let name = list.find(name)?;
-        let file = match name.contains('.') {
+        self.list(FileKind::Picture)?.find(name)?;
+        let own = match name.contains('.') {
             true => name.to_owned(),
             false => format!("{name}.bmp"),
         };
-        Some(self.card.as_ref()?.join(&list.folder).join(file))
+        let mut files = self.pictures.iter();
+        let file = files.find(|file| file.eq_ignore_ascii_case(&own))?;
+        Some(self.card.as_ref()?.folder().join("IMAGES").join(file))
+    }
+
+    pub fn card(&self) -> Option<&Card> {
+        self.card.as_ref()
     }
 
     /// The names of the files in a folder that a widget's setting names, such as
