@@ -242,6 +242,21 @@ impl RadioType {
         self.has_colour_screen
     }
 
+    /// Whether models can have a picture.
+    pub fn has_model_pictures(&self) -> bool {
+        self.picture_name_bytes() > 0
+    }
+
+    /// Longest name of a model's picture. Radios with colour also count its
+    /// extension.
+    pub(crate) fn picture_name_bytes(&self) -> usize {
+        match self.screen.0 {
+            _ if self.has_colour_screen => 14,
+            212 => 10,
+            _ => 0,
+        }
+    }
+
     /// How many mixer scripts a model can run.
     pub fn mixer_scripts(&self) -> u8 {
         if self.has_colour_screen { 9 } else { 7 }

@@ -282,6 +282,27 @@ fn values_that_are_already_there_are_kept() {
 }
 
 #[test]
+fn a_file_with_an_unusual_name_stays_until_it_is_changed() {
+    let name = "h\u{f6}he and more";
+    let old =
+        format!("customFn:\n  0:\n    swtch: ON\n    func: PLAY_TRACK\n    def: \"{name},1,1x\"\n");
+    let mut model = model(&old);
+    let mut edit =
+        |action| model.edit_special_function(1, SpecialFunctionEdit::Action(action), &T15);
+    edit(track(name, Repeat::Every(5))).unwrap();
+    edit(Action::PlayMusic { file: name.into() }).unwrap();
+    assert!(edit(track("h\u{f6}he", Repeat::Once)).is_err());
+    let script = Action::RunScript {
+        file: name.into(),
+        keep_running: true,
+    };
+    assert!(edit(script).is_err());
+    let now = &model.special_functions()[0].action;
+    assert_eq!(now.file(), Some((FileKind::Track, name)));
+    assert_eq!(Action::None.file(), None);
+}
+
+#[test]
 fn refuses_values_the_radio_would_not_take() {
     let every = Repeat::Every;
     let bad = || Source::parse("a b");

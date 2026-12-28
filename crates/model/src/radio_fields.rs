@@ -346,7 +346,7 @@ fn is_none(file: &File, list: &str, entry: &str) -> bool {
     kind.eq_ignore_ascii_case("none")
 }
 
-const VOICES: [(&str, &str); 22] = [
+pub(crate) const VOICES: [(&str, &str); 22] = [
     ("ar", "Arabic"),
     ("cn", "Chinese"),
     ("cz", "Czech"),

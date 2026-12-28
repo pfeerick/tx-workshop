@@ -21,6 +21,7 @@
 mod amount;
 mod button;
 mod card;
+mod card_file;
 mod card_models;
 mod checksum;
 mod codes;
@@ -80,6 +81,7 @@ pub use button::{
     BUTTON_GROUPS, Button, ButtonEdit, ButtonKind, ButtonStart, MAX_BUTTON_NAME_BYTES,
 };
 pub use card::{Card, ModelEntry};
+pub use card_file::{FileKind, FileList};
 pub use card_models::{ModelCopy, NewModel};
 pub use colour::{Colour, ThemeColours};
 pub use curve::{CURVES, Curve, CurveFunction};

@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use tx_workshop_model::{Card, RadioSettings, RadioType, ThemeColours, WidgetTypes};
+use tx_workshop_model::{Card, FileKind, RadioSettings, RadioType, ThemeColours, WidgetTypes};
 
 #[derive(Clone)]
 pub struct CardFiles {
@@ -23,7 +23,8 @@ impl CardFiles {
             folder: Some(card.folder().to_owned()),
             widgets: Arc::new(card.widget_types(settings.hardware().radio)),
             theme: card.theme_colours(settings),
-            telemetry_scripts: card.telemetry_scripts(),
+            telemetry_scripts: (card.file_list(FileKind::TelemetryScript, settings))
+                .map_or_else(|_| Vec::new(), |scripts| scripts.names),
         }
     }
 
