@@ -9,7 +9,11 @@ use std::{fs, io};
 ///
 /// Every copy is the same volume, and changes are heard at once.
 #[derive(Clone)]
-pub struct Volume(Arc<Settings>);
+pub struct Volume {
+    settings: Arc<Settings>,
+    /// This copy doesn't follow the muting.
+    plays_muted: bool,
+}
 
 struct Settings {
     percent: AtomicU8,
@@ -25,33 +29,47 @@ impl Default for Volume {
 
 impl Volume {
     fn new(percent: u8, muted: bool) -> Self {
-        Self(Arc::new(Settings {
-            percent: AtomicU8::new(percent),
-            muted: AtomicBool::new(muted),
-        }))
+        Self {
+            settings: Arc::new(Settings {
+                percent: AtomicU8::new(percent),
+                muted: AtomicBool::new(muted),
+            }),
+            plays_muted: false,
+        }
     }
 
     /// From 0 to 100. Muting doesn't change it.
     pub fn percent(&self) -> u8 {
-        self.0.percent.load(Ordering::Relaxed)
+        self.settings.percent.load(Ordering::Relaxed)
     }
 
     pub fn set_percent(&self, percent: u8) {
-        self.0.percent.store(percent.min(100), Ordering::Relaxed);
+        self.settings
+            .percent
+            .store(percent.min(100), Ordering::Relaxed);
     }
 
     pub fn is_muted(&self) -> bool {
-        self.0.muted.load(Ordering::Relaxed)
+        self.settings.muted.load(Ordering::Relaxed)
     }
 
     pub fn set_muted(&self, muted: bool) {
-        self.0.muted.store(muted, Ordering::Relaxed);
+        self.settings.muted.store(muted, Ordering::Relaxed);
+    }
+
+    /// The same volume for something that also plays while this is muted.
+    pub(crate) fn without_mute(&self) -> Self {
+        Self {
+            plays_muted: true,
+            ..self.clone()
+        }
     }
 
     /// What to multiply the samples by. People hear steps in loudness as even
     /// when the numbers grow faster and faster.
     pub(crate) fn gain(&self) -> f32 {
-        let percent = if self.is_muted() { 0 } else { self.percent() };
+        let is_silent = self.is_muted() && !self.plays_muted;
+        let percent = if is_silent { 0 } else { self.percent() };
         (f32::from(percent) / 100.).powi(2)
     }
 
@@ -129,5 +147,6 @@ mod tests {
         assert!(half > 0.1 && half < 0.5);
         volume.set_muted(true);
         assert_eq!(volume.gain(), 0.);
+        assert_eq!(volume.without_mute().gain(), half);
     }
 }

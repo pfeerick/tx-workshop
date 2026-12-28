@@ -95,7 +95,10 @@ The tests for sound don't need speakers and don't make any noise. If you change 
 
 ```sh
 cargo run -p tx-workshop-sound --example try_sound
+cargo run -p tx-workshop-sound --example try_preview
 ```
+
+The second one plays the radio's own sounds. With the path of a `.wav` file after `--`, it plays that instead, or says why a radio couldn't.
 
 The tests of `crates/packs` make their own small packs, and download nothing. To see what EdgeTX's real packs would change on a card, run the example in that folder. It downloads them to `target/packs`, and changes the card only if you add `write` at the end:
 
@@ -147,7 +150,7 @@ cargo deny check licenses bans sources
 | `crates/download` | Downloads a file, for the other library crates |
 | `crates/packs` | Gets EdgeTX's SD card and sound packs, and puts them on a card, without a user interface |
 | `crates/simulator` | Loads and runs the simulator module, without a user interface |
-| `crates/sound` | Plays the simulated radio's sound on the computer's speakers |
+| `crates/sound` | Plays the simulated radio's sound on the computer's speakers, and tracks and the radio's own sounds without a simulator |
 | `docs` | A copy of the specification |
 | `packaging` | Files that go into the ready-to-run apps |
 | `scripts` | Scripts to pack the app, collect its libraries' licences and check that it starts |

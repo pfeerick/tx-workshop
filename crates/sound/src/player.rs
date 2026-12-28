@@ -356,7 +356,7 @@ impl Open {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const RATE: u32 = 48_000;
@@ -374,7 +374,7 @@ mod tests {
 
     /// Speakers that keep what they are asked to play, and do as they are told.
     #[derive(Clone, Default)]
-    struct StandIn(Arc<Computer>);
+    pub(crate) struct StandIn(Arc<Computer>);
 
     #[derive(Default)]
     struct Computer {
@@ -388,9 +388,9 @@ mod tests {
         speakers: Mutex<Vec<Arc<Speaker>>>,
     }
 
-    struct Speaker {
+    pub(crate) struct Speaker {
         is_real: bool,
-        heard: Mutex<Vec<f32>>,
+        pub(crate) heard: Mutex<Vec<f32>>,
         is_playing: AtomicBool,
         is_open: AtomicBool,
         lost: Lost,
@@ -466,23 +466,37 @@ mod tests {
     }
 
     impl Speaker {
-        fn heard(&self) -> usize {
+        pub(crate) fn heard(&self) -> usize {
             let heard = self.heard.lock().unwrap();
             heard.iter().filter(|sample| **sample != 0.).count()
         }
 
-        fn is_open(&self) -> bool {
+        pub(crate) fn unplug(&self) {
+            (self.lost)("unplugged".into());
+        }
+
+        pub(crate) fn is_open(&self) -> bool {
             self.is_open.load(Ordering::SeqCst)
         }
     }
 
     impl StandIn {
+        pub(crate) fn without_speakers() -> Self {
+            let computer = Self::default();
+            (computer.0.has_no_speakers).store(true, Ordering::SeqCst);
+            computer
+        }
+
         fn play(&self, sound: &Sound) -> Player {
-            Player::with(sound.clone(), &Volume::default(), self.clone(), QUICK)
+            self.play_at(sound, &Volume::default())
+        }
+
+        pub(crate) fn play_at(&self, sound: &Sound, volume: &Volume) -> Player {
+            Player::with(sound.clone(), volume, self.clone(), QUICK)
         }
 
         /// Waits for the speakers with this number, counted from 0.
-        fn speaker(&self, number: usize) -> Arc<Speaker> {
+        pub(crate) fn speaker(&self, number: usize) -> Arc<Speaker> {
             wait_until("speakers", || {
                 self.0.speakers.lock().unwrap().len() > number
             });
@@ -494,7 +508,7 @@ mod tests {
         }
     }
 
-    fn wait_until(what: &str, check: impl Fn() -> bool) {
+    pub(crate) fn wait_until(what: &str, check: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !check() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");

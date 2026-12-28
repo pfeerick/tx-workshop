@@ -72,6 +72,11 @@ impl Resampler {
         }
     }
 
+    /// How many samples it looks at for a new one.
+    pub fn reach(&self) -> usize {
+        self.length
+    }
+
     /// The next new sample. Gets the radio's samples when it needs them.
     pub fn next(&mut self, mut sample: impl FnMut() -> f32) -> f32 {
         while self.place >= self.places {
