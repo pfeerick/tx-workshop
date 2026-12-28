@@ -4,6 +4,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::card::ModelEntry;
 use crate::part::PartProblem;
 
 /// Why something could not be read, edited or saved.
@@ -55,6 +56,10 @@ pub enum Error {
     /// The new settings couldn't be tried in a simulated radio, so nothing was
     /// written.
     NotTried(Box<dyn std::error::Error + Send + Sync>),
+    /// Nothing was written, because the radio's settings get another owner's ID, and
+    /// a person has to choose the one for these models first, which have none of
+    /// their own. See [`RadioFile::set_models_owner_id`](crate::RadioFile::set_models_owner_id).
+    AsksAboutModels(Vec<ModelEntry>),
 }
 
 impl Error {
@@ -124,6 +129,14 @@ impl fmt::Display for Error {
                 "the card wasn't changed, because the new settings couldn't be tried in the \
                  simulator: {source}"
             ),
+            Error::AsksAboutModels(models) => {
+                let files: Vec<_> = models.iter().map(|model| &*model.file).collect();
+                write!(
+                    f,
+                    "choose first whether the old or the new owner's ID is for {}",
+                    files.join(", ")
+                )
+            }
         }
     }
 }

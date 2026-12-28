@@ -16,7 +16,6 @@ pub(crate) const THEME_NAME_BYTES: usize = 26;
 /// What to choose from. The names are as they were when the card was read.
 #[derive(Clone, Debug)]
 pub(crate) struct OnCard {
-    pub card: Card,
     /// Without the built-in one.
     pub themes: Vec<String>,
     pub models: Vec<ModelOnCard>,
@@ -45,7 +44,6 @@ impl OnCard {
             file: model.file,
         });
         OnCard {
-            card: card.clone(),
             themes: themes.map(|(name, _)| name).collect(),
             models: models.collect(),
         }

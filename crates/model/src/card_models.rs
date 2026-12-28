@@ -250,7 +250,10 @@ impl Card {
     /// one. A model has its own copy, but the radio gives it the one in the
     /// settings if it has none yet.
     pub(crate) fn models_to_keep_owner_id(&self, id: &[u8]) -> Result<Vec<Replacement>, Error> {
-        let files = self.model_files()?;
+        let files = match self.model_files() {
+            Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => Vec::new(),
+            files => files?,
+        };
         let paths = files.iter().map(|file| self.model_path(file));
         let mut paths = paths.collect::<Result<Vec<_>, _>>()?;
         paths.retain(|path| path.is_file());

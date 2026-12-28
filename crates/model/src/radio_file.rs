@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::button::{COLOURS, PARTS};
+use crate::card::{Card, ModelEntry};
 use crate::checksum;
 use crate::error::Error;
 use crate::item::{aligned, normal_number};
@@ -237,6 +238,18 @@ pub enum RadioSaveOutcome {
     NotKept(Vec<RadioChange>),
 }
 
+/// The owner's ID for models that have none of their own, when the radio's settings
+/// get another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelsOwnerId {
+    /// The old one, for receivers that were registered with it. It is written into
+    /// the models' files, and the backups get a copy of each file as it was.
+    Old,
+    /// The new one, which the radio gives to such a model when it selects it. Their
+    /// files stay as they are.
+    New,
+}
+
 /// How the file compares with what was last read or saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RadioDiskState {
@@ -262,6 +275,8 @@ pub struct RadioFile {
     pub(crate) script_files: Option<Vec<ScriptFile>>,
     /// `None` if it isn't known which card the file is of.
     pub(crate) on_card: Option<Arc<OnCard>>,
+    /// The models that someone has seen, and what they chose for them.
+    models_owner_id: Option<(Vec<ModelEntry>, ModelsOwnerId)>,
 }
 
 /// Leaves out the contents, which can identify a person.
@@ -289,6 +304,7 @@ impl RadioFile {
             disk: bytes,
             script_files: None,
             on_card: None,
+            models_owner_id: None,
         }
     }
 
@@ -484,9 +500,10 @@ impl RadioFile {
     /// simulated radio starts with these settings. Nothing checks them without it,
     /// so leave it out only for a card that no radio gets.
     ///
-    /// With another owner's ID, models for FrSky's ACCESS that have no copy of the
-    /// old one yet get it at the same time, because the radio would give them the
-    /// new one. That needs a file from [`Card::radio_file`](crate::Card::radio_file).
+    /// With another owner's ID, the first try can fail with
+    /// [`Error::AsksAboutModels`]: models for FrSky's ACCESS that have no copy of the
+    /// old one would get the new one from the radio. Show them to the person, and
+    /// try again after [`set_models_owner_id`](Self::set_models_owner_id).
     pub fn save(
         &mut self,
         overwrite: Overwrite,
@@ -527,12 +544,19 @@ impl RadioFile {
         Ok(RadioSaveOutcome::Saved)
     }
 
+    /// Chooses the owner's ID for the models in [`Error::AsksAboutModels`], for the
+    /// next time that this is saved or a copy is put back. If there are others by
+    /// then, that asks again.
+    pub fn set_models_owner_id(&mut self, models: Vec<ModelEntry>, id: ModelsOwnerId) {
+        self.models_owner_id = Some((models, id));
+    }
+
     /// Puts a copy back in place of the file, after keeping a copy of that one
     /// too. Anything that wasn't saved here is lost.
     ///
     /// The radio keeps its selected model if the one that was selected at that
-    /// time is no longer on the card. If the copy has another owner's ID, the same
-    /// happens to the models as in [`save`](Self::save).
+    /// time is no longer on the card. If the copy has another owner's ID, this asks
+    /// about the models as [`save`](Self::save) does.
     ///
     /// This works for a damaged, empty or missing file too. If it can't be opened,
     /// start from [`from_bytes`](Self::from_bytes) with its path and no contents.
@@ -1085,13 +1109,15 @@ impl RadioFile {
         backups: &RadioBackups,
     ) -> Result<(), Error> {
         if old != Some(&new) {
-            let copy = match old.filter(|old| !old.is_empty()) {
-                Some(old) => Some(backups.keep(old, SystemTime::now())?),
-                None => None,
-            };
             let mut files = match old {
                 Some(old) => self.models_to_keep_owner_id(old, &new)?,
                 None => Vec::new(),
+            };
+            let now = SystemTime::now();
+            backups.keep_models(&files, now)?;
+            let copy = match old.filter(|old| !old.is_empty()) {
+                Some(old) => Some(backups.keep(old, now)?),
+                None => None,
             };
             files.push(Replacement {
                 path: self.path.clone(),
@@ -1099,9 +1125,11 @@ impl RadioFile {
                 expected: old.map(<[u8]>::to_vec),
             });
             replace_all(&files)?;
-            let written = fs::read(&self.path).map_err(|e| Error::io(&self.path, e))?;
-            if written != new {
-                return Err(Error::NotAsWritten(self.path.clone()));
+            for file in files {
+                let written = fs::read(&file.path).map_err(|e| Error::io(&file.path, e))?;
+                if written != file.bytes {
+                    return Err(Error::NotAsWritten(file.path));
+                }
             }
             if let Some(copy) = copy {
                 backups.remove_oldest(&copy);
@@ -1111,16 +1139,33 @@ impl RadioFile {
         Ok(())
     }
 
-    /// What to write into the card's models if these two have another owner's ID.
+    /// What to write into the card's models if these two have another owner's ID,
+    /// which only happens after someone chose that for each of them.
     fn models_to_keep_owner_id(&self, old: &[u8], new: &[u8]) -> Result<Vec<Replacement>, Error> {
         // The end of a line is missing if the radio lost power while it wrote it.
         let whole = old.iter().rposition(|byte| *byte == b'\n');
         let id = top_setting(&old[..whole.unwrap_or(0)], OWNER_ID);
-        match &self.on_card {
-            Some(on_card) if !id.is_empty() && id != top_setting(new, OWNER_ID) => {
-                on_card.card.models_to_keep_owner_id(&id)
-            }
-            _ => Ok(Vec::new()),
+        if id.is_empty() || id == top_setting(new, OWNER_ID) {
+            return Ok(Vec::new());
+        }
+        let folder = self.path.parent().and_then(Path::parent);
+        let card = folder.and_then(|folder| Card::open(folder).ok());
+        let Some(card) = card.filter(|card| card.settings_path() == self.path) else {
+            return Ok(Vec::new());
+        };
+        let files = card.models_to_keep_owner_id(&id)?;
+        let mut models = card.models()?;
+        models.retain(|model| {
+            let mut names = files.iter().filter_map(|file| file.path.file_name());
+            names.any(|name| *name == *model.file)
+        });
+        match &self.models_owner_id {
+            _ if files.is_empty() => Ok(files),
+            Some((seen, id)) if models.iter().all(|model| seen.contains(model)) => Ok(match id {
+                ModelsOwnerId::Old => files,
+                ModelsOwnerId::New => Vec::new(),
+            }),
+            _ => Err(Error::AsksAboutModels(models)),
         }
     }
 

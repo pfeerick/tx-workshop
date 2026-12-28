@@ -3497,6 +3497,71 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn asks_which_owner_id_models_get(cx: &mut TestAppContext) {
+        let place = crate::session::tests::own_folder();
+        cx.update(|cx| cx.set_global(Places::in_folder(&place)));
+        let card = TestCard::new();
+        card.change_radio("stickMode: 1", "stickMode: 1\nownerRegistrationID: OLD");
+        let model = card.folder.join("MODELS/model7.yml");
+        let without = "header:\n   name: FrSky\nmoduleData:\n   1:\n      type: TYPE_R9M_PXX2\n";
+        std::fs::write(&model, without).unwrap();
+        let file = card.folder.join("RADIO/radio.yml");
+        let on_card = || [&file, &model].map(|file| std::fs::read_to_string(file).unwrap());
+        let [first, _] = on_card();
+        let (main, cx) = open(&card, cx);
+        let module = place.join("chosen.wasm");
+        std::fs::write(&module, &*crate::session::tests::STAND_IN).unwrap();
+        main.update(cx, |main, cx| {
+            (main.simulators).update(cx, |all, cx| all.import(&T15, module, cx));
+        });
+        show(&main, Screen::Settings, cx);
+        let radio = main.read_with(cx, |main, _| main.open.as_ref().unwrap().radio.clone());
+        let set = |id: &str, cx: &mut VisualTestContext| {
+            radio.update(cx, |radio, cx| {
+                let id = tx_workshop_model::RadioValue::Text(id.into());
+                radio.set(&["ownerRegistrationID".into()], &id).unwrap();
+                cx.notify();
+            });
+            cx.run_until_parked();
+            click("save-radio-settings", cx);
+        };
+        set("NEW", cx);
+        assert!(has_dialog(cx));
+        click("no-owner-id", cx);
+        assert!(!has_dialog(cx));
+        assert_eq!(
+            on_card(),
+            [&first, without],
+            "nothing changes without an answer"
+        );
+        click("save-radio-settings", cx);
+        click("old-owner-id", cx);
+        assert!(!has_dialog(cx));
+        let second = first.replace("OLD", "NEW");
+        let with_own = format!("{without}modelRegistrationID: \"OLD\"\n");
+        assert_eq!(on_card(), [second.clone(), with_own]);
+        assert!(!main.read_with(cx, |main, cx| main.has_unsaved(cx)));
+
+        // The model has its own now, until another file takes its place.
+        set("NEWER", cx);
+        assert!(!has_dialog(cx));
+        std::fs::write(&model, without).unwrap();
+        click("restore-radio-settings", cx);
+        click("put-back-0", cx);
+        assert!(has_dialog(cx));
+        assert_eq!(on_card(), [&first.replace("OLD", "NEWER"), without]);
+        click("new-owner-id", cx);
+        assert_eq!(on_card(), [&second, without]);
+        // The settings still know the models on the card.
+        let has_names = radio.read_with(cx, |radio, _| {
+            let selected = radio.settings().setting(&["currModelFilename"]).unwrap();
+            selected.value.clone()
+        });
+        assert_eq!(has_names, "Glider");
+        std::fs::remove_dir_all(place).unwrap();
+    }
+
+    #[gpui::test]
     async fn radio_settings_change_for_the_simulated_radio(cx: &mut TestAppContext) {
         let card = TestCard::new();
         card.change_radio(
