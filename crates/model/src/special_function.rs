@@ -10,7 +10,7 @@ use crate::item::{check_name, normal_number};
 use crate::logical_switch::split_values;
 use crate::mix::switch_after_saving;
 use crate::names::{Source, SourceKind, Stick, Support, Switch};
-use crate::radios::RadioType;
+use crate::radios::{Hardware, RadioType};
 use crate::section::{Layout, Reader, Section, SectionKind};
 
 pub const SPECIAL_FUNCTIONS: usize = 64;
@@ -23,6 +23,8 @@ pub const MAX_REPEAT: u32 = 60;
 pub const MAX_HAPTIC_PATTERN: u8 = 3;
 /// The most tenths of a second between two lines of a log.
 pub const MAX_LOG_INTERVAL: u8 = 255;
+/// The most screens that any model can have.
+const MOST_SCREENS: u8 = 10;
 
 pub(crate) const SPECIAL_FUNCTION_DATA: SectionKind = SectionKind {
     key: "customFn",
@@ -522,7 +524,7 @@ impl Action {
         (function, parts.join(","))
     }
 
-    fn source_mut(&mut self) -> Option<&mut Source> {
+    pub(crate) fn source_mut(&mut self) -> Option<&mut Source> {
         match self {
             Action::Volume(source)
             | Action::Backlight(source)
@@ -703,6 +705,19 @@ pub(crate) struct Limits {
     pub variables: Vec<RangeInclusive<i32>>,
 }
 
+impl Limits {
+    /// For global functions, which can't use anything of a model.
+    pub fn global(radio: &RadioType) -> Limits {
+        Limits {
+            override_channel: 0,
+            screens: MOST_SCREENS,
+            sensors: radio.sensors,
+            buttons: 0,
+            variables: Vec::new(),
+        }
+    }
+}
+
 /// Change one with
 /// [`Model::edit_special_function`](crate::Model::edit_special_function).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -744,6 +759,26 @@ impl SpecialFunction {
 
     pub fn is_used(&self) -> bool {
         self.action != Action::None
+    }
+
+    /// Whether it can be a new global function.
+    pub(crate) fn check_global(&self, hardware: &Hardware) -> Result<(), Error> {
+        if self.switch.is_none() {
+            return Err(Error::BadValue("a global function needs a switch"));
+        }
+        if !self.switch.can_be_global() || !self.switch.is_writable() {
+            return Err(Error::BadValue("a global function can't have this switch"));
+        }
+        if !self.is_used() {
+            return Ok(());
+        }
+        if !hardware.offers_globally(&self.action) {
+            return Err(Error::BadValue(
+                "the radio doesn't offer this for all models",
+            ));
+        }
+        let limits = Limits::global(hardware.radio);
+        self.action.check(&Action::None, &limits)
     }
 }
 

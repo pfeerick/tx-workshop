@@ -21,7 +21,7 @@ use crate::input::{
     INPUT_LINES, INPUT_NAMES, INPUTS, InputEdit, InputLine, InputLineId, MAX_INPUT_LINES,
     MAX_INPUT_NAME_BYTES, new_input_line,
 };
-use crate::item::{Item, List, ListKind, check_name};
+use crate::item::{Item, List, ListKind, check_name, new_id};
 use crate::labels::{self, Label};
 use crate::logical_switch::{
     Comparison, LOGICAL_SWITCH_DATA, LOGICAL_SWITCHES, LogicalSwitch, LogicalSwitchEdit,
@@ -289,6 +289,10 @@ static KINDS: [(Part, Kind); 64] = [
 /// apart from what was edited.
 #[derive(Clone, Debug)]
 pub struct Model {
+    /// Copies share it, to tell them from other models.
+    id: u64,
+    /// Whether this only shows the radio's global functions.
+    pub(crate) is_global: bool,
     path: PathBuf,
     /// The file as last read or written.
     disk: Vec<u8>,
@@ -347,6 +351,8 @@ impl Model {
         blocks.push(Block::Other(lines[from..].to_vec()));
         blocks.extend(missing);
         Model {
+            id: new_id(),
+            is_global: false,
             path: path.into(),
             disk: bytes,
             blocks,
@@ -357,6 +363,11 @@ impl Model {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Whether this is a copy of the other one, whatever changed since.
+    pub(crate) fn is_copy_of(&self, other: &Model) -> bool {
+        self.id == other.id
     }
 
     /// Why a part can't be edited, if it can't. The part then reads as empty
@@ -381,7 +392,7 @@ impl Model {
     }
 
     /// The numbers of the inputs that have a line, counted from 0.
-    fn inputs_in_use(&self) -> BTreeSet<u8> {
+    pub(crate) fn inputs_in_use(&self) -> BTreeSet<u8> {
         let lines = self.lines();
         let nodes = parse(&lines);
         // Not from the list, which is empty if it can't be edited.
@@ -732,7 +743,7 @@ impl Model {
     }
 
     /// Changes both sections that curves are in, or neither.
-    fn change_curves(
+    pub(crate) fn change_curves(
         &mut self,
         change: impl FnOnce(&mut Section, &mut Section) -> Result<(), Error>,
     ) -> Result<(), Error> {
@@ -899,7 +910,7 @@ impl Model {
         number_range(comparison, source, &self.number_limits())
     }
 
-    fn number_limits(&self) -> NumberLimits {
+    pub(crate) fn number_limits(&self) -> NumberLimits {
         NumberLimits {
             variables: self.first_global_variables(MOST_GLOBAL_VARIABLES),
             channel: self.override_limit(),
@@ -1185,14 +1196,27 @@ impl Model {
                 is_switch(&switch.and_switch) || switch.condition.uses(is_source, is_switch)
             });
         }
-        let mut settings = (self.blocks.iter())
-            .filter(|block| block.part() == Some(part))
-            .flat_map(Block::settings);
-        settings.any(|(key, value)| match key.as_str() {
-            "swtch" | "crsfArmingTrigger" => is_switch(&Switch::parse(&value)),
-            "name" | "widgetName" | "stringValue" | "file" => false,
-            _ => (split_values(&value).iter()).any(|name| is_source(&Source::parse(name.trim()))),
-        })
+        let (sources, switches) = self.names_in(part);
+        sources.iter().any(is_source) || switches.iter().any(is_switch)
+    }
+
+    /// Everything in a part that could be the name of a source or a condition.
+    /// The logical switches have both in one setting, so this can't tell there.
+    pub(crate) fn names_in(&self, part: Part) -> (Vec<Source>, Vec<Switch>) {
+        let blocks = (self.blocks.iter()).filter(|block| block.part() == Some(part));
+        let (mut sources, mut switches) = (Vec::new(), Vec::new());
+        for (key, value) in blocks.flat_map(Block::settings) {
+            match key.as_str() {
+                "swtch" | "crsfArmingTrigger" => switches.push(Switch::parse(&value)),
+                "name" | "label" | "labels" | "bitmap" | "widgetName" | "stringValue" | "file" => {}
+                _ => sources.extend(
+                    split_values(&value)
+                        .iter()
+                        .map(|name| Source::parse(name.trim())),
+                ),
+            }
+        }
+        (sources, switches)
     }
 
     /// What applies to all of telemetry.
@@ -1797,7 +1821,7 @@ impl Model {
         })
     }
 
-    fn list(&self, kind: &ListKind) -> &List {
+    pub(crate) fn list(&self, kind: &ListKind) -> &List {
         let mut lists = self.blocks.iter().filter_map(|block| match block {
             Block::List(list) if list.kind == kind => Some(list),
             _ => None,
@@ -1805,7 +1829,7 @@ impl Model {
         lists.next().expect("a model has every list")
     }
 
-    fn list_mut(&mut self, kind: &ListKind) -> &mut List {
+    pub(crate) fn list_mut(&mut self, kind: &ListKind) -> &mut List {
         let mut lists = self.blocks.iter_mut().filter_map(|block| match block {
             Block::List(list) if list.kind == kind => Some(list),
             _ => None,
@@ -1813,7 +1837,7 @@ impl Model {
         lists.next().expect("a model has every list")
     }
 
-    fn section(&self, kind: &SectionKind) -> &Section {
+    pub(crate) fn section(&self, kind: &SectionKind) -> &Section {
         let mut sections = self.blocks.iter().filter_map(|block| match block {
             Block::Section(section) if section.kind.key == kind.key => Some(section),
             _ => None,
@@ -1821,7 +1845,7 @@ impl Model {
         sections.next().expect("a model has every section")
     }
 
-    fn section_mut(&mut self, kind: &SectionKind) -> &mut Section {
+    pub(crate) fn section_mut(&mut self, kind: &SectionKind) -> &mut Section {
         let mut sections = self.blocks.iter_mut().filter_map(|block| match block {
             Block::Section(section) if section.kind.key == kind.key => Some(section),
             _ => None,
@@ -1843,7 +1867,7 @@ impl Model {
         Ok((lines, index))
     }
 
-    fn check_editable(&self, part: Part) -> Result<(), Error> {
+    pub(crate) fn check_editable(&self, part: Part) -> Result<(), Error> {
         self.problem(part)
             .map_or(Ok(()), |problem| Err(Error::NotEditable(problem)))
     }
@@ -1927,7 +1951,7 @@ fn is_entry_after_saving(sent: &Section, saved: &Section, entry: &str, radio: &R
     }
 }
 
-fn check_channel(channel: u32) -> Result<(), Error> {
+pub(crate) fn check_channel(channel: u32) -> Result<(), Error> {
     if channel < CHANNELS {
         Ok(())
     } else {
@@ -1935,7 +1959,7 @@ fn check_channel(channel: u32) -> Result<(), Error> {
     }
 }
 
-fn check_input(input: u32) -> Result<(), Error> {
+pub(crate) fn check_input(input: u32) -> Result<(), Error> {
     if input < INPUTS {
         Ok(())
     } else {

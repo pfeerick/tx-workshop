@@ -22,7 +22,6 @@ use crate::checksum;
 use crate::error::Error;
 use crate::item::{aligned, normal_number};
 use crate::model::{Model, Overwrite};
-use crate::names::{Switch, SwitchKind};
 use crate::on_card::OnCard;
 use crate::radio::{
     MODEL_NUMBER, RadioSettings, Setting, given_names, is_private, number_of_model,
@@ -45,8 +44,6 @@ use crate::storage::{read_all_settled, read_settled, replace};
 use crate::text::{Line, Node, Style, encode, find, insert_lines, join_lines, parse, split_lines};
 
 const GLOBAL_FUNCTIONS: &str = SPECIAL_FUNCTION_DATA.key;
-/// The most screens that any model can have.
-const MOST_SCREENS: u8 = 10;
 
 const fn list(
     key: &'static str,
@@ -371,7 +368,9 @@ impl RadioFile {
         let nodes = parse(&self.lines);
         let node = find(&nodes, GLOBAL_FUNCTIONS).filter(|_| self.is_clear(&nodes));
         let lines = node.map_or(&[][..], |node| &self.lines[node.line..=node.last_line()]);
-        Model::from_bytes("", join_lines(lines.iter(), "\n"))
+        let mut model = Model::from_bytes("", join_lines(lines.iter(), "\n"));
+        model.is_global = true;
+        model
     }
 
     /// Whether [`edit_global_function`](Self::edit_global_function) works. The
@@ -394,11 +393,7 @@ impl RadioFile {
         let settings = self.settings();
         let is_offered = match &edit {
             SpecialFunctionEdit::Action(action) => settings.hardware().offers_globally(action),
-            SpecialFunctionEdit::Switch(Switch { inverted, kind }) => {
-                !matches!(kind, SwitchKind::Unknown(_))
-                    && !kind.is_of_a_model()
-                    && (!inverted || kind.has_opposite())
-            }
+            SpecialFunctionEdit::Switch(switch) => switch.can_be_global(),
             SpecialFunctionEdit::Enabled(_) => true,
         };
         let functions = self.global_functions();
@@ -411,13 +406,7 @@ impl RadioFile {
         if !is_offered && !is_same {
             return Err(Error::BadValue("a global function can't have this"));
         }
-        let limits = Limits {
-            override_channel: 0,
-            screens: MOST_SCREENS,
-            sensors: radio.sensors,
-            buttons: 0,
-            variables: Vec::new(),
-        };
+        let limits = Limits::global(radio);
         self.edit_list(&SPECIAL_FUNCTION_DATA, |functions| {
             edit.apply(functions, number, &limits)
         })

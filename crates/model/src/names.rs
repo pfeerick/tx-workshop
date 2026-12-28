@@ -903,6 +903,13 @@ impl Switch {
         let name = self.to_string();
         Switch::parse(&name) == *self && is_writable_name(&name)
     }
+
+    /// Whether a global function can have it.
+    pub(crate) fn can_be_global(&self) -> bool {
+        !matches!(self.kind, SwitchKind::Unknown(_))
+            && !self.kind.is_of_a_model()
+            && (!self.inverted || self.kind.has_opposite())
+    }
 }
 
 impl SwitchKind {

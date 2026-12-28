@@ -302,7 +302,6 @@ impl Section {
 
     /// Takes over one entry, or removes it if `other` hasn't got it.
     pub fn replace_entry(&mut self, entry: &str, other: &Section) {
-        let theirs = other.reader();
         let written = self.kind.written_by_radio.iter();
         let written: Vec<_> = written
             .map(|key| {
@@ -311,28 +310,58 @@ impl Section {
                 (path, value)
             })
             .collect();
+        if !self.put_copy(entry, other, entry) {
+            return;
+        }
+        for (path, value) in written {
+            if !value.is_empty() && self.get(&path) != value {
+                self.set(&path, &value);
+            }
+        }
+    }
+
+    /// Makes an entry a copy of any one of `other`, called `theirs` there. What
+    /// the radio stored in that one stays behind.
+    pub fn paste_entry(&mut self, entry: &str, other: &Section, theirs: &str) {
+        if !self.put_copy(entry, other, theirs) {
+            self.remove_empty_heading();
+            return;
+        }
+        for key in self.kind.written_by_radio {
+            let path: Vec<_> = [entry].into_iter().chain(key.split('.')).collect();
+            if !self.get(&path).is_empty() {
+                self.remove_branch(&path);
+            }
+        }
+    }
+
+    /// Puts an entry of `other` in the place of one here. Only removes that if
+    /// `other` hasn't got it, and returns whether it has.
+    fn put_copy(&mut self, entry: &str, other: &Section, theirs: &str) -> bool {
+        let reader = other.reader();
         let place = self.reader().node(&[entry]).map(|node| node.line);
         self.remove(&[entry]);
-        let Some(node) = theirs.node(&[entry]) else {
-            return;
+        let Some(node) = reader.node(&[theirs]) else {
+            return false;
         };
         self.add_heading();
         let Some(root) = parse(&self.lines).into_iter().next() else {
-            return;
+            return false;
         };
         let col = root
             .children
             .first()
             .map_or(root.col + self.step, |n| n.col);
         let added = &other.lines[node.line..=node.last_line()];
-        let added = indent_again(added, col, self.nested, &self.style);
+        let mut added = indent_again(added, col, self.nested, &self.style);
+        if entry != theirs
+            && let Some(colon) = added[0].text.iter().position(|b| *b == b':')
+        {
+            added[0].text.splice(col..colon, entry.bytes());
+        }
         let place = place.unwrap_or_else(|| place_for(&root, entry));
         insert_lines(&mut self.lines, place, added, &self.style);
-        for (path, value) in written {
-            if !value.is_empty() && self.get(&path) != value {
-                self.set(&path, &value);
-            }
-        }
+        true
     }
 }
 
