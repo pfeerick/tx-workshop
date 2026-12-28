@@ -39,6 +39,7 @@ use crate::document::Document;
 use crate::downloads::{self, DownloadsWindow};
 use crate::entry_table::EntryTable;
 use crate::etx::{self, Differences, OpenFile};
+use crate::firmware_window;
 use crate::input_table::InputTable;
 use crate::labels::{self, LabelForm};
 use crate::log_window;
@@ -2485,6 +2486,14 @@ impl MainWindow {
         cx.defer(move |cx| log_window::open(card, cx));
     }
 
+    /// Shows the window for a connected radio's firmware.
+    fn show_firmware(&mut self, cx: &mut Context<Self>) {
+        let open = self.open.as_ref();
+        let board = open.and_then(|open| open.radio.read(cx).settings().board());
+        let radio = board.and_then(RadioType::for_board);
+        cx.defer(move |cx| firmware_window::open(radio, cx));
+    }
+
     /// Shows everything that the app downloads.
     fn show_downloads(&mut self, part: downloads::Part, cx: &mut Context<Self>) {
         let (simulators, packs) = (self.simulators.clone(), self.packs.clone());
@@ -3031,6 +3040,9 @@ impl MainWindow {
                 }))
                 .separator()
                 .item(item("Log files…", true, |this, _, cx| this.show_logs(cx)))
+                .item(item("Firmware…", true, |this, _, cx| {
+                    this.show_firmware(cx)
+                }))
                 .item(item("Start-up picture…", true, |_, _, cx| {
                     cx.defer(splash_window::open);
                 }))
@@ -3603,6 +3615,14 @@ impl MainWindow {
                             .label("Log files")
                             .debug_selector(|| "log-files".into())
                             .on_click(cx.listener(|this, _, _, cx| this.show_logs(cx))),
+                    )
+                    .child(
+                        Button::new("firmware")
+                            .small()
+                            .ghost()
+                            .label("Firmware")
+                            .debug_selector(|| "firmware".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.show_firmware(cx))),
                     )
                     .child(
                         Button::new("start-up-picture")
