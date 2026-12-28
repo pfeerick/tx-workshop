@@ -15,6 +15,7 @@ gpui-kit-assets.workspace = true
 tx-workshop-describe.workspace = true
 tx-workshop-model.workspace = true
 tx-workshop-packs.workspace = true
+tx-workshop-report.workspace = true
 tx-workshop-simulator.workspace = true
 tx-workshop-sound.workspace = true
 dirs.workspace = true

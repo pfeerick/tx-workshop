@@ -48,6 +48,7 @@ mod question;
 mod radio_document;
 mod radio_group;
 mod radio_saving;
+mod reports;
 mod sections;
 mod session;
 mod simulator_panel;

@@ -17,6 +17,8 @@ use gpui_component::{
     v_flex,
 };
 
+use tx_workshop_report::Paper;
+
 use crate::session::Places;
 use crate::window_place::{Keeper, Which};
 
@@ -52,6 +54,8 @@ impl Appearance {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Preferences {
     pub appearance: Appearance,
+    /// For reports.
+    pub paper: Paper,
 }
 
 impl Global for Preferences {}
@@ -59,14 +63,21 @@ impl Global for Preferences {}
 impl Preferences {
     fn read(file: &Path) -> Preferences {
         let text = fs::read_to_string(file).unwrap_or_default();
-        let mut lines = text.lines().filter_map(|line| line.split_once(' '));
-        let label = lines.find(|(name, _)| *name == "appearance");
-        let appearance = label.and_then(|(_, label)| {
+        let value = |name: &str| {
+            let mut lines = text.lines().filter_map(|line| line.split_once(' '));
+            lines.find(|line| line.0 == name).map(|line| line.1.trim())
+        };
+        let appearance = value("appearance").and_then(|label| {
             let mut all = Appearance::ALL.into_iter();
-            all.find(|appearance| appearance.label() == label.trim())
+            all.find(|appearance| appearance.label() == label)
+        });
+        let paper = value("paper").and_then(|name| {
+            let mut all = Paper::ALL.into_iter();
+            all.find(|paper| paper.name() == name)
         });
         Preferences {
             appearance: appearance.unwrap_or_default(),
+            paper: paper.unwrap_or_default(),
         }
     }
 
@@ -74,7 +85,8 @@ impl Preferences {
         if let Some(parent) = file.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(file, format!("appearance {}\n", self.appearance.label()))
+        let (appearance, paper) = (self.appearance.label(), self.paper.name());
+        fs::write(file, format!("appearance {appearance}\npaper {paper}\n"))
     }
 }
 
@@ -104,9 +116,18 @@ pub fn system_appearance_changed(window: &mut Window, cx: &mut App) {
 }
 
 fn set_appearance(appearance: Appearance, cx: &mut App) {
-    let preferences = Preferences { appearance };
-    cx.set_global(preferences);
+    let old = *cx.global::<Preferences>();
+    keep(Preferences { appearance, ..old }, cx);
     apply_appearance(cx);
+}
+
+pub fn set_paper(paper: Paper, cx: &mut App) {
+    let old = *cx.global::<Preferences>();
+    keep(Preferences { paper, ..old }, cx);
+}
+
+fn keep(preferences: Preferences, cx: &mut App) {
+    cx.set_global(preferences);
     if let Err(error) = preferences.write(&cx.global::<Places>().preferences) {
         eprintln!("The app's settings weren't saved: {error}");
     }
@@ -178,8 +199,9 @@ mod tests {
         let folder = crate::session::tests::own_folder();
         let file = folder.join("new/preferences.txt");
         assert_eq!(Preferences::read(&file), Preferences::default());
-        for appearance in Appearance::ALL {
-            let preferences = Preferences { appearance };
+        let papers = Paper::ALL.into_iter().cycle();
+        for (appearance, paper) in Appearance::ALL.into_iter().zip(papers) {
+            let preferences = Preferences { appearance, paper };
             preferences.write(&file).unwrap();
             assert_eq!(Preferences::read(&file), preferences);
         }

@@ -7544,6 +7544,7 @@ dependencies = [
  "tx-workshop-describe",
  "tx-workshop-model",
  "tx-workshop-packs",
+ "tx-workshop-report",
  "tx-workshop-simulator",
  "tx-workshop-sound",
  "wat",

@@ -54,6 +54,8 @@ pub struct Places {
     pub modules: PathBuf,
     /// Compiled modules. The system may delete them.
     pub cache: PathBuf,
+    /// Reports on their way to a printer.
+    pub prints: PathBuf,
     /// The cards that the app made, unless the person chose another place.
     pub cards: PathBuf,
     /// EdgeTX's packs that the person downloaded.
@@ -85,6 +87,7 @@ impl Places {
             |place: Option<PathBuf>| place.unwrap_or_else(std::env::temp_dir).join("tx-workshop");
         Places {
             cache: folder(dirs::cache_dir()).join("simulator/compiled"),
+            prints: folder(dirs::cache_dir()).join("print"),
             ..Places::in_folder(&folder(dirs::data_local_dir()))
         }
     }
@@ -94,6 +97,7 @@ impl Places {
         Places {
             modules: data.join("simulator"),
             cache: data.join("cache"),
+            prints: data.join("print"),
             cards: data.join("cards"),
             packs: data.join("packs"),
             backups: data.join("card-backups"),
