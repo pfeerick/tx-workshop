@@ -33,7 +33,7 @@ Development has just started. The app can already:
 - see every download in one place, with its size and whether there is a newer version, and remove those that you don't need
 - get EdgeTX's SD card and sound packs, and put them on a card. You see what would change first, and the app keeps a copy of each file that it replaces
 - see the themes on a card in their own colours, choose one, and get more from EdgeTX's collection
-- show the values of a log file that the radio saved on graphs, and list the logs on a card
+- show the values of a log file that the radio saved, all in one graph or in one for each unit, with colours of your choice, and list the logs on a card
 - find a radio that is connected over USB in DFU mode, or that shows its bootloader's drive, and save a copy of its firmware
 - write other firmware to it: one of EdgeTX's releases, a file, or a copy that you saved. **So far this has only been tried once with a real radio, a RadioMaster GX12 in DFU mode**. Other radios, and those that show a UF2 drive, haven't been tried
 - draw the splash screen of a radio without a colour screen, which it shows when it starts, write on it, or make it from another picture. It goes into a new firmware file

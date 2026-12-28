@@ -271,7 +271,8 @@ pub fn colour_state<E: 'static>(
     (state, picked)
 }
 
-fn number_of(colour: Hsla) -> u32 {
+/// A colour as `0xRRGGBB`.
+pub fn number_of(colour: Hsla) -> u32 {
     let colour = Rgba::from(colour);
     let part = |part: f32| (part.clamp(0., 1.) * 255.).round() as u8;
     u32::from_be_bytes([0, part(colour.r), part(colour.g), part(colour.b)])
