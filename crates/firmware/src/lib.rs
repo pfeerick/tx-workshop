@@ -47,7 +47,9 @@ pub use firmware::{Firmware, Unsuitable};
 pub use names::Name;
 pub use radio::{Processor, Radio};
 pub use releases::{Release, Releases};
-pub use store::{FirmwareStore, OnDownload, StoreError, StoredFirmware};
+pub use store::{
+    DownloadedAll, FirmwareStore, OnDownload, StoreError, StoredFirmware, StoredRelease,
+};
 pub use tx_workshop_download::Progress as DownloadProgress;
 
 /// What Linux needs to let the person at the computer use radios in DFU mode. It

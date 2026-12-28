@@ -103,12 +103,68 @@ pub struct StoredFirmware {
     pub is_for_hall_sticks: bool,
     file: String,
     sha256: String,
+    /// The names of all firmware files in its release. Not a number of radios, because
+    /// a later version of the app can know more of them. Empty if it was stored
+    /// before this was noted.
+    #[serde(default)]
+    offered: Vec<String>,
 }
 
 impl StoredFirmware {
     fn description(&self) -> String {
         format!("{}.json", self.file)
     }
+
+    /// Whether both are for the same radio with the same sticks.
+    fn is_for_same(&self, other: &StoredFirmware) -> bool {
+        (&self.board, self.is_for_hall_sticks) == (&other.board, other.is_for_hall_sticks)
+    }
+}
+
+/// What is on this computer of one release.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredRelease {
+    /// Its name, such as `v2.12.6`.
+    pub release: String,
+    /// Sorted by radio.
+    pub firmware: Vec<StoredFirmware>,
+    /// Whether this is all that the release has. It can also be `false` for firmware
+    /// that an older version of the app stored.
+    pub is_whole: bool,
+}
+
+impl StoredRelease {
+    pub fn bytes(&self) -> u64 {
+        self.firmware.iter().map(|stored| stored.bytes).sum()
+    }
+}
+
+/// What came of [`FirmwareStore::download_all`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DownloadedAll {
+    pub stored: Vec<StoredFirmware>,
+    /// The radios that this release has no firmware for.
+    pub missing: Vec<&'static Radio>,
+    /// The radios whose file in the release is wrong, and why. What was there before
+    /// stays.
+    pub wrong: Vec<(&'static Radio, String)>,
+}
+
+/// A release's download.
+struct ReleaseFiles {
+    tag: String,
+    archive: Archive,
+    /// The files' names without their folders, in the same order.
+    names: Vec<String>,
+}
+
+/// All radios. The x9e is there twice, the second time with hall sticks.
+fn every_kind() -> impl Iterator<Item = (&'static Radio, bool)> {
+    let kinds = |radio: &'static Radio| {
+        let hall = (radio.board == "x9e").then_some((radio, true));
+        std::iter::once((radio, false)).chain(hall)
+    };
+    Radio::ALL.iter().flat_map(kinds)
 }
 
 impl FirmwareStore {
@@ -139,6 +195,32 @@ impl FirmwareStore {
         all
     }
 
+    /// The same firmware by its release, the newest first.
+    pub fn stored_releases(&self) -> Vec<StoredRelease> {
+        let mut all = self.stored();
+        all.sort_by_cached_key(|stored| (Releases::age(&stored.release), stored.release.clone()));
+        let releases = all.chunk_by(|a, b| a.release == b.release);
+        let releases = releases.map(|firmware| {
+            let offered = firmware.iter().map(|stored| &stored.offered);
+            let offered = offered.max_by_key(|offered| offered.len()).expect("one");
+            let mut kinds = every_kind().filter(|(radio, hall)| {
+                file_for(offered.iter().map(String::as_str), radio, *hall).is_some()
+            });
+            let is_here = |(radio, hall): (&Radio, bool)| {
+                let mut firmware = firmware.iter();
+                firmware.any(|stored| {
+                    (&stored.board[..], stored.is_for_hall_sticks) == (radio.board, hall)
+                })
+            };
+            StoredRelease {
+                release: firmware[0].release.clone(),
+                firmware: firmware.to_vec(),
+                is_whole: !offered.is_empty() && kinds.all(is_here),
+            }
+        });
+        releases.collect()
+    }
+
     /// Reads firmware from this computer, and checks that it isn't damaged.
     pub fn open(&self, stored: &StoredFirmware) -> Result<Firmware> {
         let path = self.folder.join(&stored.file);
@@ -154,8 +236,8 @@ impl FirmwareStore {
     }
 
     pub fn remove(&self, stored: &StoredFirmware) -> Result<()> {
-        // Without its description, the file isn't used any more.
-        for name in [stored.description(), stored.file.clone()] {
+        // If the first fails, it is still listed and can be removed later.
+        for name in [stored.file.clone(), stored.description()] {
             let path = self.folder.join(name);
             match fs::remove_file(&path) {
                 Err(error) if error.kind() != ErrorKind::NotFound => {
@@ -165,6 +247,31 @@ impl FirmwareStore {
             }
         }
         Ok(())
+    }
+
+    /// Removes several, such as all of a [`StoredRelease`]. If one can't be removed,
+    /// this still removes the others.
+    pub fn remove_all<'a>(
+        &self,
+        stored: impl IntoIterator<Item = &'a StoredFirmware>,
+    ) -> Result<()> {
+        let results: Vec<_> = stored
+            .into_iter()
+            .map(|stored| self.remove(stored))
+            .collect();
+        results.into_iter().collect()
+    }
+
+    /// Removes those of `old` after an update for which there is a newer one in `new`
+    /// for the same radio.
+    pub fn remove_replaced(&self, old: &[StoredFirmware], new: &[StoredFirmware]) -> Result<()> {
+        self.remove_all(old.iter().filter(|old| {
+            let is_newer = |new: &StoredFirmware| {
+                // The newest comes first.
+                Releases::age(&new.release) < Releases::age(&old.release)
+            };
+            (new.iter()).any(|new| new.is_for_same(old) && is_newer(new))
+        }))
     }
 
     /// Asks EdgeTX's page on GitHub which releases there are. Without a
@@ -206,7 +313,8 @@ impl FirmwareStore {
     }
 
     /// Gets a radio's firmware from a release. The download has the firmware for
-    /// all radios, and only this one's is kept.
+    /// all radios, and only this one's is kept. [`download_all`](Self::download_all)
+    /// gets just as much, and keeps all of it.
     ///
     /// Ask the person about the sticks of an x9e. For other radios it doesn't
     /// matter.
@@ -217,7 +325,35 @@ impl FirmwareStore {
         has_hall_sticks: bool,
         progress: OnDownload,
     ) -> Result<StoredFirmware> {
-        let is_for_hall_sticks = has_hall_sticks && radio.board == "x9e";
+        let files = self.get_release(release, progress)?;
+        self.keep(&files, radio, has_hall_sticks && radio.board == "x9e")
+    }
+
+    /// Gets the firmware for all radios from a release, for an x9e with either kind
+    /// of sticks. This also replaces what is there of this release.
+    ///
+    /// It can't be cancelled any more once everything is received. If it then fails,
+    /// for example because the disk is full, the radios that were done stay.
+    pub fn download_all(&self, release: &Release, progress: OnDownload) -> Result<DownloadedAll> {
+        let files = self.get_release(release, progress)?;
+        let mut all = DownloadedAll::default();
+        for (radio, is_for_hall_sticks) in every_kind() {
+            match self.keep(&files, radio, is_for_hall_sticks) {
+                Ok(stored) => all.stored.push(stored),
+                Err(StoreError::NotOffered(_)) if is_for_hall_sticks => {}
+                Err(StoreError::NotOffered(_)) => all.missing.push(radio),
+                Err(StoreError::BadDownload(why)) => all.wrong.push((radio, why)),
+                Err(error) => return Err(error),
+            }
+        }
+        match all.stored.is_empty() && all.wrong.is_empty() {
+            true => Err(bad("it has no firmware")),
+            false => Ok(all),
+        }
+    }
+
+    /// Downloads a release and looks into it.
+    fn get_release(&self, release: &Release, progress: OnDownload) -> Result<ReleaseFiles> {
         let mut zip = Vec::new();
         self.get(&release.address(), LARGEST_RELEASE, &mut zip, progress)?;
         if release
@@ -230,12 +366,29 @@ impl FirmwareStore {
         let archive = Archive::read(zip, &LIMITS).map_err(bad)?;
         // Some have the files in a folder.
         let name = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
-        let names: Vec<_> = (archive.files().iter())
+        let names = (archive.files().iter())
             .map(|file| name(file.path.as_str()))
             .collect();
-        let found = file_for(names.iter().map(String::as_str), radio, is_for_hall_sticks);
-        let index = names.iter().position(|name| Some(&name[..]) == found);
+        Ok(ReleaseFiles {
+            tag: release.tag.clone(),
+            archive,
+            names,
+        })
+    }
+
+    /// Checks and stores the firmware for one radio.
+    fn keep(
+        &self,
+        files: &ReleaseFiles,
+        radio: &'static Radio,
+        is_for_hall_sticks: bool,
+    ) -> Result<StoredFirmware> {
+        let names = files.names.iter();
+        let found = file_for(names.clone().map(String::as_str), radio, is_for_hall_sticks);
+        let index = names.clone().position(|name| Some(&name[..]) == found);
         let index = index.ok_or(StoreError::NotOffered(radio.board))?;
+        let is_firmware = |name: &&String| name.ends_with(".bin") || name.ends_with(".uf2");
+        let archive = &files.archive;
         let bytes = archive.contents(&archive.files()[index]).map_err(bad)?;
         let file = FirmwareFile::open(bytes.clone()).map_err(bad)?;
         let firmware = Firmware::check(file).map_err(bad)?;
@@ -246,11 +399,12 @@ impl FirmwareStore {
         let end = radio.format().extension();
         let stored = StoredFirmware {
             board: radio.board.to_owned(),
-            release: release.tag.clone(),
+            release: files.tag.clone(),
             bytes: bytes.len() as u64,
             is_for_hall_sticks,
-            file: format!("{}{hall}-{}.{end}", radio.board, release.tag),
+            file: format!("{}{hall}-{}.{end}", radio.board, files.tag),
             sha256: checksum(&bytes),
+            offered: names.filter(is_firmware).cloned().collect(),
         };
         // If the second doesn't get there, the old one's checksum is wrong, and
         // opening it says so.
@@ -355,7 +509,8 @@ mod tests {
         Archive::write(&files).unwrap()
     }
 
-    /// Publishes releases with firmware for three radios.
+    /// Publishes releases with firmware for three radios. The newest, v3.0.0, has one
+    /// file for both kinds of an x9e, and nothing for the tx15.
     fn publish(site: &Site, tags: &[&str]) {
         let mut list = Vec::new();
         let mut site = site.lock().unwrap();
@@ -364,18 +519,23 @@ mod tests {
                 seed: 3,
                 ..TestFirmware::new("x9e")
             };
-            let zip = zip(&[
+            let mut files = vec![
                 ("fw.json", b"{}".to_vec()),
                 ("gx12-0123abc.bin", TestFirmware::new("gx12").bin(32 * 1024)),
-                ("tx15-0123abc.uf2", TestFirmware::new("tx15").uf2()),
                 ("x9e-0123abc.bin", TestFirmware::new("x9e").bin(32 * 1024)),
-                ("x9e-hall-0123abc.bin", hall.bin(32 * 1024)),
-                // By mistake.
-                (
-                    "zorro-0123abc.bin",
-                    TestFirmware::new("pocket").bin(32 * 1024),
-                ),
-            ]);
+            ];
+            if *tag != "v3.0.0" {
+                files.extend([
+                    ("tx15-0123abc.uf2", TestFirmware::new("tx15").uf2()),
+                    ("x9e-hall-0123abc.bin", hall.bin(32 * 1024)),
+                    // By mistake.
+                    (
+                        "zorro-0123abc.bin",
+                        TestFirmware::new("pocket").bin(32 * 1024),
+                    ),
+                ]);
+            }
+            let zip = zip(&files);
             let digest = format!("sha256:{}", checksum(&zip));
             let name = format!("edgetx-firmware-{tag}.zip");
             list.push(serde_json::json!({
@@ -429,6 +589,178 @@ mod tests {
         assert!(store.open(&newer).is_err());
     }
 
+    /// The radios of stored firmware. The x9e with hall sticks has a star.
+    fn boards(stored: &[StoredFirmware]) -> Vec<String> {
+        let name = |stored: &StoredFirmware| {
+            let star = if stored.is_for_hall_sticks { "*" } else { "" };
+            format!("{}{star}", stored.board)
+        };
+        stored.iter().map(name).collect()
+    }
+
+    #[test]
+    fn downloads_and_removes_a_whole_release() {
+        let folder = tempfile::tempdir().unwrap();
+        let (store, site) = store(folder.path());
+        publish(&site, &["v3.0.0", "v2.12.6"]);
+        let releases = store.releases(&mut go_on).unwrap();
+        let [new, old] = releases.all() else {
+            panic!("{releases:?}");
+        };
+        let one = store.download(new, radio("gx12"), false, &mut go_on);
+        assert!(!store.stored_releases()[0].is_whole);
+        let all = store.download_all(new, &mut go_on).unwrap();
+        assert_eq!(boards(&all.stored), ["gx12", "x9e", "x9e*"]);
+        assert_eq!(all.missing.len(), Radio::ALL.len() - 2);
+        assert!(all.missing.contains(&radio("tx15")) && all.wrong.is_empty());
+        let [x9e, hall] = [1, 2].map(|index| store.open(&all.stored[index]).unwrap());
+        assert_eq!(x9e, hall);
+
+        // One of its files is for another radio.
+        let all = store.download_all(old, &mut go_on).unwrap();
+        assert_eq!(all.stored.len(), 4);
+        let [(wrong, why)] = &all.wrong[..] else {
+            panic!("{all:?}");
+        };
+        assert_eq!((wrong.board, &why[..]), ("zorro", "it is for the pocket"));
+        for stored in &all.stored {
+            assert_eq!(store.open(stored).unwrap().radio().board, stored.board);
+        }
+
+        let stored = store.stored_releases();
+        let about = |release: &StoredRelease| (release.release.clone(), release.is_whole);
+        let expected = [("v3.0.0".into(), true), ("v2.12.6".into(), false)];
+        assert_eq!(stored.iter().map(about).collect::<Vec<_>>(), expected);
+        let [new, old] = &stored[..] else { panic!() };
+        assert_eq!(new.bytes(), 3 * new.firmware[0].bytes);
+        assert_eq!(boards(&old.firmware), ["gx12", "tx15", "x9e", "x9e*"]);
+
+        // After an update, a radio without newer firmware keeps what it has.
+        store.remove_replaced(&old.firmware, &new.firmware).unwrap();
+        let stored = store.stored_releases();
+        assert_eq!(boards(&stored[1].firmware), ["tx15"]);
+        // It never removes what isn't older.
+        for older in [&new.firmware, &old.firmware] {
+            store.remove_replaced(&new.firmware, older).unwrap();
+            assert_eq!(store.stored_releases()[0], *new);
+        }
+
+        store.remove(&one.unwrap()).unwrap();
+        assert!(!store.stored_releases()[0].is_whole);
+        store.remove_all(&new.firmware).unwrap();
+        assert_eq!(boards(&store.stored()), ["tx15"]);
+    }
+
+    /// Changes the description of stored firmware.
+    fn describe(store: &FirmwareStore, stored: &StoredFirmware, offered: Option<Vec<&str>>) {
+        let path = store.folder.join(stored.description());
+        let mut about: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        match offered {
+            Some(names) => about["offered"] = names.into(),
+            None => assert!(about.as_object_mut().unwrap().remove("offered").is_some()),
+        }
+        fs::write(&path, about.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_release_is_whole_only_if_nothing_is_missing() {
+        let folder = tempfile::tempdir().unwrap();
+        let (store, site) = store(folder.path());
+        publish(&site, &["v3.0.0"]);
+        let releases = store.releases(&mut go_on).unwrap();
+        let all = store.download_all(&releases.all()[0], &mut go_on).unwrap();
+        let whole = || {
+            let releases = store.stored_releases();
+            let [release] = &releases[..] else {
+                panic!("{releases:?}");
+            };
+            assert_eq!(boards(&release.firmware), ["gx12", "x9e", "x9e*"]);
+            store.open(&release.firmware[0]).unwrap();
+            release.is_whole
+        };
+        assert!(whole());
+        // One that was there before this was noted.
+        describe(&store, &all.stored[0], None);
+        assert!(whole());
+        // The app didn't know this radio when it was downloaded.
+        for stored in &all.stored {
+            let names = ["gx12-0123abc.bin", "x9e-0123abc.bin", "tx15-0123abc.uf2"];
+            describe(&store, stored, Some(names.into()));
+        }
+        assert!(!whole());
+        for stored in &all.stored {
+            describe(&store, stored, None);
+        }
+        assert!(!whole());
+    }
+
+    #[test]
+    fn an_update_takes_nothing_else_away() {
+        let folder = tempfile::tempdir().unwrap();
+        let (store, site) = store(folder.path());
+        publish(&site, &["v2.12.6", "v2.9.4", "v3.0.0-rc2"]);
+        let releases = store.releases(&mut go_on).unwrap();
+        let get = |tag: &str, hall| {
+            let release = releases.all().iter().find(|r| r.tag == tag).unwrap();
+            let progress = &mut go_on;
+            (store.download(release, radio("x9e"), hall, progress)).unwrap()
+        };
+        let test = get("v3.0.0-rc2", false);
+        let old = [get("v2.9.4", false), get("v2.9.4", true)];
+        let new = [get("v2.12.6", false)];
+        let tags = |store: &FirmwareStore| {
+            let releases = store.stored_releases().into_iter();
+            releases.map(|release| release.release).collect::<Vec<_>>()
+        };
+        assert_eq!(tags(&store), ["v3.0.0-rc2", "v2.12.6", "v2.9.4"]);
+        store.remove_replaced(&store.stored(), &new).unwrap();
+        // The other one has other sticks.
+        assert_eq!(store.stored(), [test, new[0].clone(), old[1].clone()]);
+    }
+
+    #[test]
+    fn problems_with_one_file_are_told() {
+        let folder = tempfile::tempdir().unwrap();
+        let (store, site) = store(folder.path());
+        publish(&site, &["v3.0.0"]);
+        let releases = store.releases(&mut go_on).unwrap();
+        let release = &releases.all()[0];
+        let all = store.download_all(release, &mut go_on).unwrap();
+        // Something that can't be removed or replaced like a file.
+        let place = store.folder.join(&all.stored[1].file);
+        fs::remove_file(&place).unwrap();
+        fs::create_dir_all(place.join("folder")).unwrap();
+        let result = store.remove_all(&all.stored);
+        assert!(matches!(result, Err(StoreError::File { .. })));
+        assert!(store.stored().is_empty());
+        assert!(store.folder.join(all.stored[1].description()).exists());
+        let result = store.download_all(release, &mut go_on);
+        assert!(matches!(result, Err(StoreError::File { .. })));
+        // Those before it are there.
+        assert_eq!(boards(&store.stored()), ["gx12"]);
+    }
+
+    #[test]
+    fn a_release_can_have_only_wrong_files_or_none() {
+        let folder = tempfile::tempdir().unwrap();
+        let (store, site) = store(folder.path());
+        publish(&site, &["v3.0.0"]);
+        let mut releases = store.releases(&mut go_on).unwrap().all().to_vec();
+        let release = &mut releases[0];
+        release.sha256 = None;
+        let get = |files: &[(&str, Vec<u8>)]| {
+            (site.lock().unwrap()).insert(release.address(), zip(files));
+            store.download_all(release, &mut go_on)
+        };
+        let wrong = TestFirmware::new("pocket").bin(32 * 1024);
+        let all = get(&[("x9e-0123abc.bin", wrong)]).unwrap();
+        assert!(all.stored.is_empty() && all.missing.len() == Radio::ALL.len() - 1);
+        assert_eq!(all.wrong[0].1, "it is for the pocket");
+        let none = get(&[("fw.json", b"{}".to_vec())]);
+        assert!(matches!(none, Err(StoreError::BadDownload(_))));
+    }
+
     #[test]
     fn keeps_nothing_that_is_wrong() {
         let folder = tempfile::tempdir().unwrap();
@@ -446,8 +778,12 @@ mod tests {
             ControlFlow::Break(())
         });
         assert!(matches!(cancelled, Err(StoreError::Cancelled)));
+        let cancelled = store.download_all(release, &mut |_| ControlFlow::Break(()));
+        assert!(matches!(cancelled, Err(StoreError::Cancelled)));
         site.lock().unwrap().get_mut(&release.address()).unwrap()[100] ^= 1;
         assert!(matches!(get("gx12"), Err(StoreError::BadDownload(_))));
+        let all = store.download_all(release, &mut go_on);
+        assert!(matches!(all, Err(StoreError::BadDownload(_))));
         assert!(store.stored().is_empty());
     }
 
