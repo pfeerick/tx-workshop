@@ -25,7 +25,8 @@ pub(crate) struct OnCard {
 #[derive(Clone, Debug)]
 pub(crate) struct ModelOnCard {
     pub file: String,
-    /// The model's own name, or that of its file if it has none.
+    /// The model's own name, or that of its file if it has none. If two have the
+    /// same name, each has its file behind it.
     pub name: String,
 }
 
@@ -51,7 +52,7 @@ impl OnCard {
     }
 }
 
-/// The card's themes in the order of the radio's list, with their names as the
+/// The card's themes by name, as in the radio's list, with their names as the
 /// radio reads them. Leaves out those that its settings can't tell from another
 /// one: without a name, or with one that a theme before them has too.
 pub(crate) fn themes(card: &Path) -> Vec<(String, ThemeColours)> {
