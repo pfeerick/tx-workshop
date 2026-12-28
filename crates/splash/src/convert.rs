@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Makes start-up pictures from pictures of any size and colour.
+//! Makes splash screens from pictures of any size and colour.
 
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -19,7 +19,7 @@ const MOST_DOTS: f64 = 200_000.;
 /// [`seen`] for comparing them.
 type Lights = ImageBuffer<Luma<f32>, Vec<f32>>;
 
-/// A picture to make start-up pictures from.
+/// A picture to make splash screens from.
 pub struct Original {
     width: u32,
     height: u32,
@@ -32,7 +32,7 @@ pub struct Original {
     scaled: Mutex<Option<Arc<Scaled>>>,
 }
 
-/// How to make a start-up picture from another picture.
+/// How to make a splash screen from another picture.
 ///
 /// [`Original::suggestion`] has a good one to start from.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Writes words on the start-up picture. They can be changed and moved until they
+//! Writes words on the splash screen. They can be changed and moved until they
 //! are put there, and are only dots after that.
 
 use gpui::{

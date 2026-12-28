@@ -58,7 +58,7 @@ pub(crate) fn marked<'a>(bytes: &'a [u8], marker: &str) -> impl Iterator<Item = 
     })
 }
 
-/// Whether there is a start-up picture with both ends, as in the firmware of all
+/// Whether there is a splash screen with both ends, as in the firmware of all
 /// radios without colour.
 pub(crate) fn has_start_picture(program: &[u8]) -> bool {
     find_all(program, b"SPS\0").any(|start| {

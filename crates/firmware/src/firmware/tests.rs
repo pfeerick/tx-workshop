@@ -273,7 +273,7 @@ fn a_uf2_with_parts_of_two_versions_is_refused() {
 }
 
 #[test]
-fn a_file_without_its_start_up_picture_is_incomplete() {
+fn a_file_without_its_splash_screen_is_incomplete() {
     let mut bytes = TestFirmware::new("gx12").bin(SMALL);
     assert!(check(bytes.clone()).is_ok());
     replace(&mut bytes, "SPE\0", "\0\0\0\0");

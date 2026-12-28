@@ -53,7 +53,7 @@ fn the_radio_shows_the_new_picture() {
     let formats = ["gx12", "x9e"].map(|board| RadioType::for_board(board).and_then(Format::of));
     let (format, own) = (formats.into_iter().flatten())
         .find_map(|format| Some((format, read_picture(&file, format).ok()?)))
-        .expect("this module has no start-up picture that can be changed");
+        .expect("this module has no splash screen that can be changed");
     assert_eq!(first_picture(Path::new(&module), format), own);
 
     let mut editor = Editor::new(own);

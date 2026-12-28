@@ -72,7 +72,7 @@ impl Radio {
         self.processor == Processor::H7
     }
 
-    /// Whether its firmware has a start-up picture inside, as for all radios
+    /// Whether its firmware has a splash screen inside, as for all radios
     /// without colour.
     pub(crate) fn has_start_picture(&self) -> bool {
         matches!(

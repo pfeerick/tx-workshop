@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The window to change the start-up picture of a radio without colour. The picture
+//! The window to change the splash screen of a radio without colour. The picture
 //! is a part of the firmware, so it needs a firmware file and no card.
 
 mod text_tool;
@@ -25,6 +25,7 @@ use gpui_component::{
     spinner::Spinner,
     v_flex,
 };
+use tx_workshop_firmware::Firmware;
 use tx_workshop_splash::{
     Background, CannotStore, Conversion, Editor, Fit, Format, Look, Original, Picture, Position,
     Shape, Text, Tool,
@@ -52,16 +53,44 @@ const MOST_WIDTH: u8 = 3;
 
 /// Shows the window, which opens if it isn't there.
 pub fn open(cx: &mut App) {
+    open_with(None, cx);
+}
+
+/// Shows the window with this firmware. `path` is as for [`Opened::new`].
+pub fn open_firmware(firmware: Firmware, path: PathBuf, cx: &mut App) {
+    open_with(Some(Box::new((firmware, path))), cx);
+}
+
+fn open_with(firmware: Option<Box<(Firmware, PathBuf)>>, cx: &mut App) {
     if let Some(window) = window_with::<SplashWindow>(cx) {
         // This only fails if the window has just closed.
-        let _ = window.update(cx, |_, window, _| window.activate_window());
+        let _ = window.update(cx, |root, window, cx| {
+            window.activate_window();
+            if let (Some(firmware), Ok(view)) =
+                (firmware, root.view().clone().downcast::<SplashWindow>())
+            {
+                view.update(cx, |view, cx| {
+                    let then = Then::Show(firmware.clone());
+                    // Not while a file is being saved.
+                    if view.job.is_none() && view.may_lose(then, window, cx) {
+                        view.show_firmware(*firmware, cx);
+                    }
+                });
+            }
+        });
         return;
     }
-    let title = format!("{APP_NAME} Start-up picture");
-    let opening = open_window(Which::Splash, &title, cx, SplashWindow::new);
+    let title = format!("{APP_NAME} Splash screen");
+    let opening = open_window(Which::Splash, &title, cx, move |window, cx| {
+        let mut view = SplashWindow::new(window, cx);
+        if let Some(firmware) = firmware {
+            view.show_firmware(*firmware, cx);
+        }
+        view
+    });
     cx.spawn(async move |_| {
         if let Err(error) = opening.await {
-            eprintln!("The window for the start-up picture couldn't be opened: {error:#}");
+            eprintln!("The window for the splash screen couldn't be opened: {error:#}");
         }
     })
     .detach();
@@ -89,11 +118,11 @@ pub fn asks_before_quitting(cx: &mut App) -> bool {
 }
 
 /// What the person wants to do that loses the picture.
-#[derive(Clone, Copy)]
 enum Then {
     Close,
     Quit,
     ChooseFirmware,
+    Show(Box<(Firmware, PathBuf)>),
 }
 
 struct Open {
@@ -195,6 +224,11 @@ impl SplashWindow {
 
     // Files
 
+    #[cfg(test)]
+    pub fn has_picture(&self) -> bool {
+        self.open.is_some()
+    }
+
     fn has_unsaved(&self) -> bool {
         let is_other = |open: &Open| *open.editor.picture() != open.kept;
         self.open.as_ref().is_some_and(is_other)
@@ -210,7 +244,7 @@ impl SplashWindow {
         }
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Lose the changes to the start-up picture?",
+            "Lose the changes to the splash screen?",
             Some("They aren't in a file yet. To keep them, save the firmware or the picture."),
             &[
                 PromptButton::new("Lose them"),
@@ -226,6 +260,7 @@ impl SplashWindow {
                 match then {
                     // The changes stay until there is another file.
                     Then::ChooseFirmware => return this.ask_for_firmware(cx),
+                    Then::Show(firmware) => return this.show_firmware(*firmware, cx),
                     Then::Close => window.remove_window(),
                     Then::Quit => in_main_window(cx, |main, window, cx| {
                         main.command(Command::Quit, window, cx);
@@ -311,6 +346,18 @@ impl SplashWindow {
     }
 
     pub fn read_firmware(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.open_with(move || Opened::read(path), cx);
+    }
+
+    fn show_firmware(&mut self, (firmware, path): (Firmware, PathBuf), cx: &mut Context<Self>) {
+        self.open_with(move || Opened::new(firmware, path), cx);
+    }
+
+    fn open_with(
+        &mut self,
+        read_it: impl FnOnce() -> Result<(Opened, Picture), String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let read =
             |this: &mut Self, read: Result<(Opened, Picture), String>, _: &mut Context<Self>| {
                 let (opened, picture) =
@@ -327,7 +374,7 @@ impl SplashWindow {
                 });
                 Ok(None)
             };
-        self.start_job(move || Opened::read(path), read, cx);
+        self.start_job(read_it, read, cx);
     }
 
     pub fn read_picture(&mut self, path: PathBuf, cx: &mut Context<Self>) {

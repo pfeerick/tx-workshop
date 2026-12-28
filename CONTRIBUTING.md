@@ -215,7 +215,7 @@ cargo deny check licenses bans sources
 | `crates/report` | Makes reports of models and of the radio's settings, as PDF files, as pictures of the pages for a preview and as web pages, without a user interface |
 | `crates/simulator` | Loads and runs the simulator module, without a user interface |
 | `crates/sound` | Plays the simulated radio's sound on the computer's speakers, and tracks and the radio's own sounds without a simulator |
-| `crates/splash` | Makes and changes the start-up picture of radios without colour, and puts it in a firmware file, without a user interface |
+| `crates/splash` | Makes and changes the splash screen of radios without colour, and puts it in a firmware file, without a user interface |
 | `crates/themes` | Gets themes from EdgeTX's collection, and puts them on a card, without a user interface |
 | `docs` | A copy of the specification |
 | `packaging` | Files that go into the ready-to-run apps |

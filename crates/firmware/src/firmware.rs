@@ -258,7 +258,7 @@ fn check_program(program: &[u8], radio: &Radio, is_copy: bool) -> Result<String,
         ends.iter().map(|text| text.trim_start_matches("edgetx-")),
     )?;
     if radio.has_start_picture() && !has_start_picture(program) {
-        return Err(Unsuitable::Damaged("its start-up picture is missing"));
+        return Err(Unsuitable::Damaged("its splash screen is missing"));
     }
     if !is_of_one_version(program) {
         return Err(Unsuitable::Incomplete);

@@ -20,7 +20,8 @@ use crate::connected::{Copy, Look, Way, name};
 use crate::firmwares::Use;
 use crate::form::{conflict, hint, notice};
 use crate::job::megabytes;
-use crate::splash_files::read_file;
+use crate::splash_files::{has_splash, read_file};
+use crate::splash_window;
 use crate::unfinished::Unfinished;
 use crate::workspace::sentence;
 
@@ -32,6 +33,8 @@ pub struct Chosen {
     from: SharedString,
     /// Whether the file can be for an X9E with the other kind of sticks.
     is_unsure_of_sticks: bool,
+    /// For its splash screen, if that can be changed: its file, or only a name.
+    splash: Option<PathBuf>,
 }
 
 /// What a write to the radio led to.
@@ -43,6 +46,17 @@ pub enum Wrote {
 }
 
 impl Chosen {
+    /// `path` is its file, or what to call one. Only for the file of a person, it
+    /// can be unsure which sticks it is for.
+    fn new(firmware: Firmware, from: String, path: PathBuf) -> Chosen {
+        Chosen {
+            splash: has_splash(&firmware).then_some(path),
+            firmware,
+            from: from.into(),
+            is_unsure_of_sticks: false,
+        }
+    }
+
     fn title(&self) -> String {
         let version = match self.firmware.version() {
             "" => "firmware that isn’t EdgeTX’s",
@@ -57,10 +71,10 @@ impl Chosen {
         let bytes = read_file(&path).map_err(|error| wrong(error.to_string()))?;
         let file = FirmwareFile::open(bytes).map_err(|error| wrong(error.to_string()))?;
         let firmware = Firmware::check(file).map_err(|error| wrong(error.to_string()))?;
+        let from = format!("From the file {file_name}");
         Ok(Chosen {
             is_unsure_of_sticks: firmware.radio().board == "x9e",
-            from: format!("From the file {file_name}").into(),
-            firmware,
+            ..Chosen::new(firmware, from, path.clone())
         })
     }
 }
@@ -149,11 +163,16 @@ impl FirmwareWindow {
         self.choose(
             move || {
                 let firmware = store.open(&stored).map_err(|error| error.to_string())?;
-                Ok(Chosen {
-                    firmware,
-                    from: format!("From EdgeTX's release {}", stored.release).into(),
-                    is_unsure_of_sticks: false,
-                })
+                let from = format!("From EdgeTX's release {}", stored.release);
+                let sticks = if stored.is_for_hall_sticks {
+                    "-hall"
+                } else {
+                    ""
+                };
+                let (board, release) = (&stored.board, &stored.release);
+                let ending = firmware.file().format().extension();
+                let name = format!("{board}{sticks}-{release}.{ending}");
+                Ok(Chosen::new(firmware, from, name.into()))
             },
             cx,
         );
@@ -163,11 +182,9 @@ impl FirmwareWindow {
         let copy = copy.clone();
         self.choose(
             move || {
-                Ok(Chosen {
-                    firmware: copy.open().map_err(|error| error.to_string())?,
-                    from: format!("The copy from {}", copy.made_at).into(),
-                    is_unsure_of_sticks: false,
-                })
+                let firmware = copy.open().map_err(|error| error.to_string())?;
+                let from = format!("The copy from {}", copy.made_at);
+                Ok(Chosen::new(firmware, from, copy.path))
             },
             cx,
         );
@@ -181,11 +198,10 @@ impl FirmwareWindow {
                     "The firmware that it should get isn't on this computer any more. Choose it \
                      again",
                 )?;
-                Ok(Chosen {
-                    firmware,
-                    from: "What it should have got the last time".into(),
-                    is_unsure_of_sticks: false,
-                })
+                let from = "What it should have got the last time".to_owned();
+                let ending = firmware.file().format().extension();
+                let name = format!("{}.{ending}", radio.board);
+                Ok(Chosen::new(firmware, from, name.into()))
             },
             cx,
         );
@@ -521,6 +537,19 @@ impl FirmwareWindow {
                                 this.ask_to_write(window, cx);
                             })),
                     )
+                    .children(new.splash.clone().map(|path| {
+                        let firmware = new.firmware.clone();
+                        Button::new("change-splash")
+                            .small()
+                            .outline()
+                            .label("Change its splash screen…")
+                            .debug_selector(|| "change-splash".into())
+                            .disabled(self.is_busy())
+                            .on_click(move |_, _, cx| {
+                                let (firmware, path) = (firmware.clone(), path.clone());
+                                cx.defer(|cx| splash_window::open_firmware(firmware, path, cx));
+                            })
+                    }))
                     .child(
                         Button::new("other-firmware")
                             .small()
