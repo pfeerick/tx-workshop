@@ -31,13 +31,17 @@ use crate::workspace::sentence;
 /// The keys only work on a row, so that they don't get in the way of typing.
 const CONTEXT: &str = "Line";
 
-actions!(lines, [CopyLines, DuplicateLines, PasteLines]);
+actions!(
+    lines,
+    [CopyLines, DuplicateLines, PasteLines, PasteLinesAbove]
+);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(command_key!("c"), CopyLines, Some(CONTEXT)),
         KeyBinding::new(command_key!("d"), DuplicateLines, Some(CONTEXT)),
         KeyBinding::new(command_key!("v"), PasteLines, Some(CONTEXT)),
+        KeyBinding::new(command_key!("shift-v"), PasteLinesAbove, Some(CONTEXT)),
     ]);
 }
 
@@ -437,6 +441,17 @@ fn place_at(line: LineId, document: &Document) -> Option<PastePlace> {
     }
 }
 
+/// The same place, but before the line. `None` if that makes no difference.
+fn above(place: PastePlace) -> Option<PastePlace> {
+    match place {
+        PastePlace::In { group, position } => Some(PastePlace::In {
+            group,
+            position: position.saturating_sub(1),
+        }),
+        _ => None,
+    }
+}
+
 type Command<T> = fn(&mut T, &[LineId], &mut Window, &mut Context<T>);
 
 fn item<T: LineTable>(
@@ -493,9 +508,11 @@ fn menu<T: LineTable>(menu: PopupMenu, table: &WeakEntity<T>, line: LineId, cx: 
                         table,
                         PastePlace::Own,
                     )),
-                PastePlace::In { .. } => {
-                    menu.item(paste_item(format!("Paste {what} below"), table, place))
-                }
+                PastePlace::In { .. } => menu
+                    .when_some(above(place), |menu, place| {
+                        menu.item(paste_item(format!("Paste {what} above"), table, place))
+                    })
+                    .item(paste_item(format!("Paste {what} below"), table, place)),
                 PastePlace::Own => menu.item(paste_item(format!("Paste {what}"), table, place)),
             }
         }
@@ -573,6 +590,12 @@ pub fn row<T: LineTable>(
     }))
     .on_action(cx.listener(move |table, _: &PasteLines, window, cx| {
         let place = place_at(line, table.document().read(cx));
+        if let Some(place) = place.filter(|_| copied(line.kind(), cx).is_some()) {
+            paste(table, place, window, cx);
+        }
+    }))
+    .on_action(cx.listener(move |table, _: &PasteLinesAbove, window, cx| {
+        let place = place_at(line, table.document().read(cx)).and_then(above);
         if let Some(place) = place.filter(|_| copied(line.kind(), cx).is_some()) {
             paste(table, place, window, cx);
         }
@@ -750,6 +773,21 @@ logicalSw:
             cx.notify();
         });
         assert_eq!(mixes(&document, cx).len(), 3);
+
+        // Or before the line, also if that is the first one.
+        click("mix-0", Modifiers::none(), cx);
+        press("secondary-shift-v", cx);
+        let all = ["CH1 100%", "CH1 50%", "CH1 100%", "CH1 50%", "CH3 30%"];
+        assert_eq!(mixes(&document, cx), all);
+        let new = table.read_with(cx, |table, _| table.selection().lines.clone());
+        let first = table.read_with(cx, |table, cx| table.lines(cx)[..2].to_vec());
+        assert_eq!(new, first);
+        document.update(cx, |document, cx| {
+            document.undo();
+            cx.notify();
+        });
+        // Close the form again, so that the rows are where they were.
+        click("mix-0", Modifiers::none(), cx);
 
         // A copy goes after its original.
         click("mix-0", Modifiers::none(), cx);
