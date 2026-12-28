@@ -2,6 +2,8 @@
 
 //! What EdgeTX offers to download, and which of it fits a radio.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -460,6 +462,11 @@ impl RadioList {
         let name = short_name(board);
         let (_, zip) = self.0.iter().find(|(radio, _)| *radio == name)?;
         Some(zip)
+    }
+
+    /// The names of all zips, each once.
+    pub fn zips(&self) -> BTreeSet<&str> {
+        self.0.iter().map(|(_, zip)| zip.as_str()).collect()
     }
 
     pub fn radios_of(&self, zip: &str) -> Vec<String> {

@@ -87,7 +87,13 @@ impl Job {
         self.state.is_cancelled.store(true, Ordering::Relaxed);
     }
 
-    fn is_cancelled(&self) -> bool {
+    /// What is done, and the total or 0.
+    pub fn so_far(&self) -> (u64, u64) {
+        let State { done, total, .. } = &*self.state;
+        (done.load(Ordering::Relaxed), total.load(Ordering::Relaxed))
+    }
+
+    pub fn is_cancelled(&self) -> bool {
         self.state.is_cancelled.load(Ordering::Relaxed)
     }
 
@@ -96,8 +102,7 @@ impl Job {
             // A download only notices when the server answers.
             return "Cancelling. This can take half a minute…".into();
         }
-        let done = self.state.done.load(Ordering::Relaxed);
-        let total = self.state.total.load(Ordering::Relaxed);
+        let (done, total) = self.so_far();
         let how_far = match (self.counts, done, total) {
             (_, 0, _) => String::new(),
             (Counts::Bytes, _, 0) => format!(" {}", megabytes(done)),

@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use tx_workshop_download::{Request, fetch, only_ask};
+use tx_workshop_download::{Progress, Request, fetch, only_ask};
 
 use crate::error::{AtPath, Error, Result};
 
@@ -84,16 +84,22 @@ impl ModuleStore {
     }
 
     /// Downloads a module, and returns the path to try it from. Blocks until it
-    /// is done.
-    pub fn download(&self, address: &str) -> Result<PathBuf> {
+    /// is done. To cancel, return `Break` from `progress`.
+    pub fn download(
+        &self,
+        address: &str,
+        progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
+    ) -> Result<PathBuf> {
         let request = Request {
             address,
             limit: LARGEST_MODULE,
             unless_tag: None,
         };
         let mut bytes = Vec::new();
-        let received = fetch(&request, &mut bytes, &mut |_| ControlFlow::Continue(()))
-            .map_err(|error| Error::Download(error.to_string()))?;
+        let received = fetch(&request, &mut bytes, progress).map_err(|error| match error {
+            tx_workshop_download::Error::Cancelled => Error::Cancelled,
+            error => Error::Download(error.to_string()),
+        })?;
         let path = self.add(&bytes)?;
         if let Some(tag) = received.and_then(|received| received.tag) {
             // Only to say whether there is a newer one, so go on without it.

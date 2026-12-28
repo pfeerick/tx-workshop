@@ -292,10 +292,24 @@ impl PackStore {
         releases: &Releases,
         progress: OnProgress,
     ) -> Result<Option<StoredPack>> {
+        let Some(offer) = self.newest(pack, releases, progress)? else {
+            return Ok(None);
+        };
+        let new = self.download(&offer, progress)?;
+        Ok(Some(new).filter(|new| new != pack))
+    }
+
+    /// The newest pack that can take the place of this one. It may be the same.
+    fn newest(
+        &self,
+        pack: &StoredPack,
+        releases: &Releases,
+        progress: OnProgress,
+    ) -> Result<Option<Offer>> {
         let Some(release) = releases.newest_like(&pack.release) else {
             return Ok(None);
         };
-        let offer = match pack.kind {
+        Ok(Some(match pack.kind {
             Kind::Card => {
                 let list = self.index(release, &RadioList::read, progress)?;
                 release.card(&pack.name, list.radios_of(&pack.name))
@@ -304,9 +318,38 @@ impl PackStore {
                 .find(|voice| voice.offer.name == pack.name)
                 .map(|voice| voice.offer)
                 .ok_or(Error::NotOffered)?,
+        }))
+    }
+
+    /// The card packs of a release, one for each size of screen, that aren't
+    /// here yet, and newer ones of all card packs that are here. `releases` are
+    /// those of card packs.
+    pub fn missing_cards(
+        &self,
+        release: &Release,
+        releases: &Releases,
+        progress: OnProgress,
+    ) -> Result<Vec<Offer>> {
+        let list = self.index(release, &RadioList::read, progress)?;
+        let mut stored = self.stored();
+        stored.retain(|pack| pack.kind == Kind::Card);
+        let is_here = |name: &str| {
+            let mut stored = stored.iter();
+            stored.any(|pack| pack.name == name && pack.release == release.tag)
         };
-        let new = self.download(&offer, progress)?;
-        Ok(Some(new).filter(|new| new != pack))
+        let missing = list.zips().into_iter().filter(|name| !is_here(name));
+        let mut offers: Vec<_> = missing
+            .map(|name| release.card(name, list.radios_of(name)))
+            .collect();
+        for pack in &stored {
+            let is_replaced = |offer: &Offer| {
+                offer.name == pack.name && same_series(&offer.release, &pack.release)
+            };
+            if !offers.iter().any(is_replaced) && self.has_newer(pack, releases)? {
+                offers.extend(self.newest(pack, releases, progress)?);
+            }
+        }
+        Ok(offers)
     }
 
     /// Whether [`update`](Self::update) would get another version of a pack. The
@@ -761,6 +804,38 @@ mod tests {
         for (firmware, tag) in [("2.11.0", "v2.11.5"), ("2.12.3", "v2.12.3")] {
             assert_eq!(releases.fitting(Some(firmware)).unwrap().tag, tag);
         }
+    }
+
+    #[test]
+    fn finds_the_packs_that_are_missing_or_have_a_newer_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let (store, site) = store(folder.path());
+        publish(&site, &["latest", "v2.11.5", "v2.12.2", "v2.12.3"]);
+        let radios = r#"{"targets": [["A", "t15-", "c480x320"], ["B", "tx15-", "c480x320"],
+            ["C", "x7-", "bw128x64"]]}"#;
+        let address = Kind::Card.address("v2.12.3", "sdcard.json");
+        (site.lock().unwrap().files).insert(address, radios.into());
+        let releases = store.releases(Kind::Card, &mut go_on).unwrap();
+        let release = |tag| releases.named(tag).unwrap();
+        let find = |tag| {
+            let offers = store.missing_cards(release(tag), &releases, &mut go_on);
+            let offers = offers.unwrap().into_iter();
+            Vec::from_iter(offers.map(|offer| format!("{} {}", offer.name, offer.release)))
+        };
+        assert_eq!(find("v2.12.3"), ["bw128x64 v2.12.3", "c480x320 v2.12.3"]);
+
+        // An older one of the same series, and one of another series.
+        for tag in ["v2.12.2", "v2.11.5"] {
+            let offer = store.card(release(tag), "t15", &mut go_on).unwrap();
+            store.download(&offer, &mut go_on).unwrap();
+        }
+        assert_eq!(find("v2.12.3"), ["bw128x64 v2.12.3", "c480x320 v2.12.3"]);
+        assert_eq!(find("v2.11.5"), ["c480x320 v2.12.3"]);
+
+        let newest = store.card(release("v2.12.3"), "t15", &mut go_on).unwrap();
+        store.download(&newest, &mut go_on).unwrap();
+        assert_eq!(find("v2.12.3"), ["bw128x64 v2.12.3"]);
+        assert_eq!(find("v2.11.5"), [""; 0]);
     }
 
     #[test]

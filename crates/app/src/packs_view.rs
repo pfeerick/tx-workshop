@@ -26,6 +26,7 @@ use tx_workshop_packs::{
 };
 
 use crate::backups::CardBackups;
+use crate::download_all;
 use crate::downloads::{check_line, newer_text};
 use crate::form::{self, Choice, Choices, hint, labelled};
 use crate::job::{Counts, Job, Reporter, megabytes};
@@ -664,7 +665,7 @@ impl PacksView {
 
     fn is_busy(&self, cx: &App) -> bool {
         self.is_blocked
-            || self.packs.read(cx).job.is_some()
+            || self.packs.read(cx).is_busy()
             || self.card.as_ref().is_some_and(|card| card.job.is_some())
     }
 
@@ -733,6 +734,29 @@ impl PacksView {
                 ))
             })
             .into_any_element()
+    }
+
+    /// Gets the packs for all sizes of screen.
+    fn all_cards(&self, cx: &mut Context<Self>) -> AnyElement {
+        let releases = self
+            .offered
+            .as_ref()
+            .map(|offered| offered.releases.clone());
+        let chosen = releases.as_ref();
+        let chosen = chosen.and_then(|list| list.read(cx).selected_value().cloned());
+        let about = match chosen {
+            Some(tag) if tag == "latest" => {
+                "From the release that follows EdgeTX's development, as chosen above.".to_owned()
+            }
+            Some(tag) => format!("From {tag}, as chosen above."),
+            None => "From EdgeTX's newest release.".to_owned(),
+        };
+        let before = move |packs: &mut Packs, cx: &App| {
+            let releases = releases.as_ref();
+            packs.all_from = releases.and_then(|list| list.read(cx).selected_value().cloned());
+        };
+        let label = "Download the packs for all radios";
+        download_all::part(&self.packs, label, about, before, cx)
     }
 
     /// One downloaded pack. With a card, it can be ticked.
@@ -1259,6 +1283,11 @@ impl Render for PacksView {
             let job = packs.job.as_ref()?;
             Some(job.line(Packs::cancel, cx))
         });
+        let all = match self.only {
+            Some(Kind::Card) => Some(self.all_cards(cx)),
+            // It keeps the buttons of this page from working.
+            _ => download_all::progress(&self.packs, cx),
+        };
         let page = |id: &'static str, label: &'static str, kind: Kind| {
             (Button::new(id).small().link().label(label))
                 .on_click(move |_, _, cx| cx.open_url(&kind.page()))
@@ -1300,6 +1329,7 @@ impl Render for PacksView {
             )
             .children(radios)
             .child(offers)
+            .children(all)
             .children(line)
             .children(error)
             .child(section("On this computer", cx))

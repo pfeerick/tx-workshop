@@ -140,7 +140,7 @@ impl ThemesPage {
 impl Render for ThemesPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let themes = self.themes.read(cx);
-        let ((_, bytes), is_busy) = (themes.size(), themes.job.is_some());
+        let ((_, bytes), is_busy) = (themes.size(), themes.is_busy());
         let remove = (bytes > 0).then(|| {
             h_flex().child(
                 Button::new("remove-themes")
@@ -370,6 +370,8 @@ mod tests {
             &[("SOUNDS/en/x.wav", "x")],
         );
         seed_lists(&folder);
+        let radios = r#"{"targets": [["A", "t15-", "c480x320"], ["B", "x7-", "bw128x64"]]}"#;
+        std::fs::write(folder.join("v3.1.1-sdcard.txt"), radios).unwrap();
         // Only the card pack has a newer release.
         let list = r#"[{"tag_name": "v3.1.1", "prerelease": false, "assets": []}]"#;
         std::fs::write(folder.join("releases-card.txt"), list).unwrap();
@@ -403,6 +405,15 @@ mod tests {
         click("downloads-SD card packs", cx);
         assert!(cx.debug_bounds("pack-0").is_some());
         assert!(cx.debug_bounds("pack-1").is_none());
+        assert!(cx.debug_bounds("start-all").is_none());
+        // It has one of the two, but in an older release.
+        click("download-all", cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("start-all").is_some());
+        click("close-all", cx);
+        assert!(cx.debug_bounds("start-all").is_none());
         click("downloads-Voices", cx);
         assert!(cx.debug_bounds("pack-0").is_none());
         click("remove-pack-1", cx);

@@ -2,12 +2,14 @@
 
 //! The packs for SD cards that a person downloaded, and what EdgeTX offers.
 
-use gpui::{App, Context, SharedString, prelude::*};
+use gpui::{App, Context, SharedString, Task, prelude::*};
 use tx_workshop_model::RadioType;
 use tx_workshop_packs::{
-    Error, Kind, LANGUAGES, PackStore, Progress, Release, Releases, Result, StoredPack, Voice,
+    Error, Kind, LANGUAGES, Offer, PackStore, Progress, Release, Releases, Result, StoredPack,
+    Voice,
 };
 
+use crate::download_all::{All, Everything, Item};
 use crate::job::{Counts, Job, Reporter};
 use crate::session::Places;
 use crate::workspace::sentence;
@@ -26,6 +28,10 @@ pub struct Packs {
     /// Counts the times that `offers` changed.
     pub looks: u64,
     pub job: Option<Job>,
+    /// Gets the card packs for all sizes of screen.
+    pub all: All<Offer>,
+    /// The release to get them from. `None` is the newest one.
+    pub all_from: Option<String>,
     pub error: Option<SharedString>,
     /// Whether EdgeTX had a newer one of these when the app last asked.
     newer: Vec<(StoredPack, bool)>,
@@ -72,6 +78,8 @@ impl Packs {
             offers: None,
             looks: 0,
             job: None,
+            all: All::default(),
+            all_from: None,
             error: None,
             newer: Vec::new(),
             is_checking: false,
@@ -145,7 +153,7 @@ impl Packs {
         done: impl FnOnce(&mut Self, T) + 'static,
         cx: &mut Context<Self>,
     ) {
-        if self.job.is_some() {
+        if self.is_busy() {
             return;
         }
         let job = Job::new(what, Counts::Bytes, cx);
@@ -249,10 +257,81 @@ impl Packs {
         );
     }
 
+    pub fn is_busy(&self) -> bool {
+        self.job.is_some() || self.all.is_busy()
+    }
+
     pub fn cancel(&mut self) {
         if let Some(job) = &self.job {
             job.cancel();
         }
+    }
+}
+
+impl Everything for Packs {
+    type What = Offer;
+    const ONE: &'static str = "SD card pack";
+    const SIZE: &'static str = "up to about 50 MB each";
+
+    fn all(&self) -> &All<Offer> {
+        &self.all
+    }
+
+    fn all_mut(&mut self) -> &mut All<Offer> {
+        &mut self.all
+    }
+
+    fn is_working(&self) -> bool {
+        self.job.is_some()
+    }
+
+    fn find(
+        &mut self,
+        reporter: Reporter,
+        cx: &mut Context<Self>,
+    ) -> Task<std::result::Result<Vec<Item<Offer>>, SharedString>> {
+        let (folder, tag) = (self.places.packs.clone(), self.all_from.clone());
+        cx.background_spawn(async move {
+            let store = PackStore::new(folder);
+            let progress = &mut |step| report(&reporter, step);
+            let find = || {
+                let releases = store.releases(Kind::Card, progress)?;
+                let release = match tag {
+                    Some(tag) => releases.all().iter().find(|release| release.tag == tag),
+                    None => releases.fitting(None),
+                };
+                store.missing_cards(release.ok_or(Error::NotOffered)?, &releases, progress)
+            };
+            let offers: Vec<Offer> = find().map_err(|error: Error| sentence(&error))?;
+            let items = offers.into_iter().map(|offer| Item {
+                name: format!("{} {}", offer.name, offer.release).into(),
+                bytes: offer.bytes,
+                what: offer,
+            });
+            Ok(items.collect())
+        })
+    }
+
+    fn get(
+        &mut self,
+        offer: Offer,
+        reporter: Reporter,
+        cx: &mut Context<Self>,
+    ) -> Task<std::result::Result<(), SharedString>> {
+        let folder = self.places.packs.clone();
+        let work = cx.background_spawn(async move {
+            let store = PackStore::new(folder);
+            let result = store.download(&offer, &mut |step| report(&reporter, step));
+            (result, store.stored())
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, stored) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.stored = stored;
+                cx.notify();
+            });
+            result.map(|_| ()).map_err(|error| sentence(&error))
+        })
     }
 }
 

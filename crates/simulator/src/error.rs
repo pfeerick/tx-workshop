@@ -15,6 +15,8 @@ pub enum Error {
     TimedOut(&'static str),
     #[error("the simulator is not running")]
     NotRunning,
+    #[error("cancelled")]
+    Cancelled,
     #[error("could not download the simulator module: {0}")]
     Download(String),
     #[error("{0} is already there, and a new card must not replace it")]
