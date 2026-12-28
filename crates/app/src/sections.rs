@@ -391,6 +391,12 @@ impl SectionPage {
                 (summary, Vec::new())
             }
         };
+        // Once it is open, each entry says it.
+        let conflict = match &section.body {
+            Body::Table(table) if !open => table.read(cx).conflict(cx),
+            _ => None,
+        };
+        let conflict = conflict.map(|text| form::conflict(text, cx).flex_none());
         let warning = (!warnings.is_empty()).then(|| {
             let id = SharedString::from(format!("section-warning-{title}"));
             form::sign(id, warnings.join(" "), cx)
@@ -459,6 +465,7 @@ impl SectionPage {
                             .text_color(muted)
                             .when(!open, |text| text.child(summary)),
                     )
+                    .children(conflict)
                     .children(warning),
             )
             .children(body)

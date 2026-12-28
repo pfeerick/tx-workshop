@@ -135,6 +135,7 @@ fn rows(document: &Document) -> Vec<Row> {
             let title = format!("{short}{}", special.number);
             let known = is_known(&special.action);
             Row {
+                conflict: None,
                 number: special.number,
                 summary: format!("{title}: {}", summary(special, model)),
                 cells: vec![
@@ -317,6 +318,7 @@ fn form(document: &Document, number: u8) -> Layout {
     notes.extend(note(now).map(str::to_owned));
     notes.extend(warnings(special, document));
     Layout {
+        conflict: None,
         rows,
         notes,
         drawing: None,

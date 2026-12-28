@@ -47,6 +47,7 @@ fn rows(document: &Document) -> Vec<Row> {
             };
             let missing = describe::missing(&[], &[&mode.switch], model.radio);
             Row {
+                conflict: None,
                 number: mode.number,
                 cells: vec![
                     format!("FM{}", mode.number),
@@ -127,6 +128,7 @@ fn form(document: &Document, number: u8) -> Layout {
     let mut rows = vec![first];
     rows.extend(form::side_by_side(trims, 2));
     Layout {
+        conflict: None,
         rows,
         notes: vec![
             "A change between two modes takes the old one's fade out or the new one's fade in, \

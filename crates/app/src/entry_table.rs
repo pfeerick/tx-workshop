@@ -47,6 +47,8 @@ pub struct Row {
     /// After the last column.
     pub tags: Vec<String>,
     pub warnings: Vec<String>,
+    /// What is wrong between this entry and others. It is always in sight.
+    pub conflict: Option<String>,
     /// A small drawing at the end of the row.
     pub curve: Option<CustomCurve>,
     /// Whether the entry does anything.
@@ -67,6 +69,7 @@ impl Row {
             cells: vec![label, text],
             tags: Vec::new(),
             warnings: Vec::new(),
+            conflict: None,
             curve: None,
             used: true,
         }
@@ -132,6 +135,14 @@ impl EntryTable {
             }
         };
         (summary, warnings)
+    }
+
+    /// Which entries get in each other's way.
+    pub fn conflict(&self, cx: &App) -> Option<String> {
+        let rows = (self.page.rows)(self.document.read(cx)).into_iter();
+        let rows = rows.filter(|row| row.conflict.is_some());
+        let names: Vec<_> = rows.map(|mut row| row.cells.swap_remove(0)).collect();
+        (!names.is_empty()).then(|| format!("{} overlap", crate::parts::joined(&names)))
     }
 
     /// Whether the open form holds something that isn't valid.
@@ -249,6 +260,12 @@ impl EntryTable {
             let id = SharedString::from(format!("{id}-warning-{number}"));
             form::sign(id, row.warnings.join(" "), cx)
         });
+        let conflict = row.conflict.map(|text| {
+            div()
+                .debug_selector(move || format!("{id}-conflict-{number}"))
+                .flex_none()
+                .child(form::conflict(text, cx))
+        });
         let drawing = row.curve.map(|curve| {
             div()
                 .w(px(44.))
@@ -291,6 +308,7 @@ impl EntryTable {
                         h_flex()
                             .when(!has_wide, |more| more.flex_1().min_w_0().flex_wrap())
                             .gap_1()
+                            .children(conflict)
                             .children(warning)
                             .children(tags),
                     )

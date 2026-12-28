@@ -855,6 +855,17 @@ pub fn sign(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &App) -
         .into_any_element()
 }
 
+/// Says that things get in each other's way, for all to see.
+pub fn conflict(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
+    let icon = Icon::new(IconName::TriangleAlert).small();
+    h_flex()
+        .gap_1()
+        .text_sm()
+        .text_color(cx.theme().danger)
+        .child(div().flex_none().child(icon))
+        .child(div().min_w_0().child(text.into()))
+}
+
 /// Says that the radio lacks what a row names.
 pub fn missing(names: &[String], radio: &RadioType) -> Option<String> {
     (!names.is_empty()).then(|| {

@@ -92,6 +92,7 @@ fn rows(document: &Document) -> Vec<Row> {
         .map(|logical| {
             let title = title(logical.number, model);
             Row {
+                conflict: None,
                 number: logical.number,
                 summary: format!("{title}: {}", summary(logical, model)),
                 // By the radio's name first, to find it again there.
@@ -425,6 +426,7 @@ fn form(document: &Document, number: u8) -> Layout {
     }
     notes.extend(warnings(logical, model));
     Layout {
+        conflict: None,
         rows,
         notes,
         drawing: None,
