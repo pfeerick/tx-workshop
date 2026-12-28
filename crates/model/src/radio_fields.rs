@@ -778,10 +778,14 @@ const GROUPS: &[(&str, &str, Contents)] = &[
             ),
         ]),
     ),
-    (RADIO_SETUP, "Global functions", Inside(&["customFn"], any)),
-    (RADIO_SETUP, "Trainer", Inside(&["trainer", "mix"], any)),
     (
-        RADIO_SETUP,
+        "Global functions",
+        "Global functions",
+        Inside(&["customFn"], any),
+    ),
+    ("Trainer", "Trainer", Inside(&["trainer", "mix"], any)),
+    (
+        "Trainer",
         "Trainer",
         // The radio shows it only with the teacher's radio on a cable.
         Settings(&[(
@@ -795,7 +799,7 @@ const GROUPS: &[(&str, &str, Contents)] = &[
     ),
     (
         "Themes",
-        "Theme",
+        "Themes",
         Settings(&[("selectedTheme", "Theme", AS_WRITTEN)]),
     ),
     (
@@ -936,7 +940,7 @@ const GROUPS: &[(&str, &str, Contents)] = &[
     ),
     (
         HARDWARE,
-        "Switches from knobs",
+        "Flexible switches",
         Inside(&["flexSwitches"], any),
     ),
     (
@@ -945,20 +949,16 @@ const GROUPS: &[(&str, &str, Contents)] = &[
         Inside(&["switchConfig"], is_button),
     ),
     (
-        "Other menus",
-        "Statistics",
-        Settings(&[(
-            "globalTimer",
-            "Total running time",
-            Shown(|_, v| duration(v)),
-        )]),
-    ),
-    (
-        "Other menus",
-        "About",
+        "Other",
+        "Other",
         Settings(&[
             ("board", "Radio", AS_WRITTEN),
             ("semver", "Firmware version", AS_WRITTEN),
+            (
+                "globalTimer",
+                "Total running time",
+                Shown(|_, v| duration(v)),
+            ),
         ]),
     ),
     // The radio measures these itself.

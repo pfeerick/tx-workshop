@@ -43,6 +43,14 @@ enum Body {
     },
 }
 
+/// Says more than the title, which also has to fit in the list at the side.
+fn long_title(title: &'static str) -> &'static str {
+    match title {
+        "Flexible switches" => "Flexible switches (switches from analogs)",
+        _ => title,
+    }
+}
+
 struct Section {
     /// Sections of the same page of the radio have one heading above them.
     page: Option<&'static str>,
@@ -134,7 +142,7 @@ impl SectionPage {
             let place = trainer.or(setup.map(|last| last + 1));
             groups.insert(
                 place.unwrap_or(groups.len()),
-                (RADIO_SETUP, GLOBAL_FUNCTIONS),
+                (GLOBAL_FUNCTIONS, GLOBAL_FUNCTIONS),
             );
         }
         let mut old = std::mem::take(&mut self.sections);
@@ -295,6 +303,9 @@ impl SectionPage {
     fn section(&self, index: usize, heading: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let section = &self.sections[index];
         let title = section.title;
+        // A page with one section of the same name needs no heading above it.
+        let is_whole_page = section.page == Some(title);
+        let heading = heading.filter(|_| !is_whole_page);
         let open = self.is_open(index, cx);
         let muted = cx.theme().muted_foreground;
         let (summary, warnings) = match &section.body {
@@ -328,6 +339,7 @@ impl SectionPage {
 
         v_flex()
             .flex_none()
+            .when(is_whole_page, |section| section.pt_5())
             .children(heading.map(|heading| {
                 div()
                     .px_3()
@@ -363,7 +375,8 @@ impl SectionPage {
                             .flex_none()
                             .min_w(px(170.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(title),
+                            .when(is_whole_page, |title| title.text_lg())
+                            .child(long_title(title)),
                     )
                     .child(
                         div()
