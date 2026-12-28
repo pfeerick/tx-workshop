@@ -39,7 +39,7 @@ mod usb;
 
 pub use backups::{Backup, Backups};
 pub use connected::ConnectedRadio;
-pub use connection::{OnProgress, Progress, Stage};
+pub use connection::{OnProgress, Progress, Stage, Timing};
 pub use drive::Uf2Drive;
 pub use error::{Error, Result, WriteError};
 pub use file::{BadFile, CannotReplace, FirmwareFile, Format, Part};

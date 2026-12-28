@@ -43,13 +43,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let file;
             let radio = if let Some(drive) = Uf2Drive::find().first() {
                 file = drive.read(&mut show)?;
+                println!();
                 drive.radio
             } else {
                 let mut connected = find()?.ok_or("Nothing is in DFU mode.")?;
                 file = connected.read(&mut show)?;
+                println!();
+                for timing in connected.timings() {
+                    println!("{timing}");
+                }
                 connected.radio().ok_or(Error::UnknownRadio)?
             };
-            println!();
             let backup = Backups::new(folder).keep(radio, &file, jiff::Timestamp::now())?;
             println!("Saved as {}", backup.path.display());
             match backup.open() {

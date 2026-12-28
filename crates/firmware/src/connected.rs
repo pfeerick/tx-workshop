@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::connection::{Connection, Half, OnProgress, quietly};
+use crate::connection::{Connection, Half, OnProgress, Timing, quietly};
 use crate::error::{Error, Result, WriteError};
 use crate::file::FirmwareFile;
 use crate::firmware::{Firmware, MESSAGE_PLACE, STAY_IN_DFU, external_length, first_name};
@@ -53,7 +53,9 @@ impl ConnectedRadio {
         if connection.half() != Half::Internal {
             return Err(Error::NeedsNewStart);
         }
-        connection.writes_blindly = writes_blindly;
+        if writes_blindly {
+            connection.write_blindly();
+        }
         let start = INTERNAL..INTERNAL + NAME_IS_WITHIN as u32;
         let start = match writes_blindly {
             true => None,
@@ -99,6 +101,19 @@ impl ConnectedRadio {
     /// For an STM32H7 radio, this restarts the radio. It needs its bootloader for
     /// that, and its DFU mode has to be started again afterwards.
     pub fn read(&mut self, progress: OnProgress) -> Result<FirmwareFile> {
+        self.connection.start_timing();
+        let result = self.read_all(progress);
+        self.connection.end_stage();
+        result
+    }
+
+    /// How long the stages of the last [`read`](Self::read) or
+    /// [`write`](Self::write) took. It is also there if that failed.
+    pub fn timings(&self) -> &[Timing] {
+        self.connection.timings()
+    }
+
+    fn read_all(&mut self, progress: OnProgress) -> Result<FirmwareFile> {
         let radio = self.radio.ok_or(Error::UnknownRadio)?;
         if self.connection.half() != Half::Internal {
             return Err(Error::NeedsNewStart);
@@ -149,7 +164,10 @@ impl ConnectedRadio {
     /// An STM32H7 radio restarts by itself in the end. Others have to be unplugged
     /// and switched on.
     pub fn write(&mut self, firmware: &Firmware, progress: OnProgress) -> Result<(), WriteError> {
-        match self.write_all(firmware, progress) {
+        self.connection.start_timing();
+        let result = self.write_all(firmware, progress);
+        self.connection.end_stage();
+        match result {
             Ok(()) => {
                 // All of it is there and was checked.
                 self.connection.is_changed = false;
@@ -171,7 +189,7 @@ impl ConnectedRadio {
         let end = block.and_then(|blocks| Some(blocks.last()?.end));
         if let Some(end) = end
             && self.rest_of_block.is_none()
-            && !self.connection.writes_blindly
+            && !self.connection.writes_blindly()
         {
             self.rest_of_block = self.connection.read_sound(place.end..end)?;
         }
