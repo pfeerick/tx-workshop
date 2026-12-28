@@ -1,0 +1,15 @@
+[package]
+name = "tx-workshop-logs"
+description = "Reads a radio's log files for TX Workshop and prepares them for graphs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff.workspace = true
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
