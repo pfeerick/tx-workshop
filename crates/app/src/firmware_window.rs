@@ -16,7 +16,7 @@ use gpui::{
     PromptLevel, Render, SharedString, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, Sizable,
+    ActiveTheme, Disableable, IconName, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
     progress::Progress as Bar,
@@ -25,7 +25,7 @@ use gpui_component::{
     spinner::Spinner,
     v_flex,
 };
-use tx_workshop_firmware::{Error, LINUX_RULE, Processor, Progress, Radio, Stage};
+use tx_workshop_firmware::{Error, LINUX_RULE, Processor, Progress, Radio, Stage, Timing};
 use tx_workshop_model::RadioType;
 
 use self::writing::Chosen;
@@ -250,6 +250,9 @@ pub struct FirmwareWindow {
     looking: Option<Task<()>>,
     work: Option<Work>,
     said: Option<Said>,
+    /// How long each part of it took.
+    timings: Vec<Timing>,
+    shows_timings: bool,
     /// The copies of the radio that is on the screen. `None` until they are read.
     copies: Option<Vec<Copy>>,
     listing: Option<Task<()>>,
@@ -318,6 +321,8 @@ impl FirmwareWindow {
             looking: None,
             work: None,
             said: None,
+            timings: Vec::new(),
+            shows_timings: false,
             copies: None,
             listing: None,
             copied: None,
@@ -476,6 +481,7 @@ impl FirmwareWindow {
         cx.spawn(async move |this, cx| {
             let (connected, restarted, kept) = read.await;
             let _ = this.update(cx, |this, cx| {
+                this.timings = connected.timings();
                 this.work = None;
                 let is_well = matches!(kept, Ok(_) | Err(Error::Cancelled | Error::CannotCopy));
                 match is_well && !restarted {
@@ -677,7 +683,10 @@ impl FirmwareWindow {
             Said::NotWritten(problem) => {
                 conflict(format!("The radio wasn't changed. {problem}"), cx)
             }
-            Said::Written { radio, way } => return Some(writing::written(radio, *way, cx)),
+            Said::Written { radio, way } => {
+                let written = v_flex().gap_2().child(writing::written(radio, *way, cx));
+                return Some(written.children(self.times(cx)).into_any_element());
+            }
             Said::Failed(Error::NoPermission) => v_flex()
                 .gap_2()
                 .child(conflict(
@@ -730,7 +739,49 @@ impl FirmwareWindow {
                 }
             }
         };
+        let has_times = !matches!(self.said, Some(Said::NothingFound | Said::NotWritten(_)));
+        let times = has_times.then(|| self.times(cx)).flatten();
+        let said = v_flex().gap_2().child(said).children(times);
         Some(said.into_any_element())
+    }
+
+    /// How long the last reading or writing took, folded away.
+    fn times(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if self.timings.is_empty() {
+            return None;
+        }
+        let lines: Vec<_> = self.timings.iter().map(Timing::to_string).collect();
+        let text = lines.join("\n");
+        let is_open = self.shows_timings;
+        let icon = match is_open {
+            true => IconName::ChevronDown,
+            false => IconName::ChevronRight,
+        };
+        let fold = Button::new("times")
+            .small()
+            .ghost()
+            .icon(icon)
+            .label("How long it took")
+            .debug_selector(|| "times".into())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.shows_timings = !this.shows_timings;
+                cx.notify();
+            }));
+        let copy = Button::new("copy-times")
+            .small()
+            .outline()
+            .label("Copy")
+            .accessibility_label("Copy how long it took")
+            .debug_selector(|| "copy-times".into())
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            });
+        let times = v_flex().gap_1().child(h_flex().child(fold));
+        Some(times.when(is_open, |times| {
+            let lines = lines.into_iter().map(|line| hint(line, cx));
+            let lines = v_flex().pl_3().gap_1().children(lines);
+            times.child(lines.child(h_flex().pt_1().child(copy)))
+        }))
     }
 
     fn copies(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -946,7 +997,7 @@ pub mod tests {
         crate::firmwares::tests::seed_firmware(&place.join("firmware"));
         let firmwares = view.read_with(cx, |view, _| view.firmwares.clone());
         firmwares.update(cx, |firmwares, _| {
-            firmwares.stored = firmwares.store.stored()
+            firmwares.stored = firmwares.store.stored_releases()
         });
         view.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
@@ -970,6 +1021,13 @@ pub mod tests {
         view.read_with(cx, |view, _| {
             assert!(view.known.is_none() && view.new.is_none());
         });
+        assert!(cx.debug_bounds("copy-times").is_none());
+        click("times", cx);
+        click("copy-times", cx);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        let lines = "Comparing 1049 KB: 3.0 s\n\
+                     Writing 552 KB: 8.0 s (the radio asked for 34.0 s of pauses)";
+        assert_eq!(copied.as_deref(), Some(lines));
         let _ = std::fs::remove_dir_all(place);
     }
 

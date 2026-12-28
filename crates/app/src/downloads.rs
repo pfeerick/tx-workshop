@@ -384,6 +384,7 @@ mod tests {
         let packs = cx.update(|cx| cx.new(|cx| Packs::new(cx)));
         seed_themes(&place.join("themes"));
         crate::firmwares::tests::seed_firmware(&place.join("firmware"));
+        crate::firmwares::tests::seed_another(&place.join("firmware"));
         let themes = cx.update(|cx| cx.new(Themes::new));
         let shown = packs.clone();
         let window = cx.add_window(|window, cx| {
@@ -433,6 +434,13 @@ mod tests {
 
         click("downloads-Firmware", cx);
         assert!(cx.debug_bounds("use-firmware-0").is_none());
+        // The radios of one release are folded.
+        assert!(cx.debug_bounds("firmware-0").is_none());
+        click("unfold-release-0", cx);
+        click("remove-firmware-1", cx);
+        assert!(cx.debug_bounds("firmware-1").is_none());
+        // One radio needs no folding.
+        assert!(cx.debug_bounds("unfold-release-0").is_none());
         click("remove-firmware-0", cx);
         assert!(cx.debug_bounds("firmware-0").is_none());
         assert!(cx.debug_bounds("look-for-releases").is_some());

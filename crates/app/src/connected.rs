@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use tx_workshop_firmware::{
     Backup, Backups, ConnectedRadio, Error, Firmware, FirmwareFile, OnProgress, Radio, Result,
-    Uf2Drive, WriteError,
+    Timing, Uf2Drive, WriteError,
 };
 use tx_workshop_model::RadioType;
 
@@ -38,6 +38,10 @@ pub trait Connected: Send {
     fn say_which(&mut self, radio: &'static Radio) -> Result<()>;
     fn read(&mut self, progress: OnProgress) -> Result<FirmwareFile>;
     fn write(&mut self, firmware: &Firmware, progress: OnProgress) -> Result<(), WriteError>;
+    /// How long each part of the last reading or writing took, also if it failed.
+    fn timings(&self) -> Vec<Timing> {
+        Vec::new()
+    }
 }
 
 impl Connected for ConnectedRadio {
@@ -63,6 +67,10 @@ impl Connected for ConnectedRadio {
 
     fn write(&mut self, firmware: &Firmware, progress: OnProgress) -> Result<(), WriteError> {
         ConnectedRadio::write(self, firmware, progress)
+    }
+
+    fn timings(&self) -> Vec<Timing> {
+        ConnectedRadio::timings(self).to_vec()
     }
 }
 
@@ -265,6 +273,7 @@ impl Copies {
 pub mod tests {
     use std::ops::ControlFlow;
     use std::sync::Mutex;
+    use std::time::Duration;
 
     use tx_workshop_firmware::{Progress, Stage};
 
@@ -355,6 +364,19 @@ pub mod tests {
                 error,
                 is_changed: true,
             })
+        }
+
+        fn timings(&self) -> Vec<Timing> {
+            let timing = |stage, bytes, seconds, wanted| Timing {
+                stage,
+                bytes,
+                time: Duration::from_secs(seconds),
+                wanted: Duration::from_secs(wanted),
+            };
+            vec![
+                timing(Stage::Comparing, 1_048_576, 3, 0),
+                timing(Stage::Writing, 552_000, 8, 34),
+            ]
         }
     }
 
