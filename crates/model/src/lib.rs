@@ -72,6 +72,7 @@ mod telemetry;
 mod telemetry_screen;
 mod text;
 mod timer;
+mod tone;
 mod trainer;
 mod usb_joystick;
 mod widget;
@@ -174,6 +175,7 @@ pub use timer::{
     COUNTDOWN_STARTS, CountdownSound, MAX_TIMER_START, TIMERS, Timer, TimerEdit, TimerMemory,
     TimerMode,
 };
+pub use tone::Tone;
 pub use trainer::{PPM_DELAYS, PPM_FRAMES, Trainer, TrainerEdit, TrainerMode};
 pub use usb_joystick::{
     ControlAxis, JOYSTICK_BUTTONS, JOYSTICK_CHANNELS, JoystickAxis, JoystickChannel,

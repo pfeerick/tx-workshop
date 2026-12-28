@@ -14,7 +14,9 @@ use crate::radio_control::RadioControl;
 use crate::radio_fields::{File, NOT_SHOWN, VOICES, Which, groups};
 use crate::radios::{Hardware, OtherSettings, RadioType, T15};
 use crate::script_file::ScriptFile;
+use crate::special_function::{Action, Sound};
 use crate::text::{Line, Node, encode, find, in_each, join_lines, parse, split_lines};
+use crate::tone::{SoundSettings, Tone};
 
 /// Settings that can identify a person.
 const PRIVATE: [&str; 2] = ["ownerRegistrationID", "bluetoothName"];
@@ -114,6 +116,7 @@ pub struct RadioSettings {
     board: Option<String>,
     version: Option<String>,
     voice_language: Option<String>,
+    sound: SoundSettings,
     stick_mode: Option<u8>,
     channel_order: Option<u8>,
     hidden_pages: Vec<Page>,
@@ -152,7 +155,7 @@ impl RadioSettings {
             in_each(lines, &nodes, list, setting)
                 .find_map(|(name, value)| (name == control).then_some(value))
         };
-        let text = |key| file.get(key).filter(|value| !value.is_empty());
+        let text = |key: &str| file.get(key).filter(|value| !value.is_empty());
         let has_port_for =
             |purpose| in_each(lines, &nodes, "serialPort", "mode").any(|(_, mode)| mode == purpose);
         let is_on = |key| text(key).as_deref() == Some("1");
@@ -166,6 +169,7 @@ impl RadioSettings {
             board: text("board"),
             version: text("semver"),
             voice_language: text("ttsLanguage"),
+            sound: SoundSettings::read(text),
             stick_mode: text("stickMode")
                 .and_then(|mode| mode.parse().ok())
                 .filter(|mode| *mode < 4),
@@ -280,6 +284,18 @@ impl RadioSettings {
         let mut known = VOICES.iter();
         let known = known.find(|(code, _)| *code == language);
         known.map_or("en", |(code, _)| code)
+    }
+
+    /// The tones of one of the radio's own sounds, with the pitch and length that
+    /// the settings give them.
+    pub fn tones(&self, sound: Sound) -> Vec<Tone> {
+        sound.tones().map(|tone| self.sound.apply(tone)).collect()
+    }
+
+    /// Whether a radio with these settings plays nothing for this action,
+    /// because its sounds are turned off.
+    pub fn silences(&self, action: &Action) -> bool {
+        self.sound.silences(action)
     }
 
     /// What the sticks control, from 0 for mode 1 to 3 for mode 4.

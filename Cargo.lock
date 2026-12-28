@@ -7531,6 +7531,7 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "tempfile",
+ "tx-workshop-model",
  "tx-workshop-simulator",
 ]
 
