@@ -13,7 +13,6 @@ use crate::radio_file::RadioFile;
 use crate::radios::RadioType;
 use crate::script_file::ScriptFile;
 use crate::storage::read_settled;
-use crate::telemetry_screen::MAX_TELEMETRY_SCRIPT_BYTES;
 use crate::widget::WidgetTypes;
 
 /// The radio's own index of models. It isn't a model.
@@ -196,31 +195,6 @@ impl Card {
         let name = settings.find(|setting| setting.key == "selectedTheme");
         let own = name.and_then(|name| themes.find(|(own, _)| *own == name.value));
         own.map_or_else(ThemeColours::default, |(_, colours)| colours)
-    }
-
-    /// The names of the scripts that a telemetry screen can have, without their
-    /// extension.
-    pub fn telemetry_scripts(&self) -> Vec<String> {
-        let folder = self.folder.join("SCRIPTS").join("TELEMETRY");
-        let files = fs::read_dir(folder).into_iter().flatten().flatten();
-        let mut names: Vec<_> = files
-            .filter(|file| file.path().is_file())
-            .filter_map(|file| {
-                let name = file.file_name().into_string().ok()?;
-                let (name, extension) = name.rsplit_once('.')?;
-                let is_script =
-                    extension.eq_ignore_ascii_case("lua") || extension.eq_ignore_ascii_case("luac");
-                // macOS adds files that start with a dot to SD cards.
-                let is_good = is_script
-                    && !name.starts_with('.')
-                    && (1..=MAX_TELEMETRY_SCRIPT_BYTES).contains(&name.len());
-                is_good.then(|| name.to_owned())
-            })
-            .collect();
-        names.sort_by_cached_key(|name| name.to_ascii_lowercase());
-        // The radio keeps the form that it runs next to the script itself.
-        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-        names
     }
 
     pub(crate) fn models_folder(&self) -> PathBuf {

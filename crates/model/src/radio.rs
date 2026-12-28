@@ -11,7 +11,7 @@ use crate::model_list::LabelMatch;
 use crate::names::{Source, SourceKind, SourceNames};
 use crate::page::Page;
 use crate::radio_control::RadioControl;
-use crate::radio_fields::{File, NOT_SHOWN, Which, groups};
+use crate::radio_fields::{File, NOT_SHOWN, VOICES, Which, groups};
 use crate::radios::{Hardware, OtherSettings, RadioType, T15};
 use crate::script_file::ScriptFile;
 use crate::text::{Line, Node, encode, find, in_each, join_lines, parse, split_lines};
@@ -271,6 +271,15 @@ impl RadioSettings {
     /// is none, or if it doesn't know it.
     pub fn voice_language(&self) -> Option<&str> {
         self.voice_language.as_deref()
+    }
+
+    /// The folder in `SOUNDS` with the voice that the radio speaks with, which also
+    /// has the person's own tracks.
+    pub fn voice_folder(&self) -> &'static str {
+        let language = self.voice_language().unwrap_or("en");
+        let mut known = VOICES.iter();
+        let known = known.find(|(code, _)| *code == language);
+        known.map_or("en", |(code, _)| code)
     }
 
     /// What the sticks control, from 0 for mode 1 to 3 for mode 4.

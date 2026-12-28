@@ -3,8 +3,6 @@
 //! The files in these tests were written by hand from the specification. None
 //! comes from a radio or a simulator.
 
-use std::fs;
-
 use tx_workshop_model::*;
 
 const MODEL: &str = r#"semver: 3.1.0
@@ -205,26 +203,4 @@ fn restores_what_the_radio_loses() {
         saved.restore_lost_settings(&sent, &GX12);
         assert_eq!(saved.differences(&sent), [Part::TelemetryScreens], "{from}");
     }
-}
-
-#[test]
-fn finds_the_scripts_on_a_card() {
-    let folder = std::env::temp_dir().join(format!("txw-{}-telemetry", std::process::id()));
-    let scripts = folder.join("SCRIPTS/TELEMETRY");
-    fs::create_dir_all(&scripts).unwrap();
-    fs::create_dir_all(folder.join("RADIO")).unwrap();
-    fs::write(folder.join("RADIO/radio.yml"), "board: gx12\n").unwrap();
-    for name in [
-        "map.lua",
-        "map.luac",
-        "toolong.lua",
-        "._a.lua",
-        "notes.txt",
-        "Cell.LUAC",
-    ] {
-        fs::write(scripts.join(name), "return {}").unwrap();
-    }
-    let found = Card::open(&folder).unwrap().telemetry_scripts();
-    fs::remove_dir_all(&folder).unwrap();
-    assert_eq!(found, ["Cell", "map"]);
 }

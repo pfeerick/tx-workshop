@@ -2,6 +2,7 @@
 
 //! A model's name and labels, and what applies to the whole model.
 
+use crate::card_file::FileKind;
 use crate::codes::codes;
 use crate::error::Error;
 use crate::item::{check_name, normal_number};
@@ -92,6 +93,9 @@ const THROTTLE_TRIMS: [Stick; 4] = [
 #[non_exhaustive]
 pub struct ModelSetup {
     pub name: String,
+    /// The file in the card's `IMAGES`, or empty. Radios with colour want its
+    /// extension too. See [`FileKind::Picture`].
+    pub picture: String,
     /// The labels that the radio's list of models has it under, in the order of
     /// the file. See [`ModelList`](crate::ModelList).
     pub labels: Vec<String>,
@@ -132,6 +136,8 @@ impl ModelSetup {
         let beeps = get(&CENTER_BEEPS, &[]).parse().unwrap_or(0_u32);
         ModelSetup {
             name: get(&HEADER, &["name"]),
+            // Older files fill a short name up with these.
+            picture: get(&HEADER, &["bitmap"]).trim_end_matches('\0').to_owned(),
             labels,
             trim_step: TrimStep::parse(&or_zero(&TRIM_STEP)),
             trim_display: TrimDisplay::parse(&or_zero(&TRIM_DISPLAY)),
@@ -182,6 +188,9 @@ pub fn throttle_source_choices(hardware: &Hardware) -> Vec<Source> {
 pub enum SetupEdit {
     /// Up to [`RadioType::model_name_bytes`] letters.
     Name(String),
+    /// One of the names in the card's [`FileList`](crate::FileList), or empty for
+    /// none. Fails if [`RadioType::has_model_pictures`] says no.
+    Picture(String),
     /// Whether the model has a label. The radio adds one that it doesn't know
     /// yet to its list. Fails if [`label_fits`](crate::label_fits) says no. Check
     /// a name that a person typed with [`LabelLanguage`](crate::LabelLanguage).
@@ -226,6 +235,24 @@ impl SetupEdit {
                     )?;
                 }
                 (&HEADER, vec!["name".to_owned()], name.clone(), same)
+            }
+            SetupEdit::Picture(picture) => {
+                let same = *picture == now.picture;
+                let is_good = picture.is_empty() || FileKind::Picture.allows(picture, radio);
+                if !same && !is_good {
+                    return Err(Error::BadValue(match radio.has_model_pictures() {
+                        false => "this radio doesn't show a model's picture",
+                        true if radio.has_colour_screen => {
+                            "a picture needs a name of up to 14 unaccented letters, digits and \
+                             symbols, which ends in .png, .bmp, .jpg or .jpeg"
+                        }
+                        true => {
+                            "a picture needs a name of up to 10 unaccented letters, digits and \
+                             symbols, without .bmp at the end"
+                        }
+                    }));
+                }
+                (&HEADER, vec!["bitmap".to_owned()], picture.clone(), same)
             }
             SetupEdit::TrimStep(step) => {
                 let same = Some(*step) == now.trim_step;
@@ -300,6 +327,11 @@ pub(crate) fn is_header_after_saving(
         // Radios without colour leave these out, also if the file had them. The
         // others save only the labels that they have room for.
         "labels" | "bitmap" if !saved.entries().iter().any(|entry| entry == setting) => true,
+        "bitmap" => {
+            let mut picture = sent.get(&["bitmap"]);
+            shorten(&mut picture, radio.picture_name_bytes());
+            picture == saved.get(&["bitmap"])
+        }
         "labels" => {
             let [sent, saved] = [sent, saved].map(|header| header.reader().bytes(&["labels"]));
             labels::read(&sent) == labels::read(&saved)
