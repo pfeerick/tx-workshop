@@ -262,6 +262,7 @@ fn deletes_a_model_so_that_it_can_come_back() {
 fn some_radios_number_their_models() {
     let (card, folder) = Folder::new("numbered");
     let settings = RADIO.replace("currModelFilename: \"model1.yml\"", "currModel: 0");
+    let settings = settings.replace("board: t15", "board: gx12");
     folder.write("../RADIO/radio.yml", &settings);
     for number in ["1", "2", "5"] {
         fs::remove_file(folder.path(&format!("model{number}.yml"))).unwrap();
