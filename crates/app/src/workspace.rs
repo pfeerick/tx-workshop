@@ -3423,17 +3423,44 @@ pub(crate) mod tests {
         assert!(cx.debug_bounds("radio-labelMultiMode").is_some());
         assert!(cx.debug_bounds("radio-currModelFilename").is_none());
 
-        // Choosing with the keyboard, in the list that this section has.
+        // A slider, with the mouse and then the keyboard.
         show(&main, Screen::Settings, cx);
         assert_eq!(names(cx), "");
         click("section-Sound", cx);
-        let list = cx.debug_bounds("radio-speakerVolume").unwrap();
-        let place = gpui::point(list.left() + px(30.), list.center().y);
-        cx.simulate_click(place, Modifiers::none());
+        let volume = |cx: &mut VisualTestContext| {
+            radio.read_with(cx, |radio, _| {
+                let path = ["speakerVolume"];
+                radio.settings().setting(&path).unwrap().value.clone()
+            })
+        };
+        let slider = cx.debug_bounds("radio-speakerVolume").unwrap();
+        let at = |x: f32| gpui::point(slider.left() + px(x), slider.center().y);
+        let left = gpui::MouseButton::Left;
+        cx.simulate_mouse_down(at(120.), left, Modifiers::none());
+        cx.simulate_mouse_move(at(140.), left, Modifiers::none());
+        cx.simulate_mouse_move(at(239.), left, Modifiers::none());
         cx.run_until_parked();
-        cx.simulate_keystrokes("down enter");
+        assert_eq!(volume(cx), "9 of 23", "until the slider is let go");
+        cx.simulate_mouse_up(at(239.), left, Modifiers::none());
         cx.run_until_parked();
+        assert_eq!(volume(cx), "23 of 23");
+        // The line above that names the changes has moved it.
+        let slider = cx.debug_bounds("radio-speakerVolume").unwrap();
+        let start = gpui::point(slider.left() + px(1.), slider.center().y);
+        cx.simulate_click(start, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(volume(cx), "0 of 23");
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert_eq!(volume(cx), "2 of 23");
         assert_eq!(names(cx), "Sound (Volume)");
+        // The file has it, but the radio has no menu for it.
+        let titles = main.read_with(cx, |main, cx| {
+            main.open.as_ref().unwrap().settings_page.read(cx).titles()
+        });
+        assert!(titles.iter().all(|(_, title)| *title != "Other settings"));
         click("discard-radio-settings", cx);
         assert_eq!(names(cx), "");
         click("section-Sound", cx);

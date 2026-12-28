@@ -11,7 +11,7 @@ use crate::model_list::LabelMatch;
 use crate::names::{Source, SourceKind, SourceNames};
 use crate::page::Page;
 use crate::radio_control::RadioControl;
-use crate::radio_fields::{File, Which, groups};
+use crate::radio_fields::{File, NOT_SHOWN, Which, groups};
 use crate::radios::{Hardware, OtherSettings, RadioType, T15};
 use crate::script_file::ScriptFile;
 use crate::text::{Line, Node, encode, find, in_each, join_lines, parse, split_lines};
@@ -46,6 +46,9 @@ pub struct Setting {
     pub control: Option<RadioControl>,
     /// What to tell a person before they change it.
     pub caution: Option<&'static str>,
+    /// Whether this type of radio has the setting in its menus. Many files have
+    /// others, which the radio ignores.
+    pub(crate) is_on_radio: bool,
 }
 
 impl Setting {
@@ -82,9 +85,30 @@ pub struct SettingGroup {
     pub settings: Vec<Setting>,
 }
 
+/// Leaves out what the radio doesn't show, as far as that is known.
+fn shown(groups: &[SettingGroup], knows_radio: bool) -> Vec<SettingGroup> {
+    fn prune(settings: &mut Vec<Setting>) {
+        settings.retain_mut(|setting| {
+            let had_some = !setting.children.is_empty();
+            prune(&mut setting.children);
+            setting.is_on_radio && !(had_some && setting.children.is_empty())
+        });
+    }
+    let mut groups = groups.to_vec();
+    groups.retain(|group| group.page != NOT_SHOWN);
+    if knows_radio {
+        for group in &mut groups {
+            prune(&mut group.settings);
+        }
+    }
+    groups.retain(|group| !group.settings.is_empty());
+    groups
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RadioSettings {
     groups: Vec<SettingGroup>,
+    shown: Vec<SettingGroup>,
     selected_model: Option<String>,
     numbers_models: bool,
     board: Option<String>,
@@ -114,6 +138,7 @@ impl RadioSettings {
         let nodes = parse(lines);
         let board = find(&nodes, "board").map(|node| node.text(lines));
         let radio = board.as_deref().and_then(RadioType::for_board);
+        let is_known = board.is_none() || radio.is_some();
         // Closer than nothing for a radio that the app doesn't know.
         let radio = radio.unwrap_or(&T15);
         let names = given_names(radio, lines, &nodes);
@@ -131,8 +156,10 @@ impl RadioSettings {
         let has_port_for =
             |purpose| in_each(lines, &nodes, "serialPort", "mode").any(|(_, mode)| mode == purpose);
         let is_on = |key| text(key).as_deref() == Some("1");
+        let groups = groups(&file, which, can_edit);
         RadioSettings {
-            groups: groups(&file, which, can_edit),
+            shown: shown(&groups, is_known),
+            groups,
             selected_model: text("currModelFilename")
                 .or_else(|| text(MODEL_NUMBER)?.parse().ok().map(numbered_model)),
             numbers_models: text("currModelFilename").is_none() && text(MODEL_NUMBER).is_some(),
@@ -180,6 +207,12 @@ impl RadioSettings {
     /// From a [`RadioFile`](crate::RadioFile), also those that can be added.
     pub fn groups(&self) -> &[SettingGroup] {
         &self.groups
+    }
+
+    /// The same without those that the radio has no place for in its menus. They
+    /// stay in the file as they are.
+    pub fn shown_groups(&self) -> &[SettingGroup] {
+        &self.shown
     }
 
     /// The setting with this [`path`](Setting::path), if there is one.

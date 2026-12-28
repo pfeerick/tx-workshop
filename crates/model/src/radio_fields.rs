@@ -282,6 +282,8 @@ fn is_button(key: &str) -> bool {
     matches!(Source::parse(key).kind, SourceKind::Button(_))
 }
 
+/// For settings that aren't in the radio's menus, or not that this library knows.
+pub(crate) const NOT_SHOWN: &str = "Not shown on the radio";
 const RADIO_SETUP: &str = "Radio setup";
 const HARDWARE: &str = "Hardware";
 
@@ -792,6 +794,11 @@ const GROUPS: &[(&str, &str, Contents)] = &[
         )]),
     ),
     (
+        "Themes",
+        "Theme",
+        Settings(&[("selectedTheme", "Theme", AS_WRITTEN)]),
+    ),
+    (
         HARDWARE,
         "Battery and filter",
         Settings(&[
@@ -890,7 +897,6 @@ const GROUPS: &[(&str, &str, Contents)] = &[
         ]),
     ),
     (HARDWARE, "Serial port", Inside(&["serialPort"], any)),
-    (HARDWARE, "Calibration", Inside(&["calib"], any)),
     (HARDWARE, "Axis", Inside(&["sticksConfig"], any)),
     (
         HARDWARE,
@@ -940,11 +946,6 @@ const GROUPS: &[(&str, &str, Contents)] = &[
     ),
     (
         "Other menus",
-        "Themes",
-        Settings(&[("selectedTheme", "Theme", AS_WRITTEN)]),
-    ),
-    (
-        "Other menus",
         "Statistics",
         Settings(&[(
             "globalTimer",
@@ -960,6 +961,8 @@ const GROUPS: &[(&str, &str, Contents)] = &[
             ("semver", "Firmware version", AS_WRITTEN),
         ]),
     ),
+    // The radio measures these itself.
+    (NOT_SHOWN, "Calibration", Inside(&["calib"], any)),
 ];
 
 fn on_or_off(text: &str) -> Option<String> {
@@ -997,7 +1000,7 @@ fn is_offered(file: &File, key: &str) -> bool {
         "backlightBright" => !matches!(radio.screen_brightness(), Screen::Oled(..)),
         "pwrOnSpeed" | "disableMemoryWarning" => !radio.has_colour_screen,
         "pwrOffSpeed" => radio.has_power_off_delay(),
-        "bluetoothMode" => radio.has_bluetooth(),
+        "bluetoothMode" | "bluetoothName" => radio.has_bluetooth(),
         "antennaMode" => radio.sets_antenna(),
         "internalModule" => !radio.internal_modules().is_empty(),
         "internalModuleBaudrate" => {
@@ -1474,6 +1477,7 @@ impl Fields<'_> {
             path: vec![key.to_owned()],
             caution: control.as_ref().and_then(|_| caution(&[key])),
             control,
+            is_on_radio: is_offered(file, key),
         })
     }
 
@@ -1513,6 +1517,7 @@ impl Fields<'_> {
                 }
             }
         }
+        let known = entries(self.file.radio, path);
         let settings = keys.into_iter().map(|(key, node)| {
             let below: Vec<_> = path.iter().copied().chain([key.as_str()]).collect();
             let field = own.iter().find(|(own, ..)| *own == key);
@@ -1530,6 +1535,7 @@ impl Fields<'_> {
                     path: below.iter().map(|key| (*key).to_owned()).collect(),
                     control: None,
                     caution: None,
+                    is_on_radio: known.is_empty() || known.contains(&key),
                     key,
                 },
             }
@@ -1572,6 +1578,7 @@ impl Fields<'_> {
             path: path.iter().map(|key| (*key).to_owned()).collect(),
             caution: control.as_ref().and_then(|_| caution(path)),
             control,
+            is_on_radio: true,
         }
     }
 }
@@ -1626,7 +1633,7 @@ pub(crate) fn groups(
         }
     }
     groups.push(SettingGroup {
-        page: "Not shown on the radio",
+        page: NOT_SHOWN,
         title: "Other settings",
         settings: other,
     });
