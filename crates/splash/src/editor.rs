@@ -3,6 +3,7 @@
 //! Draws on a start-up picture.
 
 use crate::picture::{Format, Picture};
+use crate::text::Text;
 
 /// How many changes can be undone.
 const MOST_STEPS: usize = 200;
@@ -52,9 +53,15 @@ pub struct Editor {
     stroke: Option<Stroke>,
 }
 
-/// From pressing the mouse to letting go of it.
+/// From pressing the mouse to letting go of it, or while a text gets its place.
 struct Stroke {
     before: Picture,
+    /// `None` for a text.
+    line: Option<Line>,
+}
+
+#[derive(Clone, Copy)]
+struct Line {
     tool: Tool,
     start: (i32, i32),
     last: (i32, i32),
@@ -84,9 +91,11 @@ impl Editor {
         self.release();
         self.stroke = Some(Stroke {
             before: self.picture.clone(),
-            tool,
-            start: (x, y),
-            last: (x, y),
+            line: Some(Line {
+                tool,
+                start: (x, y),
+                last: (x, y),
+            }),
         });
         match tool.shape {
             Shape::Fill => fill(&mut self.picture, (x, y), tool.shade),
@@ -99,8 +108,11 @@ impl Editor {
         let Some(stroke) = &mut self.stroke else {
             return;
         };
-        let last = std::mem::replace(&mut stroke.last, (x, y));
-        let Stroke { tool, start, .. } = *stroke;
+        let Some(drawn) = &mut stroke.line else {
+            return;
+        };
+        let Line { tool, start, last } = *drawn;
+        drawn.last = (x, y);
         if !matches!(tool.shape, Shape::Pencil | Shape::Fill) {
             self.picture.clone_from(&stroke.before);
         }
@@ -118,6 +130,27 @@ impl Editor {
             Shape::Box => area(picture, tool.shade, start, (x, y)),
             Shape::Fill => {}
         }
+    }
+
+    /// Shows a text, with the upper left corner of its first capital letter at this
+    /// place. Until [`release`](Editor::release), each call takes the place of the
+    /// one before, so call it after each change of the text and while the mouse
+    /// moves it.
+    ///
+    /// Like drawing, it ends with [`release`](Editor::release), or
+    /// [`cancel`](Editor::cancel) takes it back.
+    pub fn write(&mut self, text: &Text, x: i32, y: i32) {
+        match &self.stroke {
+            Some(Stroke { before, line: None }) => self.picture.clone_from(before),
+            _ => {
+                self.release();
+                self.stroke = Some(Stroke {
+                    before: self.picture.clone(),
+                    line: None,
+                });
+            }
+        }
+        text.draw(&mut self.picture, x, y);
     }
 
     /// Ends drawing, which makes it one step to undo.
@@ -288,6 +321,56 @@ mod tests {
         );
         editor.undo();
         assert_eq!(*editor.picture(), *blank(5, 4).picture());
+        assert!(!editor.can_undo());
+    }
+
+    #[test]
+    fn a_text_can_be_moved_until_it_is_released() {
+        let mut editor = blank(40, 20);
+        let mut text = Text {
+            words: "H".to_owned(),
+            height: 10,
+            is_bold: false,
+            shade: 1,
+            has_edge: false,
+        };
+        editor.press(tool(Shape::Pencil), 0, 0);
+        editor.write(&text, 2, 2);
+        editor.write(&text, 20, 5);
+        assert_eq!(editor.picture().dot(2, 2), Some(0));
+        assert_eq!(editor.picture().dot(20, 5), Some(1));
+        assert!(editor.can_undo() && !editor.can_redo());
+        // The mouse doesn't draw meanwhile.
+        editor.drag(30, 0);
+        assert_eq!(editor.picture().dot(30, 0), Some(0));
+        editor.release();
+        let written = editor.picture().clone();
+
+        // Another one, which ends when something else starts.
+        editor.write(&text, 2, 2);
+        editor.press(tool(Shape::Pencil), 39, 19);
+        editor.release();
+        editor.undo();
+        assert_eq!(editor.picture().dot(2, 2), Some(1));
+        editor.undo();
+        assert_eq!(*editor.picture(), written);
+
+        // It leaves no step if nothing was written, or if it was taken back.
+        editor.write(&text, 2, 2);
+        text.words.clear();
+        editor.write(&text, 2, 2);
+        editor.release();
+        assert!(editor.can_redo());
+        text.words.push('H');
+        editor.write(&text, 2, 2);
+        editor.undo();
+        assert_eq!(*editor.picture(), written);
+        assert!(editor.can_redo());
+        // The text, and before it the dot of the pencil.
+        editor.undo();
+        assert_eq!(editor.picture().dot(0, 0), Some(1));
+        editor.undo();
+        assert_eq!(*editor.picture(), *blank(40, 20).picture());
         assert!(!editor.can_undo());
     }
 
