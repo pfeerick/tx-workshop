@@ -9,12 +9,13 @@ use crate::error::Error;
 use crate::labels::LabelLanguage;
 use crate::model::Model;
 use crate::model_list::Index;
-use crate::on_card::{self, OnCard};
+use crate::on_card::OnCard;
 use crate::radio::{self, RadioSettings};
 use crate::radio_file::RadioFile;
 use crate::radios::RadioType;
 use crate::script_file::ScriptFile;
 use crate::storage::read_settled;
+use crate::theme::theme_colours;
 use crate::widget::WidgetTypes;
 
 /// The radio's own index of models. It isn't a model.
@@ -101,9 +102,15 @@ impl Card {
     /// changing.
     pub fn radio_file(&self) -> Result<RadioFile, Error> {
         let mut file = RadioFile::open(self.settings_path())?;
+        self.update_choices(&mut file);
+        Ok(file)
+    }
+
+    /// Lets the settings name what is on the card now, such as a new theme,
+    /// without reading the file again. Changes that aren't saved stay.
+    pub fn update_choices(&self, file: &mut RadioFile) {
         file.script_files = ScriptFile::read_all(&self.folder);
         file.on_card = Some(Arc::new(OnCard::read(self)));
-        Ok(file)
     }
 
     /// Gives a simulated radio these settings, saved or not. The model that this
@@ -186,10 +193,7 @@ impl Card {
     /// The colours of the theme that the radio's settings name. They are those
     /// of the radio's own theme if the card doesn't have that one.
     pub fn theme_colours(&self, settings: &RadioSettings) -> ThemeColours {
-        let mut themes = on_card::themes(&self.folder).into_iter();
-        let name = settings.setting(&["selectedTheme"]);
-        let own = name.and_then(|name| themes.find(|(own, _)| *own == name.value));
-        own.map_or_else(ThemeColours::default, |(_, colours)| colours)
+        theme_colours(&self.folder, settings.selected_theme())
     }
 
     pub(crate) fn models_folder(&self) -> PathBuf {

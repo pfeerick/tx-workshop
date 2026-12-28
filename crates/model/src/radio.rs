@@ -17,6 +17,7 @@ use crate::radios::{Hardware, OtherSettings, RadioType, T15};
 use crate::script_file::ScriptFile;
 use crate::special_function::{Action, Sound};
 use crate::text::{Line, Node, encode, find, in_each, join_lines, parse, split_lines};
+use crate::theme::theme_in_use;
 use crate::tone::{SoundSettings, Tone};
 
 /// Settings that can identify a person.
@@ -136,6 +137,7 @@ pub struct RadioSettings {
     groups: Vec<SettingGroup>,
     shown: Vec<SettingGroup>,
     selected_model: Option<String>,
+    selected_theme: String,
     numbers_models: bool,
     board: Option<String>,
     version: Option<String>,
@@ -197,6 +199,7 @@ impl RadioSettings {
                 }
                 false => text("currModelFilename"),
             },
+            selected_theme: theme_in_use(&text("selectedTheme").unwrap_or_default()).to_owned(),
             numbers_models,
             board: text("board"),
             version: text("semver"),
@@ -284,6 +287,12 @@ impl RadioSettings {
     /// The selected model's file name, such as `model1.yml`.
     pub fn selected_model(&self) -> Option<&str> {
         self.selected_model.as_deref()
+    }
+
+    /// The name of the theme that the radio looks for on its card. It uses its own
+    /// one if the card doesn't have that.
+    pub fn selected_theme(&self) -> &str {
+        &self.selected_theme
     }
 
     /// Whether the radio knows its models by a number from 0 to 59, which is
