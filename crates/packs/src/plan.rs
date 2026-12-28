@@ -461,6 +461,15 @@ mod tests {
                     folders.push(path);
                     continue;
                 }
+                if path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("._")
+                {
+                    // macOS makes these for its own notes on a card.
+                    continue;
+                }
                 let name = path.strip_prefix(folder).unwrap().to_str().unwrap();
                 let text = fs::read_to_string(&path).unwrap();
                 found.insert(name.replace('\\', "/"), text);
