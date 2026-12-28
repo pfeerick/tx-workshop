@@ -156,6 +156,7 @@ fn form(document: &Document, number: u8) -> Layout {
         ));
         return Layout {
             picture: None,
+            notice: None,
             conflict: None,
             rows,
             notes,
@@ -223,6 +224,7 @@ fn form(document: &Document, number: u8) -> Layout {
     ];
     Layout {
         picture: None,
+        notice: None,
         conflict: None,
         rows,
         notes,

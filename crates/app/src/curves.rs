@@ -195,6 +195,7 @@ fn form(document: &Document, number: u8) -> Layout {
     let shown = curve.clone();
     Layout {
         picture: None,
+        notice: None,
         conflict: None,
         rows,
         notes,

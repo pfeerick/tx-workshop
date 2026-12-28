@@ -129,6 +129,7 @@ fn form(document: &Document, number: u8) -> Layout {
     rows.extend(form::side_by_side(trims, 2));
     Layout {
         picture: None,
+        notice: None,
         conflict: None,
         rows,
         notes: vec![

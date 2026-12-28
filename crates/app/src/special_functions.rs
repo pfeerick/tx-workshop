@@ -7,15 +7,15 @@ use std::rc::Rc;
 use tx_workshop_model::{
     Action, Adjustment, CHANNELS, FileKind, MAX_HAPTIC_PATTERN, Model, Module, Part, PlainAction,
     Reading, Repeat, ResetTarget, Sound, Source, SourceKind, SpecialFunction, SpecialFunctionEdit,
-    TrainerControl,
+    TelemetryScreen, TrainerControl,
 };
 
+use crate::describe;
 use crate::describe::buttons;
 use crate::describe::special_functions::{
     action, format_of, function_label, is_known, module, repeat, repeat_of, reset_target, sound,
     summary, timer, trainer, variable,
 };
-use crate::describe::{self};
 use crate::document::Document;
 use crate::entry_form::{self, Control, Layout};
 use crate::entry_table::{Page, Row};
@@ -109,6 +109,18 @@ fn warnings(special: &SpecialFunction, document: &Document) -> Vec<String> {
     let sources: Vec<_> = source.into_iter().collect();
     let missing = describe::missing(&sources, &[&special.switch], model.radio);
     warnings.extend(form::missing(&missing, model.radio));
+    if let Action::ShowScreen { screen, .. } = action
+        && !document.is_global()
+        && !model.radio.has_colour_screen
+        && let Some(index) = screen.checked_sub(1)
+    {
+        let screens = document.model().telemetry_screens(model.radio);
+        if screens.get(usize::from(index)) == Some(&TelemetryScreen::None) {
+            warnings.push(format!(
+                "Telemetry screen {screen} isn't set up, so the radio won't show it."
+            ));
+        }
+    }
     warnings
 }
 
@@ -324,6 +336,7 @@ fn form(document: &Document, number: u8) -> Layout {
     notes.extend(warnings(special, document));
     Layout {
         picture: None,
+        notice: None,
         conflict: None,
         rows,
         notes,
@@ -766,5 +779,24 @@ mod tests {
         assert!(own.iter().all(|name| has(&gx12, name)), "{gx12:?}");
         assert!(!own.iter().any(|name| has(&t15, name)), "{t15:?}");
         assert!(!has(&gx12, "No Touch"));
+    }
+
+    #[test]
+    fn says_if_a_telemetry_screen_is_not_set_up() {
+        let settings = RadioSettings::from_bytes(b"board: gx12\n");
+        let text = "semver: 3.1.0\nscreens:\n   0:\n      type: VALUES\ncustomFn:\n   0:\n      \
+                    swtch: SA2\n      func: SET_SCREEN\n      def: \"1,1x\"\n   1:\n      swtch: \
+                    SA2\n      func: SET_SCREEN\n      def: \"2,1x\"\n   2:\n      swtch: SA2\n      \
+                    func: SET_SCREEN\n      def: \"0,1x\"\n";
+        let model = Model::from_bytes("model00.yml", text.into());
+        let warnings = |document: Document| -> Vec<String> {
+            let rows = rows(&document).into_iter().take(3);
+            rows.map(|row| row.warnings.concat()).collect()
+        };
+        let own = warnings(Document::new(model.clone(), &settings));
+        assert!(own[1].contains("Telemetry screen 2 isn't"), "{own:?}");
+        assert!(own[0].is_empty() && own[2].is_empty(), "{own:?}");
+        let global = warnings(Document::of_global_functions(model, &settings));
+        assert!(global.concat().is_empty(), "{global:?}");
     }
 }

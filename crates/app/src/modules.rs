@@ -6,9 +6,9 @@
 use std::rc::Rc;
 
 use tx_workshop_model::{
-    Error, FailsafeMode, FailsafePosition, MAX_FAILSAFE_POSITION, Model, Module, ModuleEdit,
-    ModuleKind, ModuleSetting, ModuleSetup, MultiProtocol, PPM_DELAYS, PPM_FRAMES, Part,
-    ProtocolOption, SettingValues, Switch, SwitchKind, TrainerEdit, TrainerMode,
+    Error, FailsafeMode, FailsafePosition, MAX_FAILSAFE_POSITION, MAX_REGISTRATION_ID_BYTES, Model,
+    Module, ModuleEdit, ModuleKind, ModuleSetting, ModuleSetup, MultiProtocol, PPM_DELAYS,
+    PPM_FRAMES, Part, ProtocolOption, SettingValues, Switch, SwitchKind, TrainerEdit, TrainerMode,
 };
 
 use crate::describe::Described;
@@ -17,7 +17,7 @@ use crate::describe::modules::{
     kind_label, number, parts, pulse, summaries, tenths, titles, trainer_label,
 };
 use crate::document::Document;
-use crate::entry_form::{Control, Layout};
+use crate::entry_form::{Action, Control, Layout};
 use crate::entry_table::{Page, Row};
 use crate::form::{self, Choice, whole_number};
 use crate::percent;
@@ -106,7 +106,21 @@ fn warnings(setup: &ModuleSetup, document: &Document) -> Vec<String> {
     if setup.module_type().is_some() && setup.first_channel.saturating_add(setup.channels) > 32 {
         warnings.push("Its last channel is past CH32.".into());
     }
+    warnings.extend(other_id(setup, document));
     warnings
+}
+
+/// Says so if the model registers receivers with another ID than the radio's.
+fn other_id(setup: &ModuleSetup, document: &Document) -> Option<String> {
+    let (model, settings) = (document.model(), document.settings());
+    let differs = setup.registers_receivers() && model.has_other_registration_id(settings);
+    let (own, radio) = (model.registration_id()?, settings.owner_id()?);
+    differs.then(|| {
+        format!(
+            "The radio's owner ID is {radio}. That's fine if this model's receivers were \
+             registered with {own}."
+        )
+    })
 }
 
 fn rows(document: &Document) -> Vec<Row> {
@@ -291,6 +305,44 @@ fn module_form(setup: &ModuleSetup, document: &Document) -> Layout {
             _ => "Failsafe is what the receiver does when the signal is lost.".into(),
         });
     }
+    let mut buttons = Vec::new();
+    if setup.registers_receivers() {
+        let own = document.model().registration_id();
+        let owner = document.settings().owner_id();
+        if own.is_none() {
+            notes.push(match &owner {
+                Some(owner) => format!(
+                    "The model has no registration ID yet, so the radio gives it its own, {owner}."
+                ),
+                None => {
+                    "The model has no registration ID yet, so the radio gives it its own.".into()
+                }
+            });
+        }
+        let id = own.clone().unwrap_or_default();
+        link.push(
+            Control::name("Registration ID", &id, MAX_REGISTRATION_ID_BYTES, |id| {
+                move |model: &mut Model| model.set_registration_id(&id)
+            })
+            .medium(),
+        );
+        notes.push(
+            "The radio registers and binds receivers with the registration ID. Receivers that were \
+             registered with another one may have to be registered again first."
+                .into(),
+        );
+        if let Some(owner) = owner.filter(|owner| own.as_ref() != Some(owner)) {
+            buttons.push(Action::new(
+                "Use the radio's ID",
+                "Gives the model the owner ID of the radio.",
+                false,
+                move || {
+                    let owner = owner.clone();
+                    move |model: &mut Model| model.set_registration_id(&owner)
+                },
+            ));
+        }
+    }
     if !setup.registered_receivers.is_empty() {
         let receivers = setup.registered_receivers.join(", ");
         notes.push(format!("Registered receivers: {receivers}."));
@@ -304,6 +356,8 @@ fn module_form(setup: &ModuleSetup, document: &Document) -> Layout {
     Layout {
         rows,
         notes,
+        buttons,
+        notice: other_id(setup, document),
         ..Layout::default()
     }
 }
@@ -594,5 +648,38 @@ mod tests {
         assert_eq!(frame(0), "22.5 ms");
         assert_eq!(frame(-31), "7 ms");
         assert_eq!(pulse(-4), "100 µs");
+    }
+
+    #[test]
+    fn shows_the_id_that_receivers_know() {
+        let model = |id: &str| {
+            let text = format!(
+                "semver: 3.1.0\nheader:\n   name: \"Wing\"\nmoduleData:\n   1:\n      \
+                 type: TYPE_R9M_PXX2\n{id}"
+            );
+            let settings = b"board: tx16s\nownerRegistrationID: \"EXAMPLE1\"\n";
+            let model = Model::from_bytes("model1.yml", text.into_bytes());
+            Document::new(model, &RadioSettings::from_bytes(settings))
+        };
+        let shown = |document: &Document| {
+            let layout = form(document, EXTERNAL);
+            let warnings = rows(document).remove(1).warnings;
+            // Also on the row, where the form isn't open.
+            assert!(layout.notice.iter().all(|notice| warnings.contains(notice)));
+            (layout.notice, layout.notes.join(" "), layout.buttons.len())
+        };
+        let (notice, notes, buttons) = shown(&model(""));
+        assert!(notice.is_none() && buttons == 1);
+        assert!(notes.contains("gives it its own, EXAMPLE1."), "{notes}");
+        let mut other = model("modelRegistrationID: \"EXAMPLE2\"\n");
+        let (notice, _, buttons) = shown(&other);
+        let notice = notice.unwrap();
+        assert!(notice.contains("EXAMPLE1. That's fine") && notice.contains("with EXAMPLE2."));
+        assert_eq!(buttons, 1);
+        other
+            .edit(|model| model.set_registration_id("EXAMPLE1"))
+            .unwrap();
+        let (notice, notes, buttons) = shown(&other);
+        assert!(notice.is_none() && buttons == 0 && !notes.contains("no registration ID"));
     }
 }
