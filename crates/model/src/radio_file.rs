@@ -236,15 +236,35 @@ pub enum RadioSaveOutcome {
     NotKept(Vec<RadioChange>),
 }
 
-/// The owner's ID for models that have none of their own, when the radio's settings
-/// get another one.
+/// Models for FrSky's ACCESS that have no ID of their own, while the radio's
+/// settings get another owner's ID. Show both IDs: which one the receivers know
+/// can't be seen from the files.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ModelsWithoutId {
+    pub models: Vec<ModelEntry>,
+    /// The one that is on the card now.
+    pub old: String,
+    /// The one that the settings get. If it is empty, the radio makes one up.
+    pub new: String,
+}
+
+/// Leaves out the IDs, which can identify a person.
+impl fmt::Debug for ModelsWithoutId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelsWithoutId")
+            .field("models", &self.models)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The owner's ID for [`ModelsWithoutId`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelsOwnerId {
-    /// The old one, for receivers that were registered with it. It is written into
-    /// the models' files, and the backups get a copy of each file as it was.
+    /// It is written into the models' files, and the backups get a copy of each file
+    /// as it was.
     Old,
-    /// The new one, which the radio gives to such a model when it selects it. Their
-    /// files stay as they are.
+    /// The radio gives it to such a model when it selects it. Their files stay as
+    /// they are.
     New,
 }
 
@@ -274,7 +294,7 @@ pub struct RadioFile {
     /// `None` if it isn't known which card the file is of.
     pub(crate) on_card: Option<Arc<OnCard>>,
     /// The models that someone has seen, and what they chose for them.
-    models_owner_id: Option<(Vec<ModelEntry>, ModelsOwnerId)>,
+    models_owner_id: Option<(ModelsWithoutId, ModelsOwnerId)>,
 }
 
 /// Leaves out the contents, which can identify a person.
@@ -544,9 +564,9 @@ impl RadioFile {
 
     /// Chooses the owner's ID for the models in [`Error::AsksAboutModels`], for the
     /// next time that this is saved or a copy is put back. If there are others by
-    /// then, that asks again.
-    pub fn set_models_owner_id(&mut self, models: Vec<ModelEntry>, id: ModelsOwnerId) {
-        self.models_owner_id = Some((models, id));
+    /// then, or other IDs, that asks again.
+    pub fn set_models_owner_id(&mut self, seen: ModelsWithoutId, id: ModelsOwnerId) {
+        self.models_owner_id = Some((seen, id));
     }
 
     /// Puts a copy back in place of the file, after keeping a copy of that one
@@ -1124,8 +1144,8 @@ impl RadioFile {
             });
             replace_all(&files)?;
             for file in files {
-                let written = fs::read(&file.path).map_err(|e| Error::io(&file.path, e))?;
-                if written != file.bytes {
+                let is_right = fs::read(&file.path).is_ok_and(|written| written == file.bytes);
+                if !is_right {
                     return Err(Error::NotAsWritten(file.path));
                 }
             }
@@ -1143,7 +1163,8 @@ impl RadioFile {
         // The end of a line is missing if the radio lost power while it wrote it.
         let whole = old.iter().rposition(|byte| *byte == b'\n');
         let id = top_setting(&old[..whole.unwrap_or(0)], OWNER_ID);
-        if id.is_empty() || id == top_setting(new, OWNER_ID) {
+        let new_id = top_setting(new, OWNER_ID);
+        if id.is_empty() || id == new_id {
             return Ok(Vec::new());
         }
         let folder = self.path.parent().and_then(Path::parent);
@@ -1152,18 +1173,25 @@ impl RadioFile {
             return Ok(Vec::new());
         };
         let files = card.models_to_keep_owner_id(&id)?;
+        if files.is_empty() {
+            return Ok(files);
+        }
         let mut models = card.models()?;
         models.retain(|model| {
             let mut names = files.iter().filter_map(|file| file.path.file_name());
             names.any(|name| *name == *model.file)
         });
+        let [old, new] = [id, new_id].map(|id| String::from_utf8_lossy(&id).into_owned());
+        let is_seen = |seen: &ModelsWithoutId| {
+            (&seen.old, &seen.new) == (&old, &new)
+                && models.iter().all(|model| seen.models.contains(model))
+        };
         match &self.models_owner_id {
-            _ if files.is_empty() => Ok(files),
-            Some((seen, id)) if models.iter().all(|model| seen.contains(model)) => Ok(match id {
+            Some((seen, id)) if is_seen(seen) => Ok(match id {
                 ModelsOwnerId::Old => files,
                 ModelsOwnerId::New => Vec::new(),
             }),
-            _ => Err(Error::AsksAboutModels(models)),
+            _ => Err(Error::AsksAboutModels(ModelsWithoutId { models, old, new })),
         }
     }
 

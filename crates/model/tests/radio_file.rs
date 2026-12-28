@@ -1630,44 +1630,59 @@ fn models_keep_the_owner_id_that_their_receivers_know() {
         error => panic!("{error}"),
     };
     let on_card = card.text();
-    let models = asked(save(&mut file));
-    let files: Vec<_> = models
-        .iter()
+    let seen = asked(save(&mut file));
+    assert_eq!([&*seen.old, &*seen.new], ["EXAMPLE1", "EXAMPLE2"]);
+    let shown = format!("{seen:?} {}", Error::AsksAboutModels(seen.clone()));
+    assert!(shown.contains("model1.yml") && !shown.contains("EXAMPLE"));
+    let files: Vec<_> = (seen.models.iter())
         .map(|model| (&*model.name, &*model.file))
         .collect();
     assert_eq!(files, [("A", "model1.yml"), ("A", "model2.yml")]);
-    file.set_models_owner_id(models[..1].to_vec(), ModelsOwnerId::Old);
-    assert_eq!(asked(save(&mut file)), models);
+    let mut fewer = seen.clone();
+    fewer.models.pop();
+    let other_id = ModelsWithoutId {
+        new: "EXAMPLE3".to_owned(),
+        ..seen.clone()
+    };
+    for other in [fewer, other_id] {
+        file.set_models_owner_id(other, ModelsOwnerId::Old);
+        assert_eq!(asked(save(&mut file)), seen);
+    }
     let is_untouched = card.text() == on_card && read_models() == before;
     assert!(is_untouched && copies("radio-").len() == 1 && copies("models-").is_empty());
 
     let mut other = file.clone();
-    other.set_models_owner_id(models.clone(), ModelsOwnerId::New);
+    other.set_models_owner_id(seen.clone(), ModelsOwnerId::New);
     assert_eq!(save(&mut other).unwrap(), RadioSaveOutcome::Saved);
     assert_eq!(read_models(), before);
     card.write(&on_card);
-    file.set_models_owner_id(models.clone(), ModelsOwnerId::Old);
+    file.set_models_owner_id(seen.clone(), ModelsOwnerId::Old);
     assert_eq!(save(&mut file).unwrap(), RadioSaveOutcome::Saved);
     assert_eq!(read_models(), after);
     let [copy] = &copies("models-")[..] else {
         panic!("{:?}", copies("models-"));
     };
     assert_eq!(fs::read_dir(copy).unwrap().count(), 2);
-    for (model, before) in models.iter().zip(&before) {
+    for (model, before) in seen.models.iter().zip(&before) {
         assert_eq!(&fs::read_to_string(copy.join(&model.file)).unwrap(), before);
     }
     // It counts once.
     write();
     set_id(&mut file, "EXAMPLE3");
-    assert_eq!(asked(save(&mut file)), models);
+    assert_eq!(asked(save(&mut file)).models, seen.models);
 
     // An older copy can have another one too.
     let mut file = card.open();
     let oldest = backups.all().unwrap().pop().unwrap();
     let saved = |result: Result<(), Error>| result.map(|()| RadioSaveOutcome::Saved);
-    assert_eq!(asked(saved(file.restore(&oldest, &backups))), models);
+    let back = ModelsWithoutId {
+        old: seen.new,
+        new: seen.old,
+        models: seen.models,
+    };
+    assert_eq!(asked(saved(file.restore(&oldest, &backups))), back);
     assert!(card.text().contains("EXAMPLE2") && read_models() == before);
-    file.set_models_owner_id(models.clone(), ModelsOwnerId::Old);
+    file.set_models_owner_id(back.clone(), ModelsOwnerId::Old);
     file.restore(&oldest, &backups).unwrap();
     assert!(card.text().contains("EXAMPLE1"));
     let with_other: Vec<_> = after
@@ -1684,10 +1699,16 @@ fn models_keep_the_owner_id_that_their_receivers_know() {
         fs::write(card.0.join("RADIO/radio.yml"), &whole[..end]).unwrap();
         // Also without the rest of the card.
         let mut file = RadioFile::from_bytes(card.0.join("RADIO/radio.yml"), Vec::new());
-        file.set_models_owner_id(models.clone(), ModelsOwnerId::Old);
+        file.set_models_owner_id(back.clone(), ModelsOwnerId::Old);
         file.restore(&oldest, &backups).unwrap();
         assert_eq!(read_models(), *expected, "{last}");
     }
+
+    // A card can have settings and no models.
+    fs::remove_dir_all(card.0.join("MODELS")).unwrap();
+    let mut file = card.open();
+    set_id(&mut file, "EXAMPLE2");
+    assert_eq!(save(&mut file).unwrap(), RadioSaveOutcome::Saved);
 }
 
 #[test]
