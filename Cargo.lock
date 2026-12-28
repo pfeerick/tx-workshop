@@ -7541,6 +7541,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "jiff 1.1.1",
+ "tx-workshop-card",
  "tx-workshop-describe",
  "tx-workshop-etx",
  "tx-workshop-model",

@@ -199,13 +199,15 @@ pub enum CardOutcome {
 /// is one. The other models of the card stay.
 ///
 /// It has the file and the card as they were when it was made. If the card changes
-/// after that, `write` fails and leaves it alone.
+/// after that, `write` fails and leaves it alone. A clone shares what was read, so
+/// that one can make a preview while someone changes the other.
+#[derive(Clone)]
 pub struct CardPlan {
     folder: PathBuf,
-    card: CardFiles,
+    card: Arc<CardFiles>,
     card_models: Vec<CardModel>,
     card_settings: Option<RadioSettings>,
-    file: Contents,
+    file: Arc<Contents>,
     file_radio: RadioFile,
     file_settings: RadioSettings,
     radio_match: RadioMatch,
@@ -296,9 +298,9 @@ impl CardPlan {
         let mut plan = CardPlan {
             card_models: card_models.collect(),
             folder,
-            card,
+            card: card.into(),
             card_settings,
-            file,
+            file: file.into(),
             file_radio,
             file_settings,
             radio_match,
