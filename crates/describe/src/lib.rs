@@ -62,6 +62,8 @@ pub struct Described {
     pub buttons: Vec<Button>,
     /// The internal one and the external one.
     pub modules: [ModuleSetup; 2],
+    /// The model's own one, for modules that register their receivers.
+    pub registration_id: Option<String>,
     /// Where each channel goes when the signal is lost.
     pub failsafe_positions: Vec<FailsafePosition>,
     pub trainer: Trainer,
@@ -190,6 +192,7 @@ impl Described {
             telemetry_screens: model.telemetry_screens(radio),
             buttons: model.buttons(radio),
             modules: [Module::Internal, Module::External].map(|place| model.module(place)),
+            registration_id: model.registration_id(),
             failsafe_positions: model.failsafe_positions(),
             trainer: model.trainer(),
             helicopter: model.helicopter(),
@@ -741,6 +744,9 @@ fn texts(model: &Described, part: Part) -> Vec<Text> {
         Part::Checks => settings(checks::summaries(model)),
         Part::Buttons => settings(buttons::summaries(model)),
         Part::Transmitter => settings(modules::summaries(model)),
+        Part::RegistrationId => (model.registration_id.iter())
+            .map(|id| (0, "Registration ID".into(), id.clone()))
+            .collect(),
         Part::Helicopter => settings(heli::summaries(model)),
         Part::Usb => settings(usb::summaries(model)),
         Part::Pages => settings(features::summaries(model)),

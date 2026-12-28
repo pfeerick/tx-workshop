@@ -14,7 +14,7 @@ use crate::multi_protocol::{
 };
 use crate::names::{Support, Switch, SwitchKind};
 use crate::radios::{Hardware, RadioType};
-use crate::section::{Layout, Reader, Section, SectionKind};
+use crate::section::{Layout, Reader, Section, SectionKind, plain_number};
 use crate::special_function::Module;
 use crate::trainer::{PPM_DELAYS, PPM_FRAMES};
 
@@ -24,6 +24,11 @@ const HOLD: i32 = 2000;
 const NO_PULSES: i32 = 2001;
 const CHANNELS: i32 = 32;
 
+/// The ID that receivers were registered with.
+pub(crate) const REGISTRATION_ID: SectionKind = SectionKind {
+    texts: &["modelRegistrationID"],
+    ..SectionKind::value("modelRegistrationID", plain_number)
+};
 pub(crate) const MODULE_DATA: SectionKind = SectionKind {
     key: "moduleData",
     layout: Layout::Numbered,
@@ -608,6 +613,18 @@ impl ModuleSetup {
                 variants(module).get(index)
             })
             .map_or("", |(code, _)| code)
+    }
+
+    /// Whether its receivers are registered with an ID, as FrSky's ACCESS does. See
+    /// [`Model::registration_id`](crate::Model::registration_id).
+    pub fn registers_receivers(&self) -> bool {
+        match self.module_type() {
+            Some(ModuleType::IsrmPxx2) => self.variant_name() != "D16",
+            Some(ModuleType::R9mPxx2 | ModuleType::R9mLitePxx2 | ModuleType::R9mLiteProPxx2) => {
+                true
+            }
+            _ => false,
+        }
     }
 
     /// The number of channels, for a type that always sends the same number.

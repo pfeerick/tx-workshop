@@ -34,7 +34,7 @@ use crate::mix::{FLIGHT_MODES, MIXES, Mix, MixEdit, MixId, new_mix, shorten};
 use crate::mixer_script::{MixerScript, MixerScriptEdit, SCRIPT_DATA, ScriptValue};
 use crate::module_setup::{
     FAILSAFE_DATA, FailsafePosition, MODULE_DATA, ModuleEdit, ModuleSetting, ModuleSetup,
-    is_arming_switch, receiver_path,
+    REGISTRATION_ID, is_arming_switch, receiver_path,
 };
 use crate::module_type::ModuleType;
 use crate::names::{
@@ -48,6 +48,7 @@ use crate::preflight::{
     CheckEdit, KNOB_CHECK_MODE, KNOB_PLACES, KnobChecks, OLDER_SWITCH_CHECKS, PreflightChecks,
     SWITCH_CHECKS,
 };
+use crate::radio::RadioSettings;
 use crate::radios::{AWAY_FROM_CONTROLS, Hardware, RadioType, with_once};
 use crate::screen_layout::ScreenLayout;
 use crate::script_file::ScriptFile;
@@ -75,6 +76,7 @@ use crate::{
 
 pub const CHANNELS: u32 = 32;
 pub const MAX_MIXES: usize = 64;
+pub const MAX_REGISTRATION_ID_BYTES: usize = 8;
 
 /// What to do if a part that was edited here has changed in the file too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,7 +208,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 64] = [
+static KINDS: [(Part, Kind); 65] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -252,6 +254,7 @@ static KINDS: [(Part, Kind); 64] = [
     (Part::Transmitter, Kind::Section(&MODULE_DATA)),
     (Part::Transmitter, Kind::Section(&FAILSAFE_DATA)),
     (Part::Transmitter, Kind::Section(&TRAINER_DATA)),
+    (Part::RegistrationId, Kind::Section(&REGISTRATION_ID)),
     (Part::Helicopter, Kind::Section(&HELICOPTER_DATA)),
     (Part::Usb, Kind::Section(&usb_joystick::USB_MODE)),
     (Part::Usb, Kind::Section(&usb_joystick::HAS_ROLES)),
@@ -1216,6 +1219,44 @@ impl Model {
         ModuleSetup::read(&self.section(&MODULE_DATA).reader(), &receiver, place)
     }
 
+    /// Whether a module of the model registers its receivers with an ID, as FrSky's
+    /// ACCESS does. The other functions about that ID only matter if so.
+    pub fn registers_receivers(&self) -> bool {
+        let mut modules = [Module::Internal, Module::External].into_iter();
+        modules.any(|place| self.module(place).registers_receivers())
+    }
+
+    /// The ID that the model's receivers know the radio by. Without one, the model
+    /// gets the owner's ID of the radio when that loads it.
+    pub fn registration_id(&self) -> Option<String> {
+        let id = self.section(&REGISTRATION_ID).get(&[]);
+        Some(id).filter(|id| !id.is_empty())
+    }
+
+    /// Whether the model registers its receivers with another ID than the radio
+    /// gives to new models. That is fine if they know that one.
+    pub fn has_other_registration_id(&self, radio: &RadioSettings) -> bool {
+        let ids = self.registration_id().zip(radio.owner_id());
+        self.registers_receivers() && ids.is_some_and(|(own, radio)| own != radio)
+    }
+
+    /// Changes the ID, as "Reg. ID" does when a receiver is registered on the
+    /// radio. Say that receivers which were registered with another one have to be
+    /// registered again.
+    pub fn set_registration_id(&mut self, id: &str) -> Result<(), Error> {
+        self.check_editable(Part::RegistrationId)?;
+        if self.registration_id().as_deref().unwrap_or_default() == id {
+            return Ok(());
+        }
+        let error = "the ID needs 1 to 8 unaccented letters, digits and symbols";
+        if id.is_empty() {
+            return Err(Error::BadValue(error));
+        }
+        check_name(id, MAX_REGISTRATION_ID_BYTES, error)?;
+        self.section_mut(&REGISTRATION_ID).set(&[], id);
+        Ok(())
+    }
+
     /// The types that a module can have, as far as the radio, its settings and
     /// the other module allow. Turning it off is always possible, and a module
     /// that has another type can keep it.
@@ -1611,6 +1652,14 @@ impl Model {
                     if section.kind.key == THROTTLE_SOURCE.key =>
                 {
                     if setup::is_throttle_after_saving(sent, section, radio) {
+                        section.replace(sent);
+                    }
+                }
+                (Block::Section(section), Some(Block::Section(sent)))
+                    if section.kind.key == REGISTRATION_ID.key =>
+                {
+                    // The simulated radio fills in one of its own.
+                    if sent.get(&[]).is_empty() {
                         section.replace(sent);
                     }
                 }

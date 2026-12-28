@@ -495,6 +495,78 @@ fn restores_what_the_radio_changes() {
 }
 
 #[test]
+fn receivers_are_registered_with_an_id() {
+    let radio = |id: &str| {
+        let text = format!("board: tx16smk3\nownerRegistrationID: \"{id}\"\n");
+        RadioSettings::from_bytes(text.as_bytes())
+    };
+    let (own, empty) = (radio("EXAMPLE1"), radio(""));
+    assert_eq!(own.owner_id().as_deref(), Some("EXAMPLE1"));
+    assert_eq!(empty.owner_id(), None);
+    let with_id = |module: &str, id: &str| {
+        let id = format!("modelRegistrationID: {id}\n");
+        model(&format!(
+            "{NEW}moduleData:\n   1:\n      type: {module}\n{id}"
+        ))
+    };
+    for (module, registers) in [
+        ("TYPE_R9M_PXX2", true),
+        ("TYPE_R9M_LITE_PXX2", true),
+        ("TYPE_R9M_LITE_PRO_PXX2", true),
+        ("TYPE_ISRM_PXX2", true),
+        ("TYPE_ISRM_PXX2\n      subType: ACCESS", true),
+        ("TYPE_ISRM_PXX2\n      subType: D16", false),
+        ("TYPE_XJT_LITE_PXX2", false),
+        ("TYPE_R9M_PXX1", false),
+    ] {
+        let other = with_id(module, "EXAMPLE2");
+        assert_eq!(other.registers_receivers(), registers, "{module}");
+        assert_eq!(other.has_other_registration_id(&own), registers, "{module}");
+        // The radio makes one up if it has none, and nobody knows which.
+        assert!(!other.has_other_registration_id(&empty));
+    }
+    let mut same = with_id("TYPE_R9M_PXX2", "\"EXAMPLE1\"");
+    let mut none = with_id("TYPE_R9M_PXX2", "\"\"");
+    assert_eq!(same.registration_id().as_deref(), Some("EXAMPLE1"));
+    assert_eq!(none.registration_id(), None);
+    for model in [&same, &none] {
+        assert!(!model.has_other_registration_id(&own));
+    }
+
+    for bad in ["", "123456789", "Ä"] {
+        assert!(same.set_registration_id(bad).is_err(), "{bad}");
+    }
+    none.set_registration_id("12: 4").unwrap();
+    assert_eq!(none.registration_id().as_deref(), Some("12: 4"));
+    assert_eq!(none.changed_parts(), [Part::RegistrationId]);
+    let mut without = model(MODEL);
+    without.set_registration_id("1234").unwrap();
+    assert!(text(&without).ends_with("modelRegistrationID: \"1234\"\n"));
+
+    // It isn't lost if the radio fills it in while someone changes the module.
+    let path = std::env::temp_dir().join(format!("txw-{}-filled-in.yml", std::process::id()));
+    std::fs::write(&path, MODEL).unwrap();
+    let mut edited = Model::open(&path).unwrap();
+    let first = ModuleEdit::FirstChannel(2);
+    edited.edit_module(EX, first, &t15()).unwrap();
+    std::fs::write(&path, text(&without)).unwrap();
+    let outcome = edited.save(Overwrite::Ask).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(outcome, SaveOutcome::Saved));
+    assert_eq!(edited.registration_id().as_deref(), Some("1234"));
+    assert_eq!(edited.module(EX).first_channel, 2);
+
+    // A simulated radio fills in its own one.
+    let sent = model(MODEL);
+    for (changed, expected) in [(MODEL, None), (&text(&without), Some("5678"))] {
+        let mut saved = model(changed);
+        saved.set_registration_id("5678").unwrap();
+        saved.restore_lost_settings(if expected.is_some() { &without } else { &sent }, &T15);
+        assert_eq!(saved.registration_id().as_deref(), expected);
+    }
+}
+
+#[test]
 fn names_every_protocol_once() {
     let numbers: Vec<_> = MultiProtocol::ALL.iter().map(|p| p.number).collect();
     assert!(numbers.is_sorted_by(|a, b| a < b));

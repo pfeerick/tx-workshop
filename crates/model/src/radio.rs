@@ -245,6 +245,14 @@ impl RadioSettings {
         &self.shown
     }
 
+    /// The ID that the radio gives to models which have none of their own, for FrSky
+    /// ACCESS receivers. `None` if it isn't in the file yet, or if this radio
+    /// doesn't have one.
+    pub fn owner_id(&self) -> Option<String> {
+        let id = self.setting(&["ownerRegistrationID"])?.value.clone();
+        Some(id).filter(|id| !id.is_empty())
+    }
+
     /// The setting with this [`path`](Setting::path), if there is one.
     pub fn setting(&self, path: &[impl AsRef<str>]) -> Option<&Setting> {
         fn find<'a>(settings: &'a [Setting], path: &[&str]) -> Option<&'a Setting> {
