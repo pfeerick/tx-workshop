@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::{Root, Theme, ThemeRegistry};
 
+use crate::connected::Finder;
 use crate::preferences::{self, PreferencesWindow};
 use crate::session::Places;
 use crate::transmitters::Transmitter;
@@ -80,6 +81,9 @@ pub fn set_up(cx: &mut App) {
     }
     if !cx.has_global::<Places>() {
         cx.set_global(Places::of_this_computer());
+    }
+    if !cx.has_global::<Finder>() {
+        cx.set_global(Finder::of_this_computer());
     }
     set_up_theme(cx);
     // These are for the whole app, so that they work wherever the focus is.

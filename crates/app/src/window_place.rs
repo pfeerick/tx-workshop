@@ -38,6 +38,8 @@ pub enum Which {
     Splash,
     /// The radio's log files.
     Logs,
+    /// The firmware of a connected radio.
+    Firmware,
 }
 
 impl Which {
@@ -50,6 +52,7 @@ impl Which {
             Which::Downloads => "downloads",
             Which::Splash => "splash",
             Which::Logs => "logs",
+            Which::Firmware => "firmware",
         }
     }
 
@@ -62,6 +65,7 @@ impl Which {
             Which::Downloads => size(px(640.), px(360.)),
             Which::Splash => size(px(640.), px(420.)),
             Which::Logs => size(px(720.), px(420.)),
+            Which::Firmware => size(px(520.), px(420.)),
         }
     }
 
@@ -74,6 +78,7 @@ impl Which {
             Which::Downloads => size(px(900.), px(680.)),
             Which::Splash => size(px(1100.), px(760.)),
             Which::Logs => size(px(1200.), px(800.)),
+            Which::Firmware => size(px(760.), px(640.)),
         }
     }
 }

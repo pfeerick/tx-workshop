@@ -34,6 +34,7 @@ Development has just started. The app can already:
 - get EdgeTX's SD card and sound packs, and put them on a card. You see what would change first, and the app keeps a copy of each file that it replaces
 - see the themes on a card in their own colours, choose one, and get more from EdgeTX's collection
 - show the values of a log file that the radio saved on graphs, and list the logs on a card
+- find a radio that is connected over USB in DFU mode, or that shows its bootloader's drive, and save a copy of its firmware
 - draw the start-up picture of a radio without a colour screen, or make it from another picture. It goes into a new firmware file, which the app can't put on the radio yet
 - show the radio's own settings, its global functions included, in the order of the radio's menus, with a field to find one by its name. You can change them, and save them to the card. The app tries the new settings in the radio's simulator before each save, and keeps a copy of the old file on your computer, which it can put back
 - choose where the app keeps backups of the files that it changes, for how long, and whether it keeps them, for the whole app or for one transmitter
