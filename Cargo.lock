@@ -7605,6 +7605,7 @@ dependencies = [
  "tx-workshop-simulator",
  "tx-workshop-sound",
  "tx-workshop-splash",
+ "tx-workshop-themes",
  "wat",
  "zip",
 ]

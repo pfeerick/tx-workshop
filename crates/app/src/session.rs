@@ -64,7 +64,9 @@ pub struct Places {
     pub etx: PathBuf,
     /// EdgeTX's packs that the person downloaded.
     pub packs: PathBuf,
-    /// Copies of a card's files that a pack replaced.
+    /// What the app got of EdgeTX's collection of themes.
+    pub themes: PathBuf,
+    /// Copies of a card's files that a pack or a theme replaced.
     pub backups: PathBuf,
     /// Copies of the radio's settings from before they were saved, in a folder for
     /// each card.
@@ -107,6 +109,7 @@ impl Places {
             cards: data.join("cards"),
             etx: data.join("etx"),
             packs: data.join("packs"),
+            themes: data.join("themes"),
             backups: data.join("card-backups"),
             radio_backups: data.join("radio-backups"),
             transmitters: data.join("transmitters.txt"),

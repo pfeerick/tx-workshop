@@ -32,6 +32,7 @@ Development has just started. The app can already:
 - ask which version to keep if the radio changed the same part of the model too
 - see every download in one place, with its size and whether there is a newer version, and remove those that you don't need
 - get EdgeTX's SD card and sound packs, and put them on a card. You see what would change first, and the app keeps a copy of each file that it replaces
+- see the themes on a card in their own colours, choose one, and get more from EdgeTX's collection
 - show the values of a log file that the radio saved on graphs, and list the logs on a card
 - draw the start-up picture of a radio without a colour screen, or make it from another picture. It goes into a new firmware file, which the app can't put on the radio yet
 - show the radio's own settings, its global functions included, in the order of the radio's menus, with a field to find one by its name. You can change them, and save them to the card. The app tries the new settings in the radio's simulator before each save, and keeps a copy of the old file on your computer, which it can put back
@@ -51,6 +52,8 @@ The simulated radio works on a temporary copy of your card. Nothing it does reac
 ### SD card and sound packs
 
 The EdgeTX project makes packs with the scripts, widgets, themes and voices that a radio's SD card should have. **They aren't part of TX Workshop**, and its licence doesn't cover them. **SD card** in the list at the side downloads them from EdgeTX's pages on GitHub ([SD card packs](https://github.com/EdgeTX/edgetx-sdcard/releases), [voices](https://github.com/EdgeTX/edgetx-sdcard-sounds/releases)) when you ask for it, and puts them on the open card. Your models and the radio's settings stay as they are. If the card comes out halfway, open it again and the app finishes the change.
+
+**Themes** in the radio's settings shows the themes on your card in their own colours, and gets more from [EdgeTX's collection](https://github.com/EdgeTX/themes) when you ask for it. They aren't part of TX Workshop. Many people made them, so look at a theme's own notes before you pass it on.
 
 ## Try a build
 

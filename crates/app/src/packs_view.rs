@@ -52,6 +52,7 @@ pub struct PacksView {
     stored: Vec<StoredPack>,
     looks: u64,
     card: Option<OnCard>,
+    is_blocked: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -317,6 +318,7 @@ impl PacksView {
             stored: packs.read(cx).stored.clone(),
             looks: 0,
             card: None,
+            is_blocked: false,
             packs,
             _subscriptions: vec![follow],
         };
@@ -328,6 +330,30 @@ impl PacksView {
     /// this page.
     pub fn is_interrupted(&self) -> bool {
         self.card.as_ref().is_some_and(|card| card.is_interrupted)
+    }
+
+    /// Another page's change to the card was interrupted, and can be finished here.
+    pub fn interrupted(&mut self, cx: &mut Context<Self>) {
+        if let Some(card) = &mut self.card {
+            card.is_interrupted = true;
+            card.plan = None;
+        }
+        cx.notify();
+    }
+
+    /// Whether files on the card are being read or changed.
+    pub fn is_writing(&self) -> bool {
+        self.card.as_ref().is_some_and(|card| card.job.is_some())
+    }
+
+    /// Another page changes the card's files.
+    pub fn set_blocked(&mut self, is_blocked: bool, cx: &mut Context<Self>) {
+        self.is_blocked = is_blocked;
+        if let Some(card) = &mut self.card {
+            // It is about the card as it was.
+            card.plan = None;
+        }
+        cx.notify();
     }
 
     /// The downloaded packs that can go on the card.
@@ -637,7 +663,8 @@ impl PacksView {
     }
 
     fn is_busy(&self, cx: &App) -> bool {
-        self.packs.read(cx).job.is_some()
+        self.is_blocked
+            || self.packs.read(cx).job.is_some()
             || self.card.as_ref().is_some_and(|card| card.job.is_some())
     }
 

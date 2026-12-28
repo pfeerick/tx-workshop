@@ -17,6 +17,7 @@ use crate::radio_document::RadioDocument;
 use crate::radio_group::{self, RadioGroup, Search};
 use crate::radio_saving::RadioSaving;
 use crate::session::Places;
+use crate::themes_view::{ThemesView, Turned};
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement, Render, ScrollHandle,
     SharedString, Styled, Subscription, Window, div, prelude::*, px,
@@ -32,6 +33,7 @@ const MODEL: &str = "model";
 const RADIO: &str = "radio";
 const RADIO_SETUP: &str = "Radio setup";
 const GLOBAL_FUNCTIONS: &str = "Global functions";
+const THEMES: &str = "Themes";
 /// Open until the person folds or opens something.
 const FIRST_OPEN: &str = "model Name and labels";
 
@@ -40,6 +42,11 @@ enum Body {
     Table(Entity<EntryTable>),
     /// Some of the radio's settings.
     Settings(Entity<RadioGroup>),
+    /// The card's themes. The group says which one the radio uses.
+    Themes {
+        view: Entity<ThemesView>,
+        group: Entity<RadioGroup>,
+    },
     /// The radio's global functions, in a table that follows them.
     Functions {
         table: Entity<EntryTable>,
@@ -73,6 +80,8 @@ pub struct SectionPage {
     name: &'static str,
     /// For the page with the radio's settings.
     radio: Option<Entity<RadioDocument>>,
+    /// For a card of a radio with colour.
+    themes: Option<Entity<ThemesView>>,
     /// Above the radio's settings.
     saving: Option<Entity<RadioSaving>>,
     /// The field to look for a setting, on the page with the radio's settings.
@@ -80,6 +89,9 @@ pub struct SectionPage {
     search: Search,
     sections: Vec<Section>,
     scroll: ScrollHandle,
+    /// Where the list of themes was, while one of them is open.
+    before_theme: Option<gpui::Point<gpui::Pixels>>,
+    _turning: Option<Subscription>,
     _observer: Subscription,
     _typing: Option<Subscription>,
 }
@@ -123,6 +135,7 @@ impl SectionPage {
     pub fn of_radio(
         radio: &Entity<RadioDocument>,
         saving: Entity<RadioSaving>,
+        themes: Option<Entity<ThemesView>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SectionPage {
@@ -139,10 +152,34 @@ impl SectionPage {
         });
         let mut this = SectionPage::new(RADIO, Some(radio.clone()), Vec::new(), observer, cx);
         this.saving = Some(saving);
+        this._turning = themes.as_ref().map(|themes| {
+            cx.subscribe(themes, |this, _, event, cx| {
+                this.turn(event);
+                cx.notify();
+            })
+        });
+        this.themes = themes;
         this.field = Some(field);
         this._typing = Some(typing);
         this.follow_radio(cx);
         this
+    }
+
+    /// Shows the start of a theme, or the list as it was before.
+    fn turn(&mut self, event: &Turned) {
+        let mut sections = self.sections.iter();
+        let themes = sections.position(|section| section.title == THEMES);
+        match event {
+            Turned::ToTheme => {
+                self.before_theme = Some(self.scroll.offset());
+                self.scroll.scroll_to_top_of_item(themes.unwrap_or(0));
+            }
+            Turned::ToList => {
+                if let Some(before) = self.before_theme.take() {
+                    self.scroll.set_offset(before);
+                }
+            }
+        }
     }
 
     /// Makes a section for each group of the radio's settings that hasn't got
@@ -185,7 +222,13 @@ impl SectionPage {
                             _source: functions,
                         }
                     }
-                    false => Body::Settings(cx.new(|cx| RadioGroup::new(radio.clone(), title, cx))),
+                    false => {
+                        let group = cx.new(|cx| RadioGroup::new(radio.clone(), title, cx));
+                        match self.themes.clone().filter(|_| title == THEMES) {
+                            Some(view) => Body::Themes { view, group },
+                            None => Body::Settings(group),
+                        }
+                    }
                 },
             }));
         }
@@ -205,11 +248,14 @@ impl SectionPage {
         SectionPage {
             name,
             radio,
+            themes: None,
             saving: None,
             field: None,
             search: Search::default(),
             sections,
             scroll: ScrollHandle::new(),
+            before_theme: None,
+            _turning: None,
             _observer: observer,
             _typing: None,
         }
@@ -279,7 +325,9 @@ impl SectionPage {
     fn is_found(&self, index: usize, cx: &App) -> bool {
         let search = self.search_in(index);
         match &self.sections[index].body {
-            Body::Settings(group) => search.finds_any(group.read(cx).settings(cx)),
+            Body::Settings(group) | Body::Themes { group, .. } => {
+                search.finds_any(group.read(cx).settings(cx))
+            }
             Body::Table(table) | Body::Functions { table, .. } => {
                 search.is_empty() || search.without(&table.read(cx).summary(cx).0).is_empty()
             }
@@ -370,7 +418,7 @@ impl SectionPage {
         let sections = self.sections.iter().enumerate();
         sections.filter_map(|(index, section)| match &section.body {
             Body::Table(table) | Body::Functions { table, .. } => Some((index, table)),
-            Body::Settings(_) => None,
+            Body::Settings(_) | Body::Themes { .. } => None,
         })
     }
 
@@ -469,7 +517,7 @@ impl SectionPage {
                 let summary = summary.strip_prefix(&start).unwrap_or(&summary);
                 (summary.to_owned(), warnings)
             }
-            Body::Settings(group) => {
+            Body::Settings(group) | Body::Themes { group, .. } => {
                 let summary = radio_group::summary(group.read(cx).settings(cx));
                 (summary, Vec::new())
             }
@@ -489,6 +537,7 @@ impl SectionPage {
                 div().pl_6().child(table.clone()).into_any_element()
             }
             Body::Settings(group) => div().px_3().pb_3().child(group.clone()).into_any_element(),
+            Body::Themes { view, .. } => div().px_3().pb_3().child(view.clone()).into_any_element(),
         });
         let label = SharedString::from(format!("{title}: {summary}"));
         let chevron = match open {

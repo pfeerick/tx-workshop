@@ -31,6 +31,7 @@ tx-workshop-archive = { version = "0.1.0", path = "crates/archive" }
 tx-workshop-etx = { version = "0.1.0", path = "crates/etx" }
 tx-workshop-download = { version = "0.1.0", path = "crates/download" }
 tx-workshop-logs = { version = "0.1.0", path = "crates/logs" }
+tx-workshop-themes = { version = "0.1.0", path = "crates/themes" }
 tx-workshop-firmware = { version = "0.1.0", path = "crates/firmware" }
 tx-workshop-splash = { version = "0.1.0", path = "crates/splash" }
 
