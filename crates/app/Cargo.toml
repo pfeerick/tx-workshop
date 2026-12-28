@@ -16,6 +16,7 @@ tx-workshop-card.workspace = true
 tx-workshop-describe.workspace = true
 tx-workshop-etx.workspace = true
 tx-workshop-firmware.workspace = true
+tx-workshop-logs.workspace = true
 tx-workshop-model.workspace = true
 tx-workshop-packs.workspace = true
 tx-workshop-report.workspace = true
