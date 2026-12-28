@@ -78,7 +78,7 @@ impl RadioType {
 
     pub(crate) fn status_light(&self) -> StatusLight {
         match self.board {
-            "st16" | "x12s" | "x9d+2019" | "x9e" => StatusLight::None,
+            "el18" | "nv14" | "st16" | "x12s" | "x9d+2019" | "x9e" => StatusLight::None,
             "x10" | "x10express" | "x7access" => StatusLight::RedAndBlue,
             _ => StatusLight::Any,
         }
