@@ -87,6 +87,45 @@ impl RadioType {
         self.board == "t18"
     }
 
+    /// Whether the backlight can have another colour. Others have the setting in
+    /// their file too.
+    pub(crate) fn has_backlight_colours(&self) -> bool {
+        self.is_one_of(&["x9d+2019", "x9e"])
+    }
+
+    /// Whether the settings have the ID that receivers are registered with. Such
+    /// a radio fills in one of its own if there is none.
+    pub(crate) fn has_owner_id(&self) -> bool {
+        self.is_one_of(&[
+            "boxer",
+            "f16",
+            "gx10",
+            "gx12",
+            "h17",
+            "mt12",
+            "pa01",
+            "pocket",
+            "t14",
+            "t15",
+            "t16",
+            "t18",
+            "t20v2",
+            "tx12mk2",
+            "tx15",
+            "tx16s",
+            "tx16smk3",
+            "v14",
+            "v14lcd",
+            "v16",
+            "x10",
+            "x10express",
+            "x12s",
+            "x7access",
+            "x9d+2019",
+            "zorro",
+        ])
+    }
+
     pub(crate) fn has_light_sensor(&self) -> bool {
         self.board == "tx16smk3"
     }

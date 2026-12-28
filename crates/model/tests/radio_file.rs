@@ -64,6 +64,7 @@ volumeSrc: "NONE"
 vBatWarn: 66
 vBatMin: 60
 vBatMax: 84
+txVoltageCalibration: 0
 inactivityTimer: 10
 disableMemoryWarning: 0
 disableAlarmWarning: 0
@@ -75,6 +76,8 @@ lightAutoOff: 2
 backlightBright: 0
 blOffBright: 50
 contrast: 20
+backlightColor: 0
+invertLCD: 0
 backlightSrc: "NONE"
 keysBacklight: 0
 alarmsFlash: 0
@@ -243,7 +246,11 @@ fn values(control: &RadioControl) -> Vec<RadioValue> {
                 .map(RadioValue::Number)
                 .into()
         }
-        RadioControl::Text { .. } => ["Abc", "\"\\\"", "", "- 1"].map(name).into(),
+        RadioControl::Text { max_bytes, .. } => {
+            // Only a name of a switch or knob can be empty.
+            let shortest = if *max_bytes == 3 { "" } else { "a" };
+            ["Abc", "\"\\\"", shortest, "- 1"].map(name).into()
+        }
     }
 }
 
@@ -334,16 +341,17 @@ fn some_settings_only_show() {
     for path in [
         "semver",
         "board",
-        "ownerRegistrationID",
-        "bluetoothName",
         "globalTimer",
         "calib.LH.mid",
         "mysterySetting",
         // The T15 has none of these.
         "antennaMode",
         "bluetoothMode",
+        "bluetoothName",
         "trainerTipOnly",
         "contrast",
+        "backlightColor",
+        "invertLCD",
     ] {
         let mut file = file.clone();
         assert!(file.settings().setting(&at(path)).is_some(), "{path}");
@@ -896,9 +904,9 @@ fn the_card_gets_only_what_the_simulated_radio_starts_with() {
     assert!(!changes[0].is_conflict);
 
     // It loses a part of the calibration, which nobody changed. Neither file
-    // keeps the owner.
-    let owner = ("ownerRegistrationID: \"EXAMPLE1\"\n", "");
-    let always = [own[0], owner, ("spanNeg: 987", "spanNeg: 900")];
+    // keeps a setting that it doesn't know.
+    let unknown = ("mysterySetting: 42\n", "");
+    let always = [own[0], unknown, ("spanNeg: 987", "spanNeg: 900")];
     let lost = ("mid: 1019", "mid: 1024");
     let outcome = save(&|file| {
         let saved = saved_by_radio(file, &always);
@@ -916,18 +924,17 @@ fn the_card_gets_only_what_the_simulated_radio_starts_with() {
     };
     assert_eq!((&*difference.before, &*difference.after), ("1019", "1024"));
     // What it does with the old file has to be known then.
-    let lost_owner = |file: &[u8], old: Result<Option<Vec<u8>>, _>| match file == contents(&new) {
-        true => Ok(Some(saved_by_radio(file, &[owner]))),
+    let loses_one = |file: &[u8], old: Result<Option<Vec<u8>>, _>| match file == contents(&new) {
+        true => Ok(Some(saved_by_radio(file, &[unknown]))),
         false => old,
     };
-    let error = save(&|file| lost_owner(file, Err("it has stopped".into()))).unwrap_err();
+    let error = save(&|file| loses_one(file, Err("it has stopped".into()))).unwrap_err();
     assert!(matches!(error, Error::NotTried(_)));
-    let outcome = save(&|file| lost_owner(file, Ok(None)));
+    let outcome = save(&|file| loses_one(file, Ok(None)));
     let changes = not_kept(outcome);
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].differences.len(), 1);
-    let text = format!("{changes:?}");
-    assert!(text.contains("Owner ID") && !text.contains("EXAMPLE"));
+    assert_eq!(changes[0].differences[0].label, "mysterySetting");
 
     // Without that, the file is fine. The trial has what the card then gets.
     let trial = |file: &[u8]| Ok(Some(saved_by_radio(file, &own)));
@@ -1703,8 +1710,79 @@ fn a_simulated_radio_keeps_its_own_selected_model() {
 }
 
 #[test]
+fn a_radio_that_registers_receivers_has_an_id() {
+    let mut file = read(RADIO);
+    let settings = file.settings();
+    let setting = settings.setting(&["ownerRegistrationID"]).unwrap();
+    assert_eq!(setting.value, "EXAMPLE1");
+    assert!(setting.caution.unwrap().contains("receivers"));
+    for (id, is_good) in [
+        ("example9", true),
+        ("a", true),
+        ("EXAMPLE10", false),
+        ("Exämple", false),
+        // The radio makes one of its own then.
+        ("", false),
+    ] {
+        let result = file.set(&["ownerRegistrationID"], &name(id));
+        assert_eq!(result.is_ok(), is_good, "{id}");
+    }
+    assert!(text(&file).contains("ownerRegistrationID: \"a\"\n"));
+    // Others don't show it.
+    let without = on("t20").settings();
+    assert_eq!(control(&on("t20"), "ownerRegistrationID"), None);
+    let groups = without.shown_groups().iter();
+    let mut shown = groups.flat_map(|group| &group.settings);
+    assert!(shown.all(|setting| !setting.is_private()));
+}
+
+/// It still has them in its file.
+#[test]
+fn a_radio_without_keys_has_no_key_shortcuts() {
+    let titles = |board: &str| {
+        let settings = on(board).settings();
+        let shown = settings.shown_groups().iter();
+        let keys = shown.flat_map(|group| &group.settings);
+        keys.filter(|setting| setting.key == "keyShortcuts").count()
+    };
+    assert_eq!((titles("t15"), titles("st16")), (1, 0));
+}
+
+#[test]
+fn a_switch_without_a_type_can_have_a_name() {
+    let mut file = read(RADIO);
+    let shows = |file: &RadioFile, path: &str| {
+        let settings = file.settings();
+        let shown = settings.shown_groups().iter();
+        let mut entries = shown.flat_map(|group| &group.settings);
+        let entry = entries.find(|entry| entry.path == at(path)[..2]);
+        let key = at(path)[2];
+        entry.is_some_and(|entry| entry.children.iter().any(|child| child.key == key))
+    };
+    assert!(shows(&file, "switchConfig.SW2.start"));
+    for (kind, has_start) in [("TOGGLE", false), ("2POS", true), ("NONE", false)] {
+        file.set(&at("switchConfig.SW2.type"), &choice(kind))
+            .unwrap();
+        assert_eq!(shows(&file, "switchConfig.SW2.start"), has_start, "{kind}");
+        let start = control(&file, "switchConfig.SW2.start");
+        assert_eq!(start.is_some(), has_start, "{kind}");
+    }
+    file.set(&at("switchConfig.SW2.name"), &name("Lit"))
+        .unwrap();
+    // The radio leaves out a knob without a type.
+    file.set(&at("potsConfig.P1.type"), &choice("NONE"))
+        .unwrap();
+    assert_eq!(control(&file, "potsConfig.P1.name"), None);
+    assert!(shows(&file, "potsConfig.P1.name"));
+}
+
+#[test]
 fn debug_output_leaves_out_private_values() {
-    let file = read(RADIO);
-    let text = format!("{file:?} {:?} {:?}", file.settings(), file.changes());
-    assert!(!text.contains("EXAMPLE"));
+    let mut file = read(RADIO);
+    file.set(&["ownerRegistrationID"], &name("EXAMPLE3"))
+        .unwrap();
+    let changes = file.changes();
+    assert_eq!(changes[0].differences[0].after, "EXAMPLE3");
+    let text = format!("{file:?} {:?} {changes:?}", file.settings());
+    assert!(text.contains("Owner ID") && !text.contains("EXAMPLE"));
 }
