@@ -11,8 +11,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, Focusable, HitboxBehavior, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels,
-    Render, SharedString, Styled, Subscription, Window, canvas, div, img, prelude::*, px, rgb,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render,
+    SharedString, Styled, Subscription, Window, canvas, div, prelude::*, px, rgb,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Sizable,
@@ -28,6 +28,7 @@ use tx_workshop_model::{
     CustomCurve, Error, FileKind, Model, Source, SourceKind, Switch, SwitchKind,
 };
 
+use crate::card_picture::CardPicture;
 use crate::curve_drawing;
 use crate::document::{Document, Typing};
 use crate::entry_table::Page;
@@ -591,6 +592,7 @@ pub struct EntryForm {
     /// Whether it is all that its section shows, so that it stays open.
     alone: bool,
     layout: Layout,
+    picture: Entity<CardPicture>,
     states: BTreeMap<&'static str, State>,
     /// The fields that hold something that isn't in the model, because it isn't
     /// valid.
@@ -627,6 +629,7 @@ impl EntryForm {
             number,
             alone: false,
             layout: Layout::default(),
+            picture: cx.new(|_| CardPicture::default()),
             states: BTreeMap::new(),
             errors: BTreeMap::new(),
             refused: None,
@@ -654,6 +657,8 @@ impl EntryForm {
     /// Makes every control again from what the model holds.
     fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.layout = (self.page.form)(self.document.read(cx), self.number);
+        let picture = self.layout.picture.as_deref();
+        self.picture.update(cx, |own, cx| own.read(picture, cx));
         self.errors.clear();
         self.states.clear();
         self.subscriptions.clear();
@@ -1130,20 +1135,7 @@ impl Render for EntryForm {
             })
             .children(errors);
         let drawing = (self.layout.drawing.as_ref()).map(|drawing| self.drawing(drawing, cx));
-        let picture = self.layout.picture.clone().map(|file| {
-            img(file)
-                .debug_selector(|| "picture".into())
-                .w(px(192.))
-                .h(px(114.))
-                .flex_none()
-                .object_fit(ObjectFit::Contain)
-                .with_fallback(|| {
-                    div()
-                        .text_xs()
-                        .child("The app can't show this picture.")
-                        .into_any_element()
-                })
-        });
+        let picture = self.layout.picture.as_ref().map(|_| self.picture.clone());
         form::body(cx)
             .child(
                 h_flex()
