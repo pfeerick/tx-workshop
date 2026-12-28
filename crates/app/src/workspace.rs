@@ -64,6 +64,7 @@ use crate::session::{Places, RadioChanges};
 use crate::simulator_panel::{PanelEvent, SimulatorPanel};
 use crate::simulator_window::SimulatorWindow;
 use crate::simulators::Simulators;
+use crate::splash_window;
 use crate::telemetry_screens;
 use crate::to_card::{ToCard, ToCardEvent};
 use crate::transmitters::{self, Found, Transmitter};
@@ -778,6 +779,9 @@ impl MainWindow {
                 Notification::info("Still saving. Try again in a moment."),
                 cx,
             );
+            return false;
+        }
+        if matches!(next, Next::Quit) && splash_window::asks_before_quitting(cx) {
             return false;
         }
         if self.etx().is_some() {
@@ -2984,6 +2988,9 @@ impl MainWindow {
                     });
                 }))
                 .separator()
+                .item(item("Start-up picture…", true, |_, _, cx| {
+                    cx.defer(splash_window::open);
+                }))
                 .item(item("Downloads…", true, |this, _, cx| {
                     this.show_downloads(downloads::Part::Simulators, cx);
                 }))
@@ -3545,6 +3552,14 @@ impl MainWindow {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_downloads(downloads::Part::Simulators, cx);
                             })),
+                    )
+                    .child(
+                        Button::new("start-up-picture")
+                            .small()
+                            .ghost()
+                            .label("Start-up picture")
+                            .debug_selector(|| "start-up-picture".into())
+                            .on_click(|_, _, cx| cx.defer(splash_window::open)),
                     ),
             )
     }
@@ -5738,6 +5753,50 @@ pub(crate) mod tests {
         other.dispatch_action(crate::app::Undo);
         cx.run_until_parked();
         assert_ne!(weights(&main, cx)[0], "33%");
+    }
+
+    #[gpui::test]
+    async fn quitting_asks_about_the_start_up_picture(cx: &mut TestAppContext) {
+        let (_, cx) = start(cx);
+        cx.debug_bounds("start-up-picture").expect("the button");
+        cx.update(|_, cx| cx.defer(splash_window::open));
+        cx.run_until_parked();
+        let splash = cx.update(|_, cx| window_with::<splash_window::SplashWindow>(cx));
+        let splash = splash.expect("its window");
+        let folder = crate::session::tests::own_folder();
+        let file = folder.join("some.bin");
+        std::fs::write(&file, crate::splash_files::tests::made_up_firmware()).unwrap();
+        splash
+            .update(cx, |root, _, cx| {
+                let view = root
+                    .view()
+                    .clone()
+                    .downcast::<splash_window::SplashWindow>();
+                view.unwrap()
+                    .update(cx, |view, cx| view.read_firmware(file, cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let asks = |cx: &mut VisualTestContext| {
+            let asks = cx.update(|_, cx| splash_window::asks_before_quitting(cx));
+            cx.run_until_parked();
+            asks
+        };
+        assert!(!asks(cx));
+        splash
+            .update(cx, |root, _, cx| {
+                let view = root
+                    .view()
+                    .clone()
+                    .downcast::<splash_window::SplashWindow>();
+                view.unwrap().update(cx, |view, cx| view.invert(cx));
+            })
+            .unwrap();
+        assert!(asks(cx));
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(asks(cx));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]

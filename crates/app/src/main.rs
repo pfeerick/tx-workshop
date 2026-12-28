@@ -64,6 +64,8 @@ mod simulator_view;
 mod simulator_window;
 mod simulators;
 mod special_functions;
+mod splash_files;
+mod splash_window;
 mod telemetry;
 mod telemetry_screens;
 #[cfg(test)]

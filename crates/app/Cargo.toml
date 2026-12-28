@@ -15,14 +15,17 @@ gpui-kit-assets.workspace = true
 tx-workshop-card.workspace = true
 tx-workshop-describe.workspace = true
 tx-workshop-etx.workspace = true
+tx-workshop-firmware.workspace = true
 tx-workshop-model.workspace = true
 tx-workshop-packs.workspace = true
 tx-workshop-report.workspace = true
 tx-workshop-simulator.workspace = true
 tx-workshop-sound.workspace = true
+tx-workshop-splash.workspace = true
 dirs.workspace = true
 image.workspace = true
 jiff.workspace = true
+tempfile = "3"
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
