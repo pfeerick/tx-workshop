@@ -29,6 +29,7 @@ use tx_workshop_model::{
 
 use crate::app::{APP_NAME, Settings, open_window};
 use crate::card_files::CardFiles;
+use crate::compare_view::CompareView;
 use crate::describe;
 use crate::document::Document;
 use crate::entry_table::EntryTable;
@@ -104,6 +105,7 @@ enum Screen {
     MainScreens,
     TelemetryScreens,
     Models,
+    Compare,
     Settings,
     Card,
 }
@@ -115,6 +117,7 @@ const SCREENS: [(&str, &[(&str, Screen)]); 4] = [
         "Model",
         &[
             ("Manage models", Screen::Models),
+            ("Compare models", Screen::Compare),
             ("Model setup", Screen::Setup),
         ],
     ),
@@ -258,6 +261,7 @@ struct Open {
     _saving_observer: Subscription,
     /// The settings of the radio's list of models, for the Manage models screen.
     list_settings: Entity<RadioGroup>,
+    compare: Entity<CompareView>,
     /// What EdgeTX's packs can add to the card.
     packs_page: Entity<PacksView>,
     _packs_observer: Subscription,
@@ -1140,6 +1144,8 @@ impl MainWindow {
         if !self.open.as_ref().is_some_and(was_there) {
             self.ticked_labels.clear();
         }
+        let compared = self.open.as_ref().filter(|open| was_there(open));
+        let compared = compared.map(|open| open.compare.read(cx).chosen());
         // Changes to the radio's settings stay with another model of the card.
         let (radio, packs_page, saving) = match self.open.take() {
             Some(open) if was_there(&open) => {
@@ -1173,6 +1179,30 @@ impl MainWindow {
         });
         let settings = radio.read(cx).settings().clone();
         let model = contents.model.map_err(|error| sentence(&error));
+        let model = model.map(|model| {
+            let document = cx.new(|_| {
+                let mut document = Document::new(model, &settings);
+                document.set_card_labels(card_labels);
+                document.set_files(files);
+                document
+            });
+            let setup = setup_page(&document, window, cx);
+            OpenModel {
+                screens: screens(&document, &setup, window, cx),
+                setup,
+                _observer: cx.observe_in(&document, window, |this, _, window, cx| {
+                    window.set_window_edited(this.has_unsaved(cx));
+                    cx.notify();
+                }),
+                document,
+            }
+        });
+        let compare = {
+            let document = model.as_ref().ok().map(|open| open.document.clone());
+            let (card, models) = (contents.card.clone(), contents.models.list.models.clone());
+            let radio = radio.clone();
+            cx.new(|cx| CompareView::new(card, radio, document, models, compared, window, cx))
+        };
         self.open = Some(Open {
             _packs_observer: cx.subscribe_in(
                 &packs_page,
@@ -1198,24 +1228,8 @@ impl MainWindow {
             }),
             saving,
             radio: radio.clone(),
-            model: model.map(|model| {
-                let document = cx.new(|_| {
-                    let mut document = Document::new(model, &settings);
-                    document.set_card_labels(card_labels);
-                    document.set_files(files);
-                    document
-                });
-                let setup = setup_page(&document, window, cx);
-                OpenModel {
-                    screens: screens(&document, &setup, window, cx),
-                    setup,
-                    _observer: cx.observe_in(&document, window, |this, _, window, cx| {
-                        window.set_window_edited(this.has_unsaved(cx));
-                        cx.notify();
-                    }),
-                    document,
-                }
-            }),
+            model,
+            compare,
         });
         let opened = self.open.as_ref().and_then(|open| {
             let model = open.model.as_ref().ok()?;
@@ -1280,6 +1294,8 @@ impl MainWindow {
         open.models = contents.models.clone();
         open.selected = contents.settings.selected_model().map(str::to_owned);
         labels::still_there(&mut self.ticked_labels, &open.models);
+        let models = open.models.list.models.clone();
+        (open.compare).update(cx, |compare, cx| compare.set_models(models, window, cx));
         open.radio.update(cx, |radio, cx| {
             radio.set_files(contents.files.clone());
             cx.notify();
@@ -2492,6 +2508,7 @@ impl Render for MainWindow {
         let content = match (&self.open, self.screen) {
             (None, _) => self.welcome(cx).into_any_element(),
             (Some(open), Screen::Card) => open.packs_page.clone().into_any_element(),
+            (Some(open), Screen::Compare) => open.compare.clone().into_any_element(),
             (Some(open), Screen::Settings) => open.settings_page.clone().into_any_element(),
             (Some(open), Screen::Models) => {
                 let file = open.file(cx);
@@ -3306,6 +3323,57 @@ pub(crate) mod tests {
         assert_eq!(count(cx), before + 1);
         let labels = document(&main, cx).read_with(cx, |d, _| d.model().labels());
         assert_eq!(labels.last().map(String::as_str), Some("L"));
+    }
+
+    #[gpui::test]
+    async fn compares_two_models(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.add_model("model12.yml", "Other");
+        let (main, cx) = open(&card, cx);
+        show(&main, Screen::Compare, cx);
+        let view = main.read_with(cx, |main, _| main.open.as_ref().unwrap().compare.clone());
+        let read = |view: &Entity<CompareView>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| (view.outcome_text().to_string(), view.text()))
+        };
+        assert!(read(&view, cx).0.starts_with("Choose two models"));
+        view.update(cx, |view, cx| view.choose(1, "model12.yml", cx));
+        cx.run_until_parked();
+        let (outcome, text) = read(&view, cx);
+        assert_eq!(outcome, "1 difference");
+        assert!(text.contains("Name | Glider | Other"), "{text}");
+
+        // It has the changes that aren't saved.
+        set_first_weight(&main, 35, cx);
+        let (outcome, text) = read(&view, cx);
+        assert_eq!(outcome, "2 differences");
+        assert!(text.contains("## CH1\nLine 1 |"), "{text}");
+        assert!(text.contains("Weight | 35% | 100%"), "{text}");
+        click("compare-swap", cx);
+        let (_, text) = read(&view, cx);
+        assert!(text.contains("Weight | 100% | 35%"), "{text}");
+
+        // The file against what is open here.
+        view.update(cx, |view, cx| view.choose(0, "model1.yml", cx));
+        cx.run_until_parked();
+        let (outcome, text) = read(&view, cx);
+        assert_eq!(outcome, "1 difference");
+        assert!(!text.contains("Glider"), "{text}");
+        click("compare-all", cx);
+        let (_, text) = read(&view, cx);
+        assert!(text.contains("Glider"), "{text}");
+
+        // From another card.
+        let other = TestCard::new();
+        other.add_model("model30.yml", "Far");
+        let folder = other.folder.clone();
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.open_card(0, folder, window, cx));
+        });
+        cx.run_until_parked();
+        assert!(read(&view, cx).0.starts_with("Choose two models"));
+        view.update(cx, |view, cx| view.choose(0, "model30.yml", cx));
+        cx.run_until_parked();
+        assert_eq!(read(&view, cx).0, "2 differences");
     }
 
     #[gpui::test]

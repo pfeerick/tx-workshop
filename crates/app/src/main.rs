@@ -10,6 +10,7 @@ mod app;
 mod buttons;
 mod card_files;
 mod checks;
+mod compare_view;
 mod curve_drawing;
 mod curve_field;
 mod curves;

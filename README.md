@@ -12,6 +12,7 @@ Development has just started. The app can already:
 - make a new transmitter without a card, with your stick mode, channel order and internal module
 - show the mixes of any model on the card. Choosing one here doesn't change which one is selected on the radio
 - choose which model the radio starts with
+- compare two models, also from two cards or different radios, and see each setting that differs
 - create, copy and delete models, and bring deleted ones back
 - edit, add, move and delete mixes and input lines, and save them without touching any other setting in the file
 - name inputs and outputs, and set each output's limits, subtrim, direction, curve and centre
