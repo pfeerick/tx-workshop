@@ -161,8 +161,44 @@ fn copies_everything_but_the_name() {
     assert_eq!(folder.read("model3.yml"), GLIDER.replace("Glider", "Two"));
     assert_eq!(folder.read("model3.txt"), "=Wings\n");
     assert_eq!(folder.read("model2.yml"), GLIDER);
+    // The checklist that the radio shows, also if there are others.
+    folder.write("GLIDER.TXT", "=Rudder\n");
+    fs::remove_file(folder.path("Glider.txt")).unwrap();
+    folder.write("model2.txt", "=Old\n");
+    let file = card.copy_model("model2.yml", &copy("Three")).unwrap();
+    assert_eq!(folder.read(&file.replace("yml", "txt")), "=Rudder\n");
     assert!(card.copy_model("model9.yml", &copy("Nine")).is_err());
     assert!(card.copy_model("../RADIO/radio.yml", &copy("No")).is_err());
+}
+
+#[test]
+fn finds_the_checklist_that_the_radio_shows() {
+    let (card, folder) = Folder::new("checklist");
+    folder.write("model1.yml", &GLIDER.replace("Glider", "My Glider"));
+    folder.write("notes.yml", GLIDER);
+    let models = ["model1.yml", "model2.yml", "model5.yml"];
+    assert_eq!(card.numbered_model_files().unwrap(), models);
+    // As the simulated T15, GX12 and X9E do (2026-12-28).
+    let shown = |file| {
+        let path = card.checklist(file).unwrap()?;
+        Some(path.file_name()?.to_str()?.to_owned())
+    };
+    assert_eq!(shown("model1.yml"), None);
+    for name in ["model1.txt", "my_glider.txt", "My Glider.txt"] {
+        folder.write(name, "=Wings\n");
+        assert_eq!(shown("model1.yml").as_deref(), Some(name));
+    }
+    assert!(card.checklist("model9.yml").is_err());
+    folder.write("model5.yml", "header:\n   name: \"\"\n");
+    folder.write(".txt", "=Nothing\n");
+    assert_eq!(shown("model5.yml"), None);
+
+    // Not on a card, but in a folder of the app.
+    card.set_checklists_by_file(true).unwrap();
+    assert_eq!(shown("model1.yml").as_deref(), Some("model1.txt"));
+    card.set_checklists_by_file(false).unwrap();
+    assert_eq!(shown("model1.yml").as_deref(), Some("My Glider.txt"));
+    assert!(!folder.path(".checklists-by-file").exists());
 }
 
 #[test]
@@ -240,9 +276,32 @@ fn some_radios_number_their_models() {
     assert!(card.delete_model("model00.yml").is_err());
     card.delete_model("model01.yml").unwrap();
     assert_eq!(card.restore_model("model01.yml").unwrap(), "model01.yml");
+    // The radio's own names are one ahead of its files.
+    folder.write("model00.yml", &GLIDER.replace("Glider", "MODEL01"));
+    folder.write("MODEL01.txt", "=Wings\n");
+    card.delete_model("model01.yml").unwrap();
+    assert_eq!(folder.read("MODEL01.txt"), "=Wings\n");
+    // Neither does a copy give another model a checklist.
+    folder.write("model01.yml", &GLIDER.replace("Glider", "MODEL02"));
+    fs::remove_file(folder.path("model02.yml")).unwrap();
+    let copied = card.copy_model("model00.yml", &copy("Other")).unwrap();
+    assert_eq!(copied, "model02.yml");
+    assert_eq!(folder.read("Other.txt"), "=Wings\n");
+    assert!(!folder.path("model02.txt").exists());
+    // In a folder of the app, each has the one with its file's name.
+    card.set_checklists_by_file(true).unwrap();
+    fs::remove_file(folder.path("model02.yml")).unwrap();
+    folder.write("model00.txt", "=Rudder\n");
+    assert_eq!(
+        card.copy_model("model00.yml", &copy("Other")).unwrap(),
+        "model02.yml"
+    );
+    assert_eq!(folder.read("model02.txt"), "=Rudder\n");
+    card.set_checklists_by_file(false).unwrap();
     for number in 3..60 {
         folder.write(&format!("model{number:02}.yml"), GLIDER);
     }
+    folder.write("model01.yml", GLIDER);
     assert!(card.create_model(&new("One too many")).is_err());
     assert!(card.next_model_name().is_err());
 }
