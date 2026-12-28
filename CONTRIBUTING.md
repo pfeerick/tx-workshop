@@ -6,7 +6,7 @@ TX Workshop is written independently of EdgeTX, OpenTX and Companion. **Don't co
 
 You can work from:
 
-- [the specification](docs/t15-specification.md). It is a copy, so open an issue if something in it is wrong or missing, and don't change it here
+- [the specification](docs/specification.md). It is a copy, so open an issue if something in it is wrong or missing, and don't change it here
 - EdgeTX's public user manual
 - files that a radio saved
 - what a running radio or simulator does
