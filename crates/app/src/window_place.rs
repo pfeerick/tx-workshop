@@ -36,6 +36,8 @@ pub enum Which {
     Downloads,
     /// The start-up picture of a radio without colour.
     Splash,
+    /// The radio's log files.
+    Logs,
 }
 
 impl Which {
@@ -47,6 +49,7 @@ impl Which {
             Which::Report => "report",
             Which::Downloads => "downloads",
             Which::Splash => "splash",
+            Which::Logs => "logs",
         }
     }
 
@@ -58,6 +61,7 @@ impl Which {
             Which::Report => size(px(560.), px(360.)),
             Which::Downloads => size(px(640.), px(360.)),
             Which::Splash => size(px(640.), px(420.)),
+            Which::Logs => size(px(720.), px(420.)),
         }
     }
 
@@ -69,6 +73,7 @@ impl Which {
             Which::Report => size(px(1060.), px(860.)),
             Which::Downloads => size(px(900.), px(680.)),
             Which::Splash => size(px(1100.), px(760.)),
+            Which::Logs => size(px(1200.), px(800.)),
         }
     }
 }

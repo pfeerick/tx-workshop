@@ -41,6 +41,7 @@ use crate::entry_table::EntryTable;
 use crate::etx::{self, Differences, OpenFile};
 use crate::input_table::InputTable;
 use crate::labels::{self, LabelForm};
+use crate::log_window;
 use crate::main_screens::MainScreens;
 use crate::mix_table::MixTable;
 use crate::model_copies::{ModelCopies, PutBack};
@@ -2444,6 +2445,13 @@ impl MainWindow {
         });
     }
 
+    /// Shows the logs of the open card, if there is one.
+    fn show_logs(&mut self, cx: &mut Context<Self>) {
+        let open = self.open.as_ref().filter(|open| open.file.is_none());
+        let card = open.map(|open| open.card.folder().to_owned());
+        cx.defer(move |cx| log_window::open(card, cx));
+    }
+
     /// Shows everything that the app downloads.
     fn show_downloads(&mut self, part: downloads::Part, cx: &mut Context<Self>) {
         let (simulators, packs) = (self.simulators.clone(), self.packs.clone());
@@ -2988,6 +2996,7 @@ impl MainWindow {
                     });
                 }))
                 .separator()
+                .item(item("Log files…", true, |this, _, cx| this.show_logs(cx)))
                 .item(item("Start-up picture…", true, |_, _, cx| {
                     cx.defer(splash_window::open);
                 }))
@@ -3552,6 +3561,14 @@ impl MainWindow {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_downloads(downloads::Part::Simulators, cx);
                             })),
+                    )
+                    .child(
+                        Button::new("log-files")
+                            .small()
+                            .ghost()
+                            .label("Log files")
+                            .debug_selector(|| "log-files".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.show_logs(cx))),
                     )
                     .child(
                         Button::new("start-up-picture")
