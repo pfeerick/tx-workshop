@@ -917,6 +917,17 @@ pub fn sign(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &App) -
         .into_any_element()
 }
 
+/// Something that stands out, but can be as it should.
+pub fn notice(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
+    let icon = Icon::new(IconName::TriangleAlert).small();
+    let icon = icon.text_color(cx.theme().warning);
+    h_flex()
+        .gap_1()
+        .text_sm()
+        .child(div().flex_none().child(icon))
+        .child(div().min_w_0().child(text.into()))
+}
+
 /// Says that things get in each other's way, for all to see.
 pub fn conflict(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
     let icon = Icon::new(IconName::TriangleAlert).small();

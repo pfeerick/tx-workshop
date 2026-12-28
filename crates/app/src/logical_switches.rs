@@ -427,6 +427,7 @@ fn form(document: &Document, number: u8) -> Layout {
     notes.extend(warnings(logical, model));
     Layout {
         picture: None,
+        notice: None,
         conflict: None,
         rows,
         notes,
