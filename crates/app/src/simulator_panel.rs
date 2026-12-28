@@ -24,6 +24,7 @@ use tx_workshop_simulator::{
 
 use tx_workshop_sound::{Player, Status, Volume};
 
+use crate::card_picture::for_screen;
 use crate::describe;
 use crate::document::Document;
 use crate::parts;
@@ -1209,15 +1210,8 @@ fn drop_later<T: Send + 'static>(value: T, cx: &App) {
 
 /// Repeats each dot `repeats` times, across and down.
 fn picture(screen: &Screen, repeats: u32) -> Option<Arc<RenderImage>> {
-    let mut pixels = screen.to_rgba()?;
-    // GPUI wants blue first.
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    let pixels = zoom::repeat(&pixels, screen.width, repeats);
-    let (width, height) = (screen.width * repeats, screen.height * repeats);
-    let buffer = image::RgbaImage::from_raw(width, height, pixels)?;
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+    let pixels = zoom::repeat(&screen.to_rgba()?, screen.width, repeats);
+    for_screen(screen.width * repeats, screen.height * repeats, pixels)
 }
 
 /// Looks every second whether the radio saved something, and reads it if so.
