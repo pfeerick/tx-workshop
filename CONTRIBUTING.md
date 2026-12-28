@@ -141,6 +141,12 @@ cargo run --release -p tx-workshop-firmware --example try_firmware -- check path
 
 Never write to a radio to test a change unless you know how to get it going again. The specification says how for each kind of radio.
 
+The tests of `crates/logs` use made-up logs. To see whether it can read real ones, run its example with the folder that they are in. It prints only counts and what went wrong, because logs can show where someone flew. Its output never has a name or a value from a file, so you can put it in an issue:
+
+```sh
+cargo run --release -p tx-workshop-logs --example check_logs -- path/to/card/LOGS
+```
+
 To look at the reports that `crates/report` makes without starting the app, run its example with a radio's settings file, a model file and an existing folder. It writes `radio.pdf` and `model.pdf` to the folder, and the same reports as web pages. A picture for the model can follow the folder:
 
 ```sh
@@ -196,6 +202,7 @@ cargo deny check licenses bans sources
 | `crates/download` | Downloads a file, for the other library crates |
 | `crates/etx` | Opens and saves `.etx` files, and puts them on a card, without a user interface |
 | `crates/firmware` | Opens, downloads and saves firmware files, and reads and writes a radio's firmware over USB, without a user interface |
+| `crates/logs` | Reads the radio's log files and prepares them for graphs, without a user interface |
 | `crates/packs` | Gets EdgeTX's SD card and sound packs, and puts them on a card, without a user interface |
 | `crates/report` | Makes reports of models and of the radio's settings, as PDF files, as pictures of the pages for a preview and as web pages, without a user interface |
 | `crates/simulator` | Loads and runs the simulator module, without a user interface |
