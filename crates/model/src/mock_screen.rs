@@ -7,7 +7,8 @@
 
 use crate::colour::{Colour, ThemeColours};
 use crate::main_screen::ScreenOptions;
-use crate::radios::{Hardware, OtherSettings, RadioType};
+use crate::radio_support::StatusLight;
+use crate::radios::{Hardware, KnobType, OtherSettings, RadioType};
 use crate::screen_layout::{Area, ScreenLayout, ScreenPlan};
 
 /// A screen that shows what a theme looks like.
@@ -58,6 +59,19 @@ pub enum MockShape {
         is_bold: bool,
         colour: u32,
     },
+}
+
+impl MockShape {
+    fn top(&self) -> u16 {
+        match self {
+            MockShape::Background { area, .. }
+            | MockShape::Box { area, .. }
+            | MockShape::Text { area, .. } => area.y,
+            MockShape::Polygon { points, .. } => {
+                points.iter().map(|(_, y)| *y).min().unwrap_or_default()
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,9 +139,14 @@ impl Paints {
 struct Sizes {
     /// In fortieths of the size on a screen with 480 x 320.
     scale: u16,
-    /// The height of a line in a list, and from one to the next.
-    line: (u16, u16),
-    /// The same for a field.
+    /// How far from the right the volume and the battery are.
+    status: u16,
+    /// The height of a channel with its monitor, and from one to the next.
+    channel: (u16, u16),
+    /// Where its mix starts, from the left of the screen and the top of the
+    /// channel, and the height of the mix.
+    mix: (u16, u16, u16),
+    /// The height of a field, and from one to the next.
     field: (u16, u16),
     /// Where the fields start, how wide they are, and from one to the next.
     fields: (u16, u16, u16),
@@ -142,7 +161,9 @@ impl Sizes {
     fn of(radio: &RadioType) -> Sizes {
         let usual = Sizes {
             scale: 40,
-            line: (37, 39),
+            status: 144,
+            channel: (54, 56),
+            mix: (81, 21, 29),
             field: (32, 38),
             fields: (218, 70, 72),
             button: (62, 66),
@@ -151,7 +172,9 @@ impl Sizes {
         match radio.screen {
             (800.., _) => Sizes {
                 scale: 55,
-                line: (49, 52),
+                status: 209,
+                channel: (72, 75),
+                mix: (118, 28, 39),
                 field: (44, 52),
                 fields: (363, 96, 99),
                 button: (85, 91),
@@ -159,13 +182,16 @@ impl Sizes {
             },
             (..480, ..480) => Sizes {
                 scale: 32,
-                line: (33, 35),
+                status: 107,
+                channel: (47, 49),
+                mix: (65, 18, 25),
                 field: (26, 31),
                 fields: (130, 56, 58),
                 button: (50, 53),
                 menu: (104, 64, 71),
             },
             (..480, _) => Sizes {
+                status: 128,
                 fields: (130, 52, 54),
                 menu: (36, 69, 73),
                 ..usual
@@ -206,9 +232,11 @@ impl RadioType {
             MockScreen::Main => canvas.main(self),
             MockScreen::Menu => canvas.menu(),
             MockScreen::Mixes => canvas.mixes(),
-            MockScreen::Settings => canvas.settings(),
+            MockScreen::Settings => canvas.settings(self),
             MockScreen::Warning => canvas.warning(),
         }
+        // Lists go on below the screen.
+        canvas.shapes.retain(|shape| shape.top() < canvas.height);
         canvas.shapes
     }
 }
@@ -297,6 +325,23 @@ impl Canvas {
         self.text(area, text, TextAlign::Left, size, colour);
     }
 
+    /// Makes the text that was drawn last bold, whatever its size.
+    fn embolden(&mut self) {
+        if let Some(MockShape::Text { is_bold, .. }) = self.shapes.last_mut() {
+            *is_bold = true;
+        }
+    }
+
+    /// A source with something like the sign that the radio has in front of it.
+    fn source(&mut self, x: u16, y: u16, name: &'static str, size: u16, colour: u32) {
+        let (left, half) = (x + self.px(1), self.px(size / 4));
+        self.shapes.push(MockShape::Polygon {
+            points: vec![(left, y - half), (left + 2 * half, y), (left, y + half)],
+            colour,
+        });
+        self.label(x + self.px(size - 2), y, name, size, colour);
+    }
+
     /// A field or button with a coloured edge.
     fn field(&mut self, area: (u16, u16, u16, u16), fill: u32) {
         let (corner, edge) = (self.px(5), self.paints.edge);
@@ -308,6 +353,21 @@ impl Canvas {
         let (corner, border) = (self.px(7), Some((self.px(4), self.paints.focus)));
         let area = (x - 2, y - 2, width + 4, height + 4);
         self.rounded(area, Some(fill), corner, border);
+    }
+
+    /// Something that is on or off.
+    fn toggle(&mut self, x: u16, y: u16, is_on: bool) {
+        let (height, _) = self.sizes.field;
+        let (fill, at) = match is_on {
+            true => (self.paints.active, 24),
+            false => (self.paints.field, 4),
+        };
+        let edge = Some((2, self.paints.edge));
+        let area = (x, y, self.px(52), height);
+        self.rounded(area, Some(fill), height / 2, edge);
+        let knob = self.px(24);
+        let area = (x + self.px(at), y + (height - knob) / 2, knob, knob);
+        self.rounded(area, Some(self.paints.strong), knob / 2, None);
     }
 
     /// A square with a cross that closes a page or the menu.
@@ -403,8 +463,14 @@ impl Canvas {
         });
         let hardware = Hardware::new(radio, |_, _, _| None, OtherSettings::default());
         let plan = ScreenPlan::new(layout, &options, &hardware);
+        let has_positions = (0..radio.knobs.len())
+            .any(|number| hardware.knob_type(number) == KnobType::SixPositions);
         for area in &plan.sliders {
-            self.slider(area);
+            let is_at_side = area.x == 0 || area.x + area.width == self.width;
+            match has_positions && !is_at_side {
+                true => self.positions(area),
+                false => self.slider(area),
+            }
         }
         for area in &plan.trims {
             self.trim(area);
@@ -415,13 +481,14 @@ impl Canvas {
         self.timer(&timer);
 
         let (x, y) = (value.x + self.px(5), value.y + self.px(16));
-        self.label(x, y, "Rud", 16, self.paints.field);
+        self.source(x, y, "Rud", 16, self.paints.field);
         self.label(x, y + self.px(26), "0", 31, self.paints.field);
 
         let (x, y) = (name.x + self.px(6), name.y + self.px(15));
         self.label(x, y, "MODEL01", 16, self.paints.strong);
 
         let (x, width) = (gauge.x, gauge.width);
+        self.source(x, gauge.y + self.px(8), "Rud", 13, self.paints.field);
         let area = (x, gauge.y, width, self.px(16));
         self.text(area, "50%", TextAlign::Middle, 13, self.paints.field);
         let (y, height) = (gauge.y + self.px(16), self.px(16));
@@ -429,21 +496,43 @@ impl Canvas {
         self.fill(x, y, width / 2, height, self.paints.warning);
     }
 
-    /// The battery, the signal and the clock at the right of the top bar.
+    /// The volume, the battery, the signal and the clock at the right of the top
+    /// bar.
     fn status(&mut self) {
-        let x = self.width - self.px(144);
+        let start = self.width - self.sizes.status;
+        let x = start;
         let (y, line) = (self.px(28), self.px(1));
         let area = (x, y, self.px(22), self.px(12));
         let inside = self.px(13);
         self.fill(x, y, inside, self.px(12), BATTERY);
         self.rounded(area, None, 0, Some((line, self.paints.field)));
+        let end = (x + self.px(22), y + self.px(2), self.px(2), self.px(8));
+        self.rounded(end, Some(self.paints.field), 0, None);
+        // Something like a loudspeaker, and how loud it is.
+        let (side, dot) = (self.px(14), self.px(6));
+        let (x, y) = (x + self.px(1), self.px(6));
+        let ring = Some((self.px(2), self.paints.field));
+        self.rounded((x, y, side, side), None, side / 2, ring);
+        let inset = (side - dot) / 2;
+        let area = (x + inset, y + inset, dot, dot);
+        self.rounded(area, Some(self.paints.field), dot / 2, None);
+        for (wave, height) in (0..).zip([6, 10, 14]) {
+            let colour = if wave == 0 {
+                self.paints.field
+            } else {
+                self.paints.off
+            };
+            let (height, width) = (self.px(height), self.px(2));
+            let at = x + self.px(16 + 4 * wave);
+            self.fill(at, y + (side - height) / 2, width, height, colour);
+        }
         for bar in 0..5 {
             let height = [5, 10, 15, 21, 31][usize::from(bar)];
-            let x = self.width - self.px(104 - 6 * bar);
+            let x = start + self.px(40 + 6 * bar);
             let y = self.px(38 - height);
             self.fill(x, y, self.px(4), self.px(height), self.paints.off);
         }
-        for (y, text) in [(6, "1 Jan"), (21, "12:00")] {
+        for (y, text) in [(6, "15 Jan"), (21, "12:00")] {
             let x = self.width - self.px(52);
             let area = (x, self.px(y), self.px(52), self.px(16));
             self.text(area, text, TextAlign::Middle, 13, self.paints.field);
@@ -479,14 +568,41 @@ impl Canvas {
         let end = self.px(8);
         let (long, inset) = (self.px(13), self.px(2));
         let length = area.width.max(area.height) - 2 * end;
-        for tick in 0..=20 {
-            let at = end + length * tick / 20;
+        let step = match length {
+            0..150 => 3,
+            150..200 => 4,
+            _ => 5,
+        };
+        let last = (length - 1) / step;
+        let start = end + (length - 1 - last * step) / 2;
+        for tick in 0..=last {
+            // The first and last lines are longer.
+            let is_end = tick == 0 || tick == last;
+            let less = if is_end { 0 } else { self.px(2) };
+            let (inset, long, at) = (inset + less, long - 2 * less, start + tick * step);
             match is_upright {
                 true => self.fill(area.x + inset, area.y + at, long, 1, self.paints.strong),
                 false => self.fill(area.x + at, area.y + inset, 1, long, self.paints.strong),
             }
         }
         self.handle(area);
+    }
+
+    /// A knob with six positions.
+    fn positions(&mut self, area: &Area) {
+        let side = area.height - 2;
+        let y = area.y + 1;
+        for (place, text) in (0..).zip(["1", "2", "3", "4", "5", "6"]) {
+            let x = area.x + self.px(4 + 12 * place);
+            let area = (x, y, side, side);
+            if place == 2 {
+                self.rounded(area, Some(self.paints.focus), self.px(3), None);
+                self.text(area, text, TextAlign::Middle, 16, self.paints.field);
+                self.embolden();
+            } else {
+                self.text(area, text, TextAlign::Middle, 13, self.paints.strong);
+            }
+        }
     }
 
     /// Where it is, and how large.
@@ -511,11 +627,35 @@ impl Canvas {
         let at = self.px(4);
         let ring = Some((self.px(6), self.paints.strong));
         self.rounded((x + at, y + at, side, side), Some(pale), side / 2, ring);
+        // Its hand.
+        let (from, to) = ((x + self.px(29), y + self.px(41)), self.px(17));
+        let half = self.px(2);
+        self.shapes.push(MockShape::Polygon {
+            points: vec![
+                (from.0, from.1 - half),
+                (from.0 + to, from.1 - to),
+                (from.0 + half, from.1),
+            ],
+            colour: self.paints.strong,
+        });
+        let dot = self.px(9);
+        let area = (from.0 - dot / 2, from.1 - dot / 2, dot, dot);
+        self.rounded(area, Some(self.paints.strong), dot / 2, None);
         let (right, size) = (self.px(170), self.px(16));
         let area = (x, y + self.px(19), right, size);
         self.text(area, "TMR1", TextAlign::Right, 13, self.paints.strong);
-        let area = (x, y + self.px(34), right, 2 * size);
-        self.text(area, "05:00", TextAlign::Right, 31, self.paints.strong);
+        // The middle of each part of the time.
+        for (middle, line, text, size) in [
+            (93, 50, "05", 31),
+            (118, 42, "M", 16),
+            (143, 50, "00", 31),
+            (166, 42, "S", 16),
+        ] {
+            let (width, height) = (self.px(size + 8), self.px(size));
+            let left = x + self.px(middle) - width / 2;
+            let area = (left, y + self.px(line) - height / 2, width, height);
+            self.text(area, text, TextAlign::Middle, size, self.paints.strong);
+        }
     }
 
     fn menu(&mut self) {
@@ -605,61 +745,60 @@ impl Canvas {
         let top = self.page(["Model Setup", "Mixes"]) + self.px(4);
         let left = self.px(4);
         let width = self.width - 2 * left;
-        let (height, step) = self.sizes.line;
+        let (height, step) = self.sizes.channel;
+        let (x, inset, inside) = self.sizes.mix;
         let field = self.paints.field;
-        let lines = [
-            ("CH1", "Rud"),
-            ("CH2", "Ele"),
-            ("CH3", "Thr"),
-            ("CH4", "Ail"),
+        // The throttle is down, and the other sticks are in the middle.
+        let channels = [
+            ("CH1", "Rud", "0%"),
+            ("CH2", "Ele", "0%"),
+            ("CH3", "Thr", "-100%"),
+            ("CH4", "Ail", "0%"),
         ];
-        for (line, (channel, source)) in (0..).zip(lines) {
-            let y = top + line * step;
+        for (place, (channel, source, output)) in (0..).zip(channels) {
+            let y = top + place * step;
             self.field((left, y, width, height), field);
-            self.label(
-                left + self.px(7),
-                y + self.px(13),
-                channel,
-                16,
-                self.paints.strong,
-            );
-            let (x, inset) = (self.px(81), self.px(4));
-            let area = (
-                x,
-                y + inset,
-                self.width - x - self.px(8),
-                height - 2 * inset,
-            );
-            match line {
+            let (name, line) = (left + self.px(7), y + self.px(13));
+            self.label(name, line, channel, 16, self.paints.strong);
+            self.monitor(y + 5, output);
+            let area = (x, y + inset, self.width - x - self.px(8), inside);
+            match place {
                 0 => self.focus(area, self.paints.active),
                 _ => self.field(area, self.paints.active),
             }
-            let middle = y + height / 2;
+            let middle = y + inset + inside / 2;
             self.label(x + self.px(5), middle, "100%", 16, self.paints.text);
-            self.label(x + self.px(71), middle, source, 16, self.paints.text);
+            self.source(x + self.px(57), middle, source, 16, self.paints.text);
         }
         let (height, _) = self.sizes.field;
         let y = top + 4 * step + 2;
-        let middle = y + height / 2;
-        self.label(
-            left + self.px(6),
-            middle,
-            "Show mixer monitors",
-            16,
-            self.paints.text,
-        );
-        let (x, knob) = (self.px(166), self.px(24));
-        let edge = Some((2, self.paints.edge));
-        let area = (x, y, self.px(52), height);
-        self.rounded(area, Some(self.paints.active), height / 2, edge);
-        let area = (x + self.px(24), middle - knob / 2, knob, knob);
-        self.rounded(area, Some(self.paints.strong), knob / 2, None);
-        let area = (left, y + height + self.px(5), width, height);
+        let (x, middle) = (left + self.px(6), y + height / 2);
+        self.label(x, middle, "Show mixer monitors", 16, self.paints.text);
+        self.toggle(self.px(166), y, true);
+        let area = (left, y + height + self.px(4), width, height);
         self.field(area, field);
         self.text(area, "+", TextAlign::Middle, 20, self.paints.strong);
     }
 
-    fn settings(&mut self) {
+    /// What a channel gives, as a bar to the left or right of a line.
+    fn monitor(&mut self, y: u16, output: &'static str) {
+        let middle = self.width - self.px(58);
+        let (length, height) = (self.px(50), self.px(14));
+        let is_down = output.starts_with('-');
+        if is_down {
+            self.fill(middle - length, y, length, height, self.paints.focus);
+        }
+        self.fill(middle, y, 1, height, self.paints.strong);
+        let gap = self.px(4);
+        let (x, align) = match is_down {
+            true => (middle + gap, TextAlign::Left),
+            false => (middle - gap - length, TextAlign::Right),
+        };
+        let area = (x, y, length, height);
+        self.text(area, output, align, 13, self.paints.strong);
+    }
+
+    fn settings(&mut self, radio: &RadioType) {
         let top = self.page(["Radio Setup", "Radio Settings"]) + self.px(4);
         let (height, step) = self.sizes.field;
         let (start, width, next) = self.sizes.fields;
@@ -681,31 +820,53 @@ impl Canvas {
                 self.text(inside, text, TextAlign::Right, 16, colour);
             }
         }
-        const BUTTONS: [&str; 10] = [
-            "Sound",
-            "Variometer",
-            "Haptic",
-            "Alarms",
-            "Backlight",
-            "Status LED",
-            "GPS",
-            "Features",
-            "Models",
-            "Shortcuts",
+        let has_light = radio.status_light() != StatusLight::None;
+        let has_shortcuts = !radio.shortcuts().is_empty();
+        let is_tight = self.width < 480 && !self.is_upright();
+        let mut buttons: Vec<&[&'static str]> = vec![
+            &["Sound"],
+            &["Variometer"],
+            &["Haptic"],
+            &["Alarms"],
+            &["Backlight"],
         ];
+        buttons.extend(has_light.then_some(["Status LED"].as_slice()));
+        buttons.push(&["GPS"]);
+        buttons.extend(match is_tight {
+            true => [["Enabled", "Features"].as_slice(), &["Manage", "Models"]],
+            false => [["Enabled Features"].as_slice(), &["Manage Models"]],
+        });
+        buttons.extend(has_shortcuts.then_some(["Key Shortcuts"].as_slice()));
+        buttons.push(match self.width {
+            800.. => &["Quick Menu Favorites"],
+            _ => &["Quick Menu", "Favorites"],
+        });
+
         let columns = if self.is_upright() { 2 } else { 3 };
         let (left, gap) = (self.px(8), self.px(4));
         let next = (self.width - 2 * left + gap) / columns;
         let (height, step) = self.sizes.button;
-        for (place, text) in (0..).zip(BUTTONS) {
-            let x = left + place % columns * next;
-            let y = top + 2 * self.sizes.field.1 + place / columns * step;
-            if y < self.height {
-                let area = (x, y, next - gap, height);
-                self.field(area, self.paints.field);
-                self.text(area, text, TextAlign::Middle, 16, self.paints.strong);
+        let mut y = top + 2 * self.sizes.field.1;
+        for row in buttons.chunks(usize::from(columns)) {
+            // A row that isn't full is in the middle.
+            let missing = columns - row.len() as u16;
+            let start = left + missing * next / 2;
+            for (place, lines) in (0..).zip(row) {
+                let (x, width) = (start + place * next, next - gap);
+                self.field((x, y, width, height), self.paints.field);
+                let line = self.px(21);
+                let first = y + (height - line * lines.len() as u16) / 2;
+                for (number, text) in (0..).zip(*lines) {
+                    let area = (x, first + number * line, width, line);
+                    self.text(area, text, TextAlign::Middle, 16, self.paints.strong);
+                }
             }
+            y += step;
         }
+        let (height, _) = self.sizes.field;
+        let middle = y + height / 2;
+        self.label(self.px(4), middle, "One log per day", 16, self.paints.text);
+        self.toggle(start, y, false);
     }
 
     fn warning(&mut self) {
@@ -738,6 +899,7 @@ impl Canvas {
         let (x, y) = if is_narrow { (15, 150) } else { (146, 100) };
         let (x, y) = (self.px(x), top + self.px(y));
         self.label(x, y, "Throttle not idle", 16, self.paints.text);
+        self.embolden();
 
         let (width, height) = (self.px(280), self.px(40));
         let area = (
@@ -812,7 +974,7 @@ mod tests {
                 for shape in &shapes {
                     let [(left, top), (right, bottom)] = corners(shape);
                     let is_good = left < right && top < bottom && right <= radio.screen.0;
-                    // Lists can go on below the screen.
+                    // Some reach below the screen, but nothing starts there.
                     assert!(is_good && top < radio.screen.1, "{}: {shape:?}", radio.name);
                 }
             }
@@ -838,6 +1000,79 @@ mod tests {
         assert_eq!(used(MockScreen::Mixes), [1, 2, 4, 5, 6, 7, 9]);
         assert_eq!(used(MockScreen::Settings), [1, 2, 4, 5, 6, 7, 8]);
         assert_eq!(used(MockScreen::Warning), [1, 2, 6, 7, 10]);
+    }
+
+    fn texts(shapes: &[MockShape]) -> Vec<&'static str> {
+        let text = |shape: &MockShape| match shape {
+            MockShape::Text { text, .. } => Some(*text),
+            _ => None,
+        };
+        shapes.iter().filter_map(text).collect()
+    }
+
+    /// The boxes without a border in this colour of the theme.
+    fn boxes(shapes: &[MockShape], number: u32) -> Vec<Area> {
+        let area = |shape: &MockShape| match shape {
+            MockShape::Box {
+                area,
+                fill: Some(fill),
+                border: None,
+                ..
+            } if *fill == number * 0x101010 => Some(*area),
+            _ => None,
+        };
+        shapes.iter().filter_map(area).collect()
+    }
+
+    #[test]
+    fn has_a_monitor_for_every_channel() {
+        for radio in RadioType::ALL
+            .iter()
+            .filter(|radio| radio.has_colour_screen)
+        {
+            let shapes = radio.mock_screen(MockScreen::Mixes, &numbered());
+            let mut lines = boxes(&shapes, 4);
+            lines.retain(|area| area.width == 1);
+            let [first, _, third, _] = lines[..] else {
+                panic!("{}: {lines:?}", radio.name);
+            };
+            assert!(lines.iter().all(|line| line.x == first.x), "{}", radio.name);
+
+            // The throttle is down, so only its bar is there, up to the line.
+            let [bar] = boxes(&shapes, 7)[..] else {
+                panic!("{}", radio.name);
+            };
+            assert_eq!(bar.x + bar.width, third.x, "{}", radio.name);
+            assert_eq!((bar.y, bar.height), (third.y, third.height));
+            let mut outputs = texts(&shapes);
+            outputs.retain(|text| ["0%", "-100%"].contains(text));
+            assert_eq!(outputs, ["0%", "0%", "-100%", "0%"]);
+        }
+    }
+
+    #[test]
+    fn shows_only_what_the_radio_has() {
+        let shows = |board: &str, screen, text| {
+            let radio = RadioType::for_board(board).unwrap();
+            texts(&radio.mock_screen(screen, &numbered())).contains(&text)
+        };
+        for (board, has_light) in [
+            ("t15", true),
+            ("nb4p", true),
+            ("el18", false),
+            ("st16", false),
+        ] {
+            let has = shows(board, MockScreen::Settings, "Status LED");
+            assert_eq!(has, has_light, "{board}");
+        }
+        for (board, has_shortcuts) in [("el18", true), ("nb4p", false)] {
+            let has = shows(board, MockScreen::Settings, "Key Shortcuts");
+            assert_eq!(has, has_shortcuts, "{board}");
+        }
+        for (board, has_positions) in [("tx16s", true), ("t15", false), ("tx16smk3", false)] {
+            let has = shows(board, MockScreen::Main, "6");
+            assert_eq!(has, has_positions, "{board}");
+        }
     }
 
     #[test]
