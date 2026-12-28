@@ -31,8 +31,8 @@ use crate::radio::{
 use crate::radio_backup::{RadioBackup, RadioBackups};
 use crate::radio_control::{RadioControl, RadioValue};
 use crate::radio_fields::{
-    File, Kind, NO_PAGE, NO_TWO_ALIKE, OWNER_ID, SELECTED_MODEL, Which, has_setting, in_use,
-    is_colour, kind_of, port_mode, settings_of, unused_port, usual,
+    File, Kind, NO_PAGE, NO_TWO_ALIKE, OWNER_ID, SELECTED_MODEL, Which, caution, has_setting,
+    in_use, is_colour, kind_of, port_mode, settings_of, unused_port, usual,
 };
 use crate::radio_trial::RadioTrial;
 use crate::radios::RadioType;
@@ -163,7 +163,7 @@ struct Port {
 }
 
 /// Settings that belong together.
-struct Facts {
+pub(crate) struct Facts {
     unit: Unit,
     group: &'static str,
     name: Option<String>,
@@ -177,6 +177,9 @@ pub struct RadioDifference {
     /// Readable, as in [`Setting::value`].
     pub before: String,
     pub after: String,
+    /// What to tell a person before they take it over, as in
+    /// [`Setting::caution`](crate::Setting::caution).
+    pub caution: Option<&'static str>,
     /// As in [`Setting::is_private`].
     pub(crate) is_private: bool,
 }
@@ -255,8 +258,8 @@ pub enum RadioDiskState {
 pub struct RadioFile {
     path: PathBuf,
     /// The file as it was last read or saved.
-    disk: Vec<u8>,
-    lines: Vec<Line>,
+    pub(crate) disk: Vec<u8>,
+    pub(crate) lines: Vec<Line>,
     /// The card's mixer scripts, for the names of their sources.
     pub(crate) script_files: Option<Vec<ScriptFile>>,
     /// `None` if it isn't known which card the file is of.
@@ -965,7 +968,7 @@ impl RadioFile {
     }
 
     /// The settings that can be changed, in the order of the radio's menus.
-    fn facts(&self) -> Vec<Facts> {
+    pub(crate) fn facts(&self) -> Vec<Facts> {
         fn visit(
             file: &File,
             setting: &Setting,
@@ -1230,7 +1233,7 @@ fn changed_with(key: &str) -> Option<&'static str> {
 
 /// What is different in `new`. Leaves out what only one of them can have, and
 /// what only means something else because of another setting.
-fn differences(old: &[Facts], new: &[Facts]) -> Vec<RadioChange> {
+pub(crate) fn differences(old: &[Facts], new: &[Facts]) -> Vec<RadioChange> {
     let find = |all: &'_ [Facts], unit: &Unit| all.iter().position(|facts| facts.unit == *unit);
     let removed = old.iter().filter(|facts| find(new, &facts.unit).is_none());
     let mut changes = Vec::new();
@@ -1282,6 +1285,7 @@ fn differences(old: &[Facts], new: &[Facts]) -> Vec<RadioChange> {
                 label: fact.label.clone(),
                 before,
                 after,
+                caution: caution(&fact.path.iter().map(String::as_str).collect::<Vec<_>>()),
                 is_private: is_private(&fact.path),
             });
         }

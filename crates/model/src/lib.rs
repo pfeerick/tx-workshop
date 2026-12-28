@@ -60,6 +60,7 @@ mod radio_fields;
 mod radio_file;
 mod radio_list;
 mod radio_support;
+mod radio_transfer;
 mod radio_trial;
 mod radios;
 mod screen_layout;
@@ -84,7 +85,7 @@ pub use button::{
 };
 pub use card::{Card, ModelEntry};
 pub use card_file::{FileKind, FileList};
-pub use card_models::{ModelCopy, NewModel};
+pub use card_models::{ModelCopy, NewModel, checklist_names};
 pub use colour::{Colour, ThemeColours};
 pub use curve::{CURVES, Curve, CurveFunction};
 pub use custom_curve::{
@@ -123,7 +124,7 @@ pub use mixer_script::{
     ScriptState, ScriptValue,
 };
 pub use model::{CHANNELS, DiskState, MAX_MIXES, Model, Overwrite, SaveOutcome};
-pub use model_list::{LabelMatch, ModelList, ModelOrder};
+pub use model_list::{LabelMatch, ModelList, ModelOrder, have_same_labels};
 pub use module_setup::{
     FailsafeMode, FailsafePosition, MAX_FAILSAFE_POSITION, ModuleEdit, ModuleKind, ModuleSetting,
     ModuleSetup, SettingValues,
@@ -148,6 +149,7 @@ pub use radio::{RadioSettings, STICK_MODES, Setting, SettingGroup};
 pub use radio_backup::{RadioBackup, RadioBackups};
 pub use radio_control::{RadioChoice, RadioControl, RadioNumber, RadioUnit, RadioValue};
 pub use radio_file::{RadioChange, RadioDifference, RadioDiskState, RadioFile, RadioSaveOutcome};
+pub use radio_transfer::RadioContents;
 pub use radio_trial::RadioTrial;
 pub use radios::{GX12, Hardware, KnobPlace, KnobType, RadioType, SwitchType, T15, TX16S_MK3};
 pub use screen_layout::{Area, ScreenLayout, ScreenPlan};

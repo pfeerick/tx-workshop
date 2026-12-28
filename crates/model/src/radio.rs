@@ -278,7 +278,7 @@ impl RadioSettings {
 
     /// Whether the radio knows its models by a number from 0 to 59, which is
     /// that of the file. The first is `model00.yml`.
-    pub(crate) fn numbers_models(&self) -> bool {
+    pub fn numbers_models(&self) -> bool {
         self.numbers_models
     }
 
@@ -429,7 +429,10 @@ pub(crate) fn with_selected_model(bytes: &[u8], file: &str) -> Option<Vec<u8>> {
     let lines = split_lines(bytes);
     let nodes = parse(&lines);
     if goes_by_number(&nodes, &lines) {
-        let number = (0..=u8::MAX).find(|number| numbered_model(*number) == file)?;
+        let number = (0..=u8::MAX).find(|number| {
+            // Capitals don't matter on a card.
+            numbered_model(*number).eq_ignore_ascii_case(file)
+        })?;
         return Some(with_settings(bytes, &[(MODEL_NUMBER, &number.to_string())]));
     }
     Some(with_lines(
@@ -487,6 +490,8 @@ mod tests {
         assert_eq!(settings.selected_model(), Some("model03.yml"));
         let changed = with_selected_model(bytes, "model12.yml").unwrap();
         assert_eq!(changed, b"board: gx12\ncurrModel: 12\ninvertLCD: 0\n");
+        let capitals = with_selected_model(bytes, "Model12.YML");
+        assert_eq!(capitals.unwrap(), changed);
         // It has no way to select these.
         for other in ["model3.yml", "model256.yml", "other.yml"] {
             assert_eq!(with_selected_model(bytes, other), None);

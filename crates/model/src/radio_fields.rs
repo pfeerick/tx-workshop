@@ -1136,7 +1136,7 @@ fn is_offered_inside(file: &File, list: &str, entry: &str, key: &str) -> bool {
 }
 
 /// What to tell a person before they change a setting.
-fn caution(path: &[&str]) -> Option<&'static str> {
+pub(crate) fn caution(path: &[&str]) -> Option<&'static str> {
     Some(match path {
         ["internalModule"] => {
             "It must be the transmitter that is built into the radio. With another one, no model \
