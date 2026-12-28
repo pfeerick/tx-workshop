@@ -21,6 +21,7 @@ use crate::entry_form::{self, Control, Layout};
 use crate::entry_table::{Page, Row};
 use crate::form::{self, Choice};
 use crate::number::{self, Format};
+use crate::previews::Listen;
 
 pub static PAGE: Page = Page {
     part: Part::SpecialFunctions,
@@ -277,10 +278,12 @@ fn form(document: &Document, number: u8) -> Layout {
             move |on| edit(SpecialFunctionEdit::Enabled(on)),
         ));
     }
-    let mut rows = vec![
-        first,
-        settings(document, now, Rc::new(move |action| Box::new(set(action)))),
-    ];
+    let mut own = settings(document, now, Rc::new(move |action| Box::new(set(action))));
+    if let (Some(listen), Some(last)) = (Listen::to(now, document.settings()), own.last_mut()) {
+        let is_there = listen.is_there(document);
+        last.set_listen(listen, is_there);
+    }
+    let mut rows = vec![first, own];
     if let Some(how) = repeat_of(now) {
         let every = match how {
             Repeat::Every(_) => how,
@@ -316,6 +319,10 @@ fn form(document: &Document, number: u8) -> Layout {
     notes.extend(note(now).map(str::to_owned));
     if let Some((kind, _)) = now.file() {
         notes.extend(form::file_notes(document, kind));
+    }
+    if document.settings().silences(now) {
+        notes
+            .push("The radio stays silent for this, because of Mode in its Sound settings.".into());
     }
     notes.extend(warnings(special, document));
     Layout {

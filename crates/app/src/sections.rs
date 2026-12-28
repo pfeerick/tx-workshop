@@ -12,6 +12,7 @@ use crate::document::Document;
 use crate::entry_table::{EntryTable, Page};
 use crate::form;
 use crate::global_functions::GlobalFunctions;
+use crate::previews::Previews;
 use crate::radio_document::RadioDocument;
 use crate::radio_group::{self, RadioGroup, Search};
 use crate::radio_saving::RadioSaving;
@@ -302,6 +303,10 @@ impl SectionPage {
             sections.remove(&key);
         }
         let written = write(&file, sections);
+        if !open {
+            // Its button to stop is out of sight now.
+            Previews::stop_all(cx);
+        }
         if open {
             self.get_ready(index, window, cx);
         }

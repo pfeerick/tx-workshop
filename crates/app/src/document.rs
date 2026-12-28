@@ -48,6 +48,7 @@ pub enum Typing {
 #[cfg_attr(test, derive(Clone))]
 pub struct Document {
     model: Model,
+    settings: RadioSettings,
     /// The names in the radio's settings.
     radio_names: SourceNames,
     /// Whether this holds the radio's global functions instead of a model.
@@ -77,6 +78,7 @@ impl Document {
         Document {
             described: Described::new(&model, settings.names(), settings.hardware()),
             model,
+            settings: settings.clone(),
             is_global: false,
             radio_names: settings.names().clone(),
             hardware: settings.hardware().clone(),
@@ -126,6 +128,11 @@ impl Document {
 
     pub fn set_card_labels(&mut self, labels: Vec<String>) {
         self.card_labels = labels;
+    }
+
+    /// The settings of the radio.
+    pub fn settings(&self) -> &RadioSettings {
+        &self.settings
     }
 
     pub fn files(&self) -> &CardFiles {
@@ -204,6 +211,7 @@ impl Document {
     }
 
     pub fn set_radio(&mut self, settings: &RadioSettings) {
+        self.settings = settings.clone();
         self.hidden_pages = hidden_pages(settings);
         self.label_language = settings.label_match().language;
         let changed =

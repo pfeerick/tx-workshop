@@ -32,6 +32,7 @@ use crate::curve_drawing;
 use crate::document::{Document, Typing};
 use crate::entry_table::Page;
 use crate::form::{self, Choice, Choices, Limit, hint, labelled, row};
+use crate::previews::{Listen, Previews};
 use crate::workspace::sentence;
 
 /// A change to the model.
@@ -136,6 +137,10 @@ pub struct Control {
     width: Pixels,
     /// A colour to show next to a list, as `0xRRGGBB`.
     swatch: Option<u32>,
+    /// What the button next to it plays, and whether it can.
+    listen: Option<(Listen, bool)>,
+    /// Whether its list has a search field although it is short.
+    searchable: bool,
 }
 
 #[derive(Clone)]
@@ -245,7 +250,14 @@ impl Control {
             kind,
             width,
             swatch: None,
+            listen: None,
+            searchable: false,
         }
+    }
+
+    /// Adds a button to hear what is chosen.
+    pub fn set_listen(&mut self, listen: Listen, is_there: bool) {
+        self.listen = Some((listen, is_there));
     }
 
     pub fn with_swatch(mut self, colour: u32) -> Control {
@@ -315,7 +327,9 @@ impl Control {
         C: FnOnce(&mut Model) -> Result<(), Error> + 'static,
     {
         let choices = form::file_choices(document, kind, none, now);
-        Control::choose(title, choices, &now.to_owned(), change)
+        let mut control = Control::choose(title, choices, &now.to_owned(), change);
+        control.searchable = true;
+        control
     }
 
     pub fn check<C>(
@@ -584,6 +598,8 @@ pub struct EntryForm {
     /// The point of the drawing that the mouse holds, counted from 0.
     held: Option<usize>,
     subscriptions: Vec<Subscription>,
+    _previews: Option<Subscription>,
+    _closing: Subscription,
 }
 
 impl EventEmitter<FormEvent> for EntryForm {}
@@ -596,6 +612,13 @@ impl EntryForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> EntryForm {
+        let previews = Previews::of_app(cx);
+        let closing = cx.entity_id();
+        let closing = cx.on_release(move |_, cx| {
+            if let Some(previews) = Previews::of_app(cx) {
+                previews.update(cx, |previews, cx| previews.keep_only(closing, None, cx));
+            }
+        });
         let mut this = EntryForm {
             document,
             page,
@@ -607,6 +630,8 @@ impl EntryForm {
             refused: None,
             held: None,
             subscriptions: Vec::new(),
+            _previews: previews.map(|all| cx.observe(&all, |_, _, cx| cx.notify())),
+            _closing: closing,
         };
         this.fill(window, cx);
         this
@@ -648,9 +673,10 @@ impl EntryForm {
                 Kind::Choose {
                     labels, current, ..
                 } => {
+                    let searchable = control.searchable || labels.len() > 9;
                     let choices = labels.iter().cloned().enumerate();
                     let choices = choices.map(|(index, label)| Choice::new(label, index));
-                    let list = form::select(choices, *current, labels.len() > 9, window, cx);
+                    let list = form::select(choices, *current, searchable, window, cx);
                     let chosen =
                         cx.subscribe_in(&list, window, move |this, _, event, window, cx| {
                             if let SelectEvent::Confirm(Some(index)) = event
@@ -690,7 +716,58 @@ impl EntryForm {
             };
             self.states.insert(title, state);
         }
+        // The button must not stop something else than it would play.
+        if let Some(previews) = Previews::of_app(cx) {
+            let (owner, listen) = (cx.entity_id(), self.listen());
+            previews.update(cx, |previews, cx| {
+                previews.keep_only(owner, listen.map(|(listen, _)| listen), cx);
+            });
+        }
         cx.notify();
+    }
+
+    fn listen(&self) -> Option<&(Listen, bool)> {
+        let mut controls = self.layout.rows.iter().flatten();
+        controls.find_map(|control| control.listen.as_ref())
+    }
+
+    /// The button to hear what is chosen, or to stop that.
+    fn listen_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let (listen, is_there) = self.listen()?.clone();
+        let previews = Previews::of_app(cx)?;
+        let owner = cx.entity_id();
+        let is_playing = previews.read(cx).is_playing(owner);
+        let (label, help) = match is_playing {
+            true => ("Stop", "Stops the preview"),
+            false => ("Preview", "Plays it once on this computer"),
+        };
+        let button = Button::new("preview")
+            .small()
+            .outline()
+            .debug_selector(|| "preview".into())
+            .label(label)
+            .tooltip(help)
+            .disabled(!is_there && !is_playing);
+        Some(button.on_click(cx.listener(move |this, _, _, cx| {
+            let document = this.document.read(cx);
+            let settings = document.settings().clone();
+            let card = document.files().card().cloned();
+            let listen = listen.clone();
+            previews.update(cx, |previews, cx| match is_playing {
+                true => previews.stop(cx),
+                false => previews.play(owner, listen, card, &settings, cx),
+            });
+        })))
+    }
+
+    /// Why a person doesn't hear the preview.
+    fn listen_problem(&self, cx: &mut Context<Self>) -> Option<SharedString> {
+        let owner = cx.entity_id();
+        let previews = Previews::of_app(cx)?;
+        let previews = previews.read(cx);
+        let is_silent = previews.is_playing(owner) && previews.is_silent();
+        let silent = "The volume next to the simulated radio is at 0%, so you can't hear this.";
+        previews.problem(owner).or(is_silent.then(|| silent.into()))
     }
 
     fn kind(&self, title: &str) -> Option<Kind> {
@@ -926,6 +1003,10 @@ impl EntryForm {
                     square.border_color(cx.theme().border).bg(rgb(colour))
                 }))
                 .children(check.as_ref().map(|check| self.checkbox(title, check, cx)))
+                .children(match control.listen {
+                    Some(_) => self.listen_button(cx),
+                    None => None,
+                })
                 .into_any_element(),
             (Kind::Colour { .. }, State::Colour(state)) => form::colour_field(state, title)
                 .debug_selector(move || format!("colour-{title}"))
@@ -1009,7 +1090,8 @@ impl Render for EntryForm {
                 let title = control.map_or((*title).into(), Control::label);
                 SharedString::from(format!("{title}: {error}"))
             })
-            .chain(self.refused.clone());
+            .chain(self.refused.clone())
+            .chain(self.listen_problem(cx));
         let errors: Vec<_> = errors
             .map(|error| div().text_sm().text_color(cx.theme().danger).child(error))
             .collect();

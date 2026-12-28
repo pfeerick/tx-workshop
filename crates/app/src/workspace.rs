@@ -44,6 +44,7 @@ use crate::packs::Packs;
 use crate::packs_view::{CardChanged, PacksView};
 use crate::parts;
 use crate::preferences;
+use crate::previews::Previews;
 use crate::radio_document::RadioDocument;
 use crate::radio_group::RadioGroup;
 use crate::radio_saving::{self, RadioSaving, SavingEvent};
@@ -1829,6 +1830,9 @@ impl MainWindow {
     }
 
     fn show_screen(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        if screen != self.screen {
+            Previews::stop_all(cx);
+        }
         self.screen = screen;
         // A long page adds its sections to the list, which can put them out of
         // view.
@@ -2666,6 +2670,8 @@ pub(crate) mod tests {
     use crate::packs::tests::{seed, seed_lists};
     use crate::session::Places;
     use crate::test_card::TestCard;
+    use std::time::Duration;
+    use tx_workshop_sound::{PreviewStatus, TrackProblem};
 
     fn start(cx: &mut TestAppContext) -> (Entity<MainWindow>, &mut VisualTestContext) {
         cx.update(|cx| {
@@ -4324,6 +4330,70 @@ pub(crate) mod tests {
         assert_eq!(card.read(), before);
         let screen = main.read_with(cx, |main, _| main.screen);
         assert_eq!(screen, Screen::SpecialFunctions);
+    }
+
+    #[gpui::test]
+    async fn a_preview_plays_until_it_is_over_or_out_of_sight(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let folder = card.folder.join("SOUNDS/en");
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["hello.wav", "bye.wav"] {
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+        let (_, cx) = open(&card, cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+        let previews = cx.update(|_, cx| Previews::of_app(cx).unwrap());
+        let owner = |cx: &mut VisualTestContext| previews.read_with(cx, |all, _| all.owner());
+        let wait = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+        };
+        let set = |status, cx: &mut VisualTestContext| {
+            previews.read_with(cx, |all, _| *all.status.borrow_mut() = status);
+        };
+
+        click("screen-Special functions", cx);
+        click("special-function-1", cx);
+        choose("choice-Function", "play track", cx);
+        // There is no file yet.
+        click("preview", cx);
+        assert!(owner(cx).is_none());
+        choose("choice-File", "hello", cx);
+        click("preview", cx);
+        wait(cx);
+        assert!(owner(cx).is_some());
+        // The same button stops it.
+        click("preview", cx);
+        assert!(owner(cx).is_none());
+
+        // Another file isn't what is playing.
+        click("preview", cx);
+        choose("choice-File", "bye", cx);
+        assert!(owner(cx).is_none());
+
+        click("preview", cx);
+        wait(cx);
+        set(PreviewStatus::Finished, cx);
+        wait(cx);
+        assert!(owner(cx).is_none());
+
+        set(PreviewStatus::BadTrack(TrackProblem::Empty), cx);
+        click("preview", cx);
+        wait(cx);
+        let form = owner(cx).unwrap();
+        previews.read_with(cx, |all, _| {
+            assert!(!all.is_playing(form));
+            assert_eq!(all.problem(form).unwrap(), "This file has no sound in it.");
+        });
+
+        // A sound of the radio needs no file.
+        set(PreviewStatus::Playing, cx);
+        choose("choice-Function", "play sound", cx);
+        click("preview", cx);
+        wait(cx);
+        assert!(owner(cx).is_some());
+        click("screen-Mixes", cx);
+        assert!(owner(cx).is_none());
     }
 
     #[gpui::test]
