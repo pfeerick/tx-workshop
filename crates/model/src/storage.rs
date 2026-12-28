@@ -103,6 +103,17 @@ pub(crate) fn replace_all(files: &[Replacement]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Does the same, and then reads each file to see that it is as it was written.
+pub(crate) fn replace_all_and_check(files: &[Replacement]) -> Result<(), Error> {
+    replace_all(files)?;
+    let is_wrong =
+        |file: &&Replacement| !fs::read(&file.path).is_ok_and(|bytes| bytes == file.bytes);
+    match files.iter().find(is_wrong) {
+        Some(file) => Err(Error::NotAsWritten(file.path.clone())),
+        None => Ok(()),
+    }
+}
+
 /// Gives replaced files their old contents, and returns those where that failed.
 fn undo(files: &[Replacement]) -> Vec<PathBuf> {
     let failed = files.iter().rev().filter(|file| {

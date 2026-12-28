@@ -1725,6 +1725,136 @@ fn models_keep_the_owner_id_that_their_receivers_know() {
 }
 
 #[test]
+fn copies_of_models_go_back() {
+    let card = TestCard::new("radio-model-copies");
+    let backups = card.backups();
+    let on_card = Card::open(&card.0).unwrap();
+    assert_eq!(on_card.model_backups(&backups).unwrap(), []);
+    let path = |file: &str| card.0.join("MODELS").join(file);
+    let model = |name: &str, id: &str| {
+        let module = "moduleData: \n   1:\n      type: TYPE_R9M_PXX2\n";
+        let id = match id {
+            "" => String::new(),
+            id => format!("modelRegistrationID: \"{id}\"\n"),
+        };
+        format!("header: \n   name: \"{name}\"\n{id}{module}")
+    };
+    let files = ["model1.yml", "model2.yml", "model3.yml", "model10.yml"];
+    // The folder names have the time, so only the order tells these apart.
+    let write_copy = |folder: &str, models: &[(&str, String)]| {
+        let folder = card.0.join("backups").join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        for (file, text) in models {
+            fs::write(folder.join(file), text).unwrap();
+        }
+    };
+    let plain = |name: &str| model(name, "");
+    write_copy("models-20260101-120000", &[(files[0], plain("Old"))]);
+    let copies = [plain("A"), plain("B"), plain("C"), plain("D")];
+    let with_names: Vec<_> = files.into_iter().zip(copies.clone()).collect();
+    write_copy("models-20260102-120000", &with_names);
+    // None of these is a copy of models.
+    write_copy("models-20260103-120000", &[]);
+    write_copy("models-mine", &[(files[0], plain("Mine"))]);
+    write_copy("radio-20260104-120000.yml", &[]);
+    fs::write(card.0.join("backups/models-20260105-120000"), "").unwrap();
+
+    let now = [plain("A"), model("B", "EXAMPLE1"), plain("Another one")];
+    for (file, text) in files.iter().zip(&now) {
+        fs::write(path(file), text).unwrap();
+    }
+    let all = on_card.model_backups(&backups).unwrap();
+    assert!(!format!("{all:?}").contains("EXAMPLE"));
+    let [latest, oldest] = &all[..] else {
+        panic!("{all:?}");
+    };
+    assert!(latest.made_at > oldest.made_at);
+    assert_eq!(oldest.models.len(), 1);
+    let states: Vec<_> = (latest.models.iter())
+        .map(|copy| {
+            let on_card = match &copy.on_card {
+                CopyState::Same => "same".to_owned(),
+                CopyState::Changed { model, loses_id } => format!("{} {loses_id}", model.name),
+                CopyState::Missing => "missing".to_owned(),
+            };
+            (&*copy.model.file, &*copy.model.name, on_card)
+        })
+        .collect();
+    let expected = [
+        ("model1.yml", "A", "same"),
+        ("model2.yml", "B", "B true"),
+        ("model3.yml", "C", "Another one false"),
+        ("model10.yml", "D", "missing"),
+    ];
+    assert_eq!(states, expected.map(|(a, b, c)| (a, b, c.to_owned())));
+
+    // A name that isn't in the copy, or leads elsewhere, changes nothing.
+    let restore = |backup: &ModelBackup, files: &[&str]| {
+        let files: Vec<_> = files.iter().map(|file| file.to_string()).collect();
+        on_card.restore_models(backup, &files, &backups)
+    };
+    let read = |file: &str| fs::read_to_string(path(file)).unwrap();
+    let count = || on_card.model_backups(&backups).unwrap().len();
+    for other in ["model4.yml", "../model1.yml", ""] {
+        assert!(restore(latest, &["model2.yml", other]).is_err(), "{other}");
+    }
+    assert_eq!((read("model2.yml"), count()), (now[1].clone(), 2));
+
+    // Only the chosen ones go back, and what was there has a copy first.
+    restore(
+        latest,
+        &["model1.yml", "model2.yml", "model2.yml", "model10.yml"],
+    )
+    .unwrap();
+    let after = files.map(read);
+    let expected = [&copies[0], &copies[1], &now[2], &copies[3]];
+    assert_eq!(after.each_ref(), expected);
+    let all = on_card.model_backups(&backups).unwrap();
+    assert_eq!(all.len(), 3);
+    let kept = &all[0];
+    assert_eq!(kept.models.len(), 1);
+    assert_eq!(
+        fs::read_to_string(kept.folder.join("model2.yml")).unwrap(),
+        now[1]
+    );
+
+    // Going back and forth makes no more copies, and the same again does nothing.
+    for backup in [kept, latest, latest] {
+        restore(backup, &["model2.yml"]).unwrap();
+        let expected = fs::read_to_string(backup.folder.join("model2.yml")).unwrap();
+        assert_eq!((read("model2.yml"), count()), (expected, 3));
+    }
+    restore(latest, &[]).unwrap();
+
+    // The radio can leave an empty file behind. That needs no copy.
+    fs::write(path("model2.yml"), "").unwrap();
+    restore(latest, &["model2.yml"]).unwrap();
+    assert_eq!((read("model2.yml"), count()), (copies[1].clone(), 3));
+
+    // What can't be read shows as another file, and stays as it is.
+    fs::remove_file(path("model3.yml")).unwrap();
+    fs::create_dir(path("model3.yml")).unwrap();
+    let all = on_card.model_backups(&backups).unwrap();
+    let state = &all[1].models[2].on_card;
+    assert!(matches!(
+        state,
+        CopyState::Changed {
+            loses_id: false,
+            ..
+        }
+    ));
+    assert!(restore(latest, &["model1.yml", "model3.yml"]).is_err());
+    assert!(path("model3.yml").is_dir());
+
+    // A card without models still has its copies.
+    fs::remove_dir_all(card.0.join("MODELS")).unwrap();
+    let all = on_card.model_backups(&backups).unwrap();
+    let mut states = all.iter().flat_map(|backup| &backup.models);
+    assert!(states.all(|copy| copy.on_card == CopyState::Missing));
+    assert!(restore(latest, &["model1.yml"]).is_err());
+}
+
+#[test]
 fn some_numbers_say_what_they_do() {
     let value = |board: &str, key: &str, number: i32| {
         let mut file = on(board);

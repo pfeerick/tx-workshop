@@ -41,6 +41,7 @@ mod main_screen;
 mod mix;
 mod mixer_script;
 mod model;
+mod model_backup;
 mod model_list;
 mod module_setup;
 mod module_type;
@@ -125,6 +126,7 @@ pub use mixer_script::{
 pub use model::{
     CHANNELS, DiskState, MAX_MIXES, MAX_REGISTRATION_ID_BYTES, Model, Overwrite, SaveOutcome,
 };
+pub use model_backup::{CopiedModel, CopyState, ModelBackup};
 pub use model_list::{LabelMatch, ModelList, ModelOrder};
 pub use module_setup::{
     FailsafeMode, FailsafePosition, MAX_FAILSAFE_POSITION, ModuleEdit, ModuleKind, ModuleSetting,
