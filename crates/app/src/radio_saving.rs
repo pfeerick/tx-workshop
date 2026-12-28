@@ -29,10 +29,6 @@ use crate::session::Places;
 use crate::simulators::Simulators;
 use crate::workspace::sentence;
 
-/// A file with this name marks a copy of a card, on which saving may be tried.
-/// This goes once saving to every card is switched on.
-const COPY_MARK: &str = "tx-workshop-copy.txt";
-
 const NO_SIMULATOR: &str = "Install the simulator for this radio first. New settings are tried in \
                             it before they go on your card.";
 
@@ -50,7 +46,6 @@ pub struct RadioSaving {
     /// New settings are tried in the radio's simulator before they are saved.
     simulators: Entity<Simulators>,
     backups: RadioBackups,
-    can_save: bool,
     has_backups: bool,
     busy: bool,
     /// What the last save or restore did.
@@ -59,12 +54,6 @@ pub struct RadioSaving {
 }
 
 impl EventEmitter<SavingEvent> for RadioSaving {}
-
-/// Whether the settings may be saved to this card. It has to be one that the app
-/// made, or a copy that the person marked as such.
-pub fn can_save(card: &Path, cx: &App) -> bool {
-    card.starts_with(&cx.global::<Places>().cards) || card.join(COPY_MARK).is_file()
-}
 
 /// The copies of this card's settings.
 pub fn backups(card: &Path, cx: &App) -> RadioBackups {
@@ -320,7 +309,6 @@ impl RadioSaving {
     ) -> RadioSaving {
         let backups = backups(card, cx);
         let mut this = RadioSaving {
-            can_save: can_save(card, cx),
             has_backups: false,
             busy: false,
             done: None,
@@ -346,10 +334,6 @@ impl RadioSaving {
         self.has_backups = self.backups.all().is_ok_and(|all| !all.is_empty());
     }
 
-    pub fn can_save(&self) -> bool {
-        self.can_save
-    }
-
     /// Whether the card's file is being replaced.
     pub fn is_busy(&self) -> bool {
         self.busy
@@ -367,7 +351,7 @@ impl RadioSaving {
 
     /// Whether there are changes that the person can save.
     pub fn has_unsaved(&self, cx: &App) -> bool {
-        self.can_save && self.radio.read(cx).file().has_changes()
+        self.radio_type(cx).is_some() && self.radio.read(cx).file().has_changes()
     }
 
     /// `leaving` says that the person wants to do something else afterwards.
@@ -596,9 +580,9 @@ impl RadioSaving {
 
     fn text(&self, radio: &RadioDocument, cx: &App) -> SharedString {
         if radio.on_card().is_damaged() {
-            let next = match (self.can_save, self.has_backups) {
-                (true, true) => "Put back one of the copies that the app made.",
-                _ => "If you have a copy of the file, put it on the card in place of this one.",
+            let next = match self.has_backups {
+                true => "Put back one of the copies that the app made.",
+                false => "If you have a copy of the file, put it on the card in place of this one.",
             };
             let text = format!(
                 "The radio's settings file, RADIO/radio.yml, is damaged: a part of it is \
@@ -607,9 +591,9 @@ impl RadioSaving {
             );
             return text.into();
         }
-        if !self.can_save {
-            return "Changes here are for the simulated radio only. The app doesn't save them to \
-                    the card, so they are gone when you close it."
+        if self.radio_type(cx).is_none() {
+            return "The app doesn't know this radio, so it can't try new settings or save them. \
+                    Changes here are gone when you close the app."
                 .into();
         }
         if !self.has_simulator(cx) {
@@ -653,6 +637,7 @@ impl Render for RadioSaving {
         let conflicts = radio.conflicts();
         let has_simulator = self.has_simulator(cx);
         let kind = self.radio_type(cx).filter(|_| !has_simulator);
+        let knows_radio = kind.is_some() || has_simulator;
         let is_getting = kind.is_some_and(|kind| self.simulators.read(cx).busy(kind).is_some());
         let line = v_flex()
             .flex_1()
@@ -667,11 +652,10 @@ impl Render for RadioSaving {
             })
             .when(!conflicts.is_empty(), |line| {
                 let names = radio_document::names(&conflicts);
-                let next = match self.can_save {
-                    true => "When you save, you can choose which to keep.",
-                    false => "Undo all shows the card's.",
-                };
-                line.child(format!("The card has another change of {names}. {next}"))
+                line.child(format!(
+                    "The card has another change of {names}. When you save, you can choose which \
+                     to keep."
+                ))
             });
         h_flex()
             .px_3()
@@ -680,7 +664,7 @@ impl Render for RadioSaving {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(line)
-            .when(self.can_save && self.has_backups, |row| {
+            .when(self.has_backups, |row| {
                 row.child(
                     Button::new("restore-radio-settings")
                         .small()
@@ -707,7 +691,7 @@ impl Render for RadioSaving {
                         })),
                 )
             })
-            .when(self.can_save && !is_damaged, |row| {
+            .when(!is_damaged && knows_radio, |row| {
                 row.children(kind.map(|kind| {
                     Button::new("get-simulator")
                         .small()
