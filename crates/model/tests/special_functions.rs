@@ -390,6 +390,32 @@ fn refuses_values_the_radio_would_not_take() {
     extended.edit_special_function(1, edit, &T15).unwrap();
 }
 
+/// The simulated GX12 offers 0 to 4, whichever telemetry screens are set up. There
+/// and on the X9D+ 2019, 0 goes back to the main screen (2026-12-28).
+#[test]
+fn shows_telemetry_screens_on_radios_without_colour() {
+    let show = |model: &str, screen, radio| {
+        let action = Action::ShowScreen {
+            screen,
+            repeat: Repeat::Once,
+        };
+        let mut model = self::model(model);
+        let edit = SpecialFunctionEdit::Action(action);
+        model.edit_special_function(1, edit, radio).is_ok()
+    };
+    let main = RADIO.replace("other: 1", "screenData:\n   0:\n      LayoutId: Layout1x1");
+    let wide = RadioType::for_board("x9d+2019").unwrap();
+    for radio in [&GX12, wide] {
+        assert_eq!(radio.screens_to_show(None), 0..=4);
+        for text in [RADIO, &main] {
+            assert!((0..=4).all(|screen| show(text, screen, radio)));
+            assert!(!show(text, 5, radio));
+        }
+    }
+    assert_eq!(T15.screens_to_show(None), 1..=10);
+    assert!(show(&main, 1, &T15) && !show(&main, 0, &T15) && !show(&main, 2, &T15));
+}
+
 #[test]
 fn undoes_what_the_radio_drops() {
     let sent = RADIO

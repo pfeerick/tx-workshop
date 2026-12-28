@@ -930,7 +930,7 @@ impl Model {
         let variables = self.global_variables(radio);
         let limits = Limits {
             override_channel: self.override_limit(),
-            screens: self.screens(),
+            screens: radio.screens_to_show(Some(self)),
             sensors: radio.sensors,
             buttons: radio.button_count(),
             variables: variables.iter().map(GlobalVariable::limits).collect(),
@@ -1559,7 +1559,7 @@ impl Model {
         Ok(())
     }
 
-    /// How many main screens the model has.
+    /// How many main screens the model has on a colour radio.
     pub fn screens(&self) -> u8 {
         let lines = self.lines();
         let nodes = parse(&lines);

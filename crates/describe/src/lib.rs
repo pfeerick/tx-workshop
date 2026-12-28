@@ -1027,6 +1027,22 @@ customFn:
 ";
 
     #[test]
+    fn says_which_kind_of_screen_a_function_shows() {
+        let text = |board: &str, screen| {
+            let text = format!(
+                "customFn:\n  0:\n    swtch: SA2\n    func: SET_SCREEN\n    def: \"{screen},1,1x\"\n"
+            );
+            let radio = RadioSettings::from_bytes(format!("board: {board}\n").as_bytes());
+            let model = Model::from_bytes("model1.yml", text.into_bytes());
+            let model = Described::new(&model, radio.names(), radio.hardware());
+            special_functions::action(&model.special_functions[0].action, &model)
+        };
+        assert_eq!(text("t15", 2), "Set Main Screen: 2");
+        assert_eq!(text("gx12", 2), "Set Screen: telemetry screen 2");
+        assert_eq!(text("gx12", 0), "Set Screen: main screen");
+    }
+
+    #[test]
     fn describes_the_logic() {
         let model = model(LOGIC);
         let texts = |part| -> Vec<String> {
