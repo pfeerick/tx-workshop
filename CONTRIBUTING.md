@@ -147,6 +147,18 @@ To look at the reports that `crates/report` makes without starting the app, run 
 cargo run -p tx-workshop-report --example make_report -- crates/describe/tests/radio.yml crates/describe/tests/glider.yml target
 ```
 
+To see what `crates/splash` makes of a picture, run its example with the picture, a radio without colour and the name for the new file:
+
+```sh
+cargo run -p tx-workshop-splash --example make_splash -- picture.png gx12 target/splash.png
+```
+
+If you change how `crates/splash` stores the picture, also run its test with the real modules of a radio with greys and one without, such as the X9D+ 2019 and the GX12. Set `TX_WORKSHOP_MODULE` as above:
+
+```sh
+cargo test --release -p tx-workshop-splash --test real_module -- --ignored
+```
+
 To make the same ready-to-run app that GitHub Actions builds, run `scripts/package.sh`. It puts the app for your computer in `dist/`, with the licences of the libraries inside it. It needs Python 3. On Windows, run it from Git Bash.
 
 ## Before you open a pull request
@@ -188,6 +200,7 @@ cargo deny check licenses bans sources
 | `crates/report` | Makes reports of models and of the radio's settings, as PDF files, as pictures of the pages for a preview and as web pages, without a user interface |
 | `crates/simulator` | Loads and runs the simulator module, without a user interface |
 | `crates/sound` | Plays the simulated radio's sound on the computer's speakers, and tracks and the radio's own sounds without a simulator |
+| `crates/splash` | Makes and changes the start-up picture of radios without colour, and puts it in a firmware file, without a user interface |
 | `docs` | A copy of the specification |
 | `packaging` | Files that go into the ready-to-run apps |
 | `scripts` | Scripts to pack the app, collect its libraries' licences and check that it starts |
