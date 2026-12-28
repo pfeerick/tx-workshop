@@ -70,6 +70,7 @@ pub fn model_report(
         title: described.setup.name.trim().into(),
         subtitle: "Model settings".into(),
         facts,
+        picture: None,
         sections,
     }
 }

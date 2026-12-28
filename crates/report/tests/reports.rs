@@ -8,7 +8,9 @@ use tx_workshop_model::{
     Action, Model, OutputEdit, Part, PlainAction, RadioFile, RadioType, SpecialFunctionEdit,
     SwitchKind,
 };
-use tx_workshop_report::{Block, Fact, Paper, Report, Section, Table, model_report, radio_report};
+use tx_workshop_report::{
+    Block, Choices, Fact, Paper, Picture, Report, Section, Table, model_report, radio_report,
+};
 
 const GLIDER: &str = include_str!("../../describe/tests/glider.yml");
 const QUAD: &str = include_str!("../../describe/tests/quad.yml");
@@ -44,6 +46,18 @@ screenData:
             0:
                widgetName: "Outputs"
 "#;
+
+/// A red dot.
+const PICTURE: &[u8] = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\
+\x01\0\x18\0\0\0\0\0\x04\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\xff\0";
+
+fn is_pdf(report: &Report, paper: Paper) -> bool {
+    let choices = Choices {
+        paper,
+        ..Choices::default()
+    };
+    report.to_pdf(&choices).unwrap().starts_with(b"%PDF")
+}
 
 fn date() -> Date {
     Date::new(2026, 12, 28).unwrap()
@@ -120,7 +134,7 @@ fn says_what_it_is_about() {
     assert_eq!(value(&report.facts, "File"), "model3.yml");
     assert_eq!(value(&report.facts, "Saved by version"), "2.12.0");
     assert_eq!(value(&report.facts, "Report made on"), "28 December 2026");
-    assert_eq!(report.file_name(), "Ventus 3 - Model settings.pdf");
+    assert_eq!(report.file_name("pdf"), "Ventus 3 - Model settings.pdf");
 
     own.edit_output(0, OutputEdit::Reversed(true)).unwrap();
     let report = report_of(&own, "tx16smk3");
@@ -279,7 +293,7 @@ fn says_which_parts_it_cannot_show() {
     // A model with tabs has nothing that can be shown.
     let tabs = GLIDER.replace("   ", "\t");
     let report = report_of(&model(&tabs), "tx16smk3");
-    assert!(report.to_pdf(Paper::A4).unwrap().starts_with(b"%PDF"));
+    assert!(is_pdf(&report, Paper::A4));
 }
 
 #[test]
@@ -310,7 +324,7 @@ fn an_empty_model_has_a_report() {
     let report = report_of(&Model::from_bytes("", Vec::new()), "t15");
     assert_eq!(report.title, "");
     for paper in Paper::ALL {
-        assert!(report.to_pdf(paper).unwrap().starts_with(b"%PDF"));
+        assert!(is_pdf(&report, paper));
     }
 }
 
@@ -370,7 +384,7 @@ fn the_radio_has_a_report() {
         functions,
         ["Number | On when | Function | Value", "GF2 | ON | Vario |"]
     );
-    assert!(report.to_pdf(Paper::Letter).unwrap().starts_with(b"%PDF"));
+    assert!(is_pdf(&report, Paper::Letter));
 }
 
 #[test]
@@ -483,4 +497,33 @@ fn says_if_the_radio_is_not_known() {
     assert!(file.is_damaged());
     assert!(says(first(&file), "is damaged"));
     assert!(!says(first(&radio("tx16smk3")), ""));
+}
+
+#[test]
+fn a_pdf_has_what_a_person_chose() {
+    let mut report = report_of(&model(GLIDER), "tx16smk3");
+    report.picture = Some(Picture::read(PICTURE).unwrap());
+    let has = |choices: &Choices| {
+        let pdf = report.to_pdf(choices).unwrap();
+        let pdf = String::from_utf8_lossy(&pdf);
+        // A picture, and the titles for going to a section.
+        ["/Subtype/Image", "/Title(Mixes)", "/Title(Inputs)"].map(|part| pdf.contains(part))
+    };
+    assert_eq!(has(&Choices::default()), [true; 3]);
+    let choices = Choices {
+        picture: false,
+        left_out: ["Mixes".to_owned()].into(),
+        ..Choices::default()
+    };
+    assert_eq!(has(&choices), [false, false, true]);
+}
+
+#[test]
+fn both_reports_have_other_titles() {
+    // So that leaving out a section of one doesn't change the other.
+    let model = report_of(&model(GLIDER), "tx16smk3");
+    let radio = radio_report(&radio("tx16smk3"), date());
+    for title in radio.section_titles() {
+        assert!(model.section_titles().all(|own| own != title), "{title}");
+    }
 }
