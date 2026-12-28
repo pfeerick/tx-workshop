@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::HashMap;
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read, Seek, Write};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -49,7 +49,7 @@ pub struct ArchiveFile {
     /// The date that the zip gives it.
     pub changed: Option<SystemTime>,
     /// Its place in the zip.
-    index: usize,
+    pub(crate) index: usize,
 }
 
 /// A file to put in a zip.
@@ -180,15 +180,7 @@ impl Archive {
 
     /// Unpacks one of [`files`](Self::files), and checks it.
     pub fn contents(&self, file: &ArchiveFile) -> Result<Vec<u8>> {
-        let mut zip = self.zip.clone();
-        let entry = zip.by_index(file.index).map_err(bad)?;
-        let mut bytes = Vec::with_capacity(file.size as usize);
-        // A zip can hold more than it says.
-        let read = entry.take(file.size + 1).read_to_end(&mut bytes);
-        if read.is_err() || bytes.len() as u64 != file.size || crc32fast::hash(&bytes) != file.crc {
-            return Err(bad(format!("{} is damaged", file.path)));
-        }
-        Ok(bytes)
+        unpack(&mut self.zip.clone(), file)
     }
 
     /// Unpacks everything once, to find out if the zip is damaged.
@@ -213,6 +205,21 @@ impl Archive {
     }
 }
 
+/// Unpacks a file, and checks it.
+pub(crate) fn unpack(
+    zip: &mut ZipArchive<impl Read + Seek>,
+    file: &ArchiveFile,
+) -> Result<Vec<u8>> {
+    let entry = zip.by_index(file.index).map_err(bad)?;
+    let mut bytes = Vec::with_capacity(file.size as usize);
+    // A zip can hold more than it says.
+    let read = entry.take(file.size + 1).read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() as u64 != file.size || crc32fast::hash(&bytes) != file.crc {
+        return Err(bad(format!("{} is damaged", file.path)));
+    }
+    Ok(bytes)
+}
+
 fn bad_name(name: &str) -> BadArchive {
     bad(format!("a card can't have a file named {name:?}"))
 }
@@ -227,7 +234,7 @@ fn check_depth(path: &CardPath) -> Result<()> {
 /// A zip and a card both have local dates without a time zone. This gives a time
 /// with which the card gets the same date as the zip, or one that is some hours
 /// off, because systems convert dates on cards in different ways.
-fn local_time(date: zip::DateTime) -> Option<SystemTime> {
+pub(crate) fn local_time(date: zip::DateTime) -> Option<SystemTime> {
     let date = civil::DateTime::new(
         date.year().try_into().ok()?,
         date.month().try_into().ok()?,
@@ -257,7 +264,7 @@ fn zip_time(time: SystemTime) -> Option<zip::DateTime> {
 }
 
 /// Files that macOS and Windows add to folders. They don't belong on a card.
-fn is_left_by_a_system(name: &str) -> bool {
+pub(crate) fn is_left_by_a_system(name: &str) -> bool {
     name.split('/').any(|name| {
         matches!(name, "__MACOSX" | ".DS_Store" | "Thumbs.db") || name.starts_with("._")
     })
