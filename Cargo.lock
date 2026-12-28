@@ -7663,7 +7663,10 @@ dependencies = [
 name = "tx-workshop-firmware"
 version = "0.1.0"
 dependencies = [
+ "jiff 1.1.1",
  "nusb",
+ "sysinfo",
+ "tempfile",
  "thiserror 2.0.24",
  "tx-workshop-model",
 ]

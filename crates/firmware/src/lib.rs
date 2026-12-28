@@ -3,9 +3,11 @@
 //! Opens firmware files, and reads and writes a radio's firmware over USB. Has no
 //! user interface.
 
+mod backups;
 mod connected;
 mod connection;
 mod dfu;
+mod drive;
 mod error;
 mod file;
 mod firmware;
@@ -19,8 +21,10 @@ mod test_files;
 mod uf2;
 mod usb;
 
+pub use backups::{Backup, Backups};
 pub use connected::ConnectedRadio;
 pub use connection::{OnProgress, Progress, Stage};
+pub use drive::Uf2Drive;
 pub use error::{Error, Result, WriteError};
 pub use file::{BadFile, CannotReplace, FirmwareFile, Format, Part};
 pub use firmware::{Firmware, Unsuitable};

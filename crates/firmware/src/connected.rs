@@ -73,7 +73,7 @@ impl ConnectedRadio {
         Ok(())
     }
 
-    /// Reads all that writing firmware could change. `Backups`
+    /// Reads all that writing firmware could change. [`Backups`](crate::Backups)
     /// keeps it.
     ///
     /// For an STM32H7 radio, this restarts the radio. It needs its bootloader for
