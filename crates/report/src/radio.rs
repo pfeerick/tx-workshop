@@ -81,6 +81,7 @@ pub fn radio_report(file: &RadioFile, date: Date) -> Report {
         title: "Radio settings".into(),
         subtitle: radio.unwrap_or_default(),
         facts,
+        picture: None,
         sections,
     }
 }

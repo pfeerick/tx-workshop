@@ -115,7 +115,7 @@ TMPDIR=/Volumes/TESTCARD cargo test -p tx-workshop-packs
 hdiutil detach /Volumes/TESTCARD
 ```
 
-To look at the PDF reports that `crates/report` makes without starting the app, run its example with a radio's settings file, a model file and an existing folder. It writes `radio.pdf` and `model.pdf` to the folder:
+To look at the PDF reports that `crates/report` makes without starting the app, run its example with a radio's settings file, a model file and an existing folder. It writes `radio.pdf` and `model.pdf` to the folder. A picture for the model can follow the folder:
 
 ```sh
 cargo run -p tx-workshop-report --example make_report -- crates/describe/tests/radio.yml crates/describe/tests/glider.yml target

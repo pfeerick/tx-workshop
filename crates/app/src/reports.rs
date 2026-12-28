@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
-use tx_workshop_report::{Paper, Report};
+use tx_workshop_report::{Choices, Paper, Report};
 
 /// How long the files for printing stay. Whatever shows one may still read it.
 const KEPT: Duration = Duration::from_hours(24);
@@ -28,13 +28,18 @@ pub enum Target {
 
 /// Makes the PDF and says where it is. Call it on a background thread.
 pub fn write(report: &Report, paper: Paper, target: Target) -> Result<PathBuf, String> {
-    let bytes = report.to_pdf(paper).map_err(|error| error.to_string())?;
+    let choices = Choices {
+        paper,
+        ..Choices::default()
+    };
+    let bytes = report.to_pdf(&choices);
+    let bytes = bytes.map_err(|error| error.to_string())?;
     let written = match target {
         Target::File(file) => {
             let file = with_ending(file, "pdf");
             fs::write(&file, bytes).map(|()| file)
         }
-        Target::Print(folder) => write_to_print(&folder, &report.file_name(), &bytes),
+        Target::Print(folder) => write_to_print(&folder, &report.file_name("pdf"), &bytes),
     };
     written.map_err(|error| error.to_string())
 }

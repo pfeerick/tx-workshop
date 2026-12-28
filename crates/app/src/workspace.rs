@@ -2782,7 +2782,8 @@ impl MainWindow {
             return;
         };
         let folder = dirs::document_dir().or_else(dirs::home_dir);
-        let chosen = cx.prompt_for_new_path(&folder.unwrap_or_default(), Some(&report.file_name()));
+        let chosen =
+            cx.prompt_for_new_path(&folder.unwrap_or_default(), Some(&report.file_name("pdf")));
         cx.spawn(async move |this, cx| {
             let chosen = chosen.await;
             let _ = this.update(cx, |this, cx| match chosen {
