@@ -13,6 +13,7 @@ use gpui::{
     SharedString, Subscription, Task, WeakEntity, Window, prelude::*,
 };
 use gpui_component::slider::{SliderEvent, SliderState};
+use tx_workshop_etx::EtxFile;
 use tx_workshop_model::{
     ButtonKind, Hardware, KnobType, Model, Part, RadioChange, RadioFile, RadioSettings,
     SwitchLetter,
@@ -91,6 +92,8 @@ pub enum Press {
 struct OpenModel {
     /// The card's folder.
     folder: PathBuf,
+    /// The file that the folder belongs to, if it isn't a card.
+    file: Option<EtxFile>,
     document: Entity<Document>,
     /// The radio's own settings.
     radio: Entity<RadioDocument>,
@@ -310,6 +313,7 @@ impl SimulatorPanel {
     pub fn show_model(
         &mut self,
         opened: Option<(PathBuf, Entity<Document>)>,
+        file: Option<EtxFile>,
         radio: &Entity<RadioDocument>,
         cx: &mut Context<Self>,
     ) {
@@ -344,6 +348,7 @@ impl SimulatorPanel {
                 }),
             ],
             folder,
+            file,
             document,
             radio: radio.clone(),
         });
@@ -471,7 +476,7 @@ impl SimulatorPanel {
             return;
         }
         let Some(model) = &self.model else { return };
-        let folder = model.folder.clone();
+        let (folder, file) = (model.folder.clone(), model.file.clone());
         let table = model.document.read(cx).model().clone();
         let settings = model.radio.read(cx).file().clone();
         let (firmware, changes) = self.simulators.read(cx).firmware(self.hardware.radio);
@@ -487,6 +492,9 @@ impl SimulatorPanel {
             move || -> Result<_> {
                 let firmware = firmware.map_or_else(|| places.load(radio), Ok)?;
                 let mut session = Session::prepare(&folder, &table, &settings, radio)?;
+                if let Some(file) = &file {
+                    session.name_checklists(file)?;
+                }
                 session.give_voice(&places.packs);
                 let radio = session.switch_on(&firmware, &controls, &[])?;
                 Ok((firmware, session, radio))

@@ -31,7 +31,7 @@ pub fn write(report: &Report, paper: Paper, target: Target) -> Result<PathBuf, S
     let bytes = report.to_pdf(paper).map_err(|error| error.to_string())?;
     let written = match target {
         Target::File(file) => {
-            let file = with_ending(file);
+            let file = with_ending(file, "pdf");
             fs::write(&file, bytes).map(|()| file)
         }
         Target::Print(folder) => write_to_print(&folder, &report.file_name(), &bytes),
@@ -39,18 +39,19 @@ pub fn write(report: &Report, paper: Paper, target: Target) -> Result<PathBuf, S
     written.map_err(|error| error.to_string())
 }
 
-/// Adds `.pdf` if it was left out, unless that is another file, as nobody was
+/// Adds the ending if it was left out, unless that is another file, as nobody was
 /// asked about that one.
-fn with_ending(file: PathBuf) -> PathBuf {
+pub fn with_ending(file: PathBuf, usual: &str) -> PathBuf {
     let has_ending = |file: &Path| {
         let ending = file.extension();
-        ending.is_some_and(|ending| ending.eq_ignore_ascii_case("pdf"))
+        ending.is_some_and(|ending| ending.eq_ignore_ascii_case(usual))
     };
     if has_ending(&file) {
         return file;
     }
     let mut longer = file.clone().into_os_string();
-    longer.push(".pdf");
+    longer.push(".");
+    longer.push(usual);
     let longer = PathBuf::from(longer);
     if longer.exists() { file } else { longer }
 }
@@ -102,10 +103,16 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(fs::read(first).unwrap(), b"1");
 
-        assert_eq!(with_ending(folder.join("b.PDF")), folder.join("b.PDF"));
-        assert_eq!(with_ending(folder.join("v1.2")), folder.join("v1.2.pdf"));
+        assert_eq!(
+            with_ending(folder.join("b.PDF"), "pdf"),
+            folder.join("b.PDF")
+        );
+        assert_eq!(
+            with_ending(folder.join("v1.2"), "pdf"),
+            folder.join("v1.2.pdf")
+        );
         fs::write(folder.join("v1.2.pdf"), "").unwrap();
-        assert_eq!(with_ending(folder.join("v1.2")), folder.join("v1.2"));
+        assert_eq!(with_ending(folder.join("v1.2"), "pdf"), folder.join("v1.2"));
         fs::remove_dir_all(folder).unwrap();
     }
 }

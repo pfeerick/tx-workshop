@@ -128,13 +128,21 @@ pub fn file_choices(
 /// What a person can miss in a list of files, and why.
 pub fn file_notes(document: &Document, kind: FileKind) -> Vec<String> {
     const MOST: usize = 5;
-    let Some(list) = document.files().list(kind) else {
+    let files = document.files();
+    if files.is_etx() && files.list(kind).is_none() {
+        return vec![
+            "An .etx file has no tracks or scripts in it, so there are none to choose from here."
+                .into(),
+        ];
+    }
+    let Some(list) = files.list(kind) else {
         return vec!["The app couldn't read the card's list of files.".into()];
     };
     let mut notes = Vec::new();
     if list.names.is_empty() {
         notes.push(format!(
-            "The card has no files for this in {}.",
+            "The {} has no files for this in {}.",
+            if files.is_etx() { "file" } else { "card" },
             list.folder
         ));
     }

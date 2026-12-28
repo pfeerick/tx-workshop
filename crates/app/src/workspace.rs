@@ -22,6 +22,7 @@ use gpui_component::{
     scroll::ScrollableElement,
     v_flex,
 };
+use tx_workshop_etx::{Error as EtxError, EtxFile};
 use tx_workshop_model::{
     Card, DiskState, Error, Model, ModelEntry, Overwrite, Page, Part, RadioFile, RadioSettings,
     RadioType, SaveOutcome, SetupEdit, T15,
@@ -34,6 +35,7 @@ use crate::compare_view::CompareView;
 use crate::describe;
 use crate::document::Document;
 use crate::entry_table::EntryTable;
+use crate::etx::{self, Differences, OpenFile};
 use crate::input_table::InputTable;
 use crate::labels::{self, LabelForm};
 use crate::main_screens::MainScreens;
@@ -68,6 +70,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     OpenCard,
+    OpenFile,
     Save,
     Undo,
     Redo,
@@ -85,6 +88,10 @@ enum Next {
         /// The transmitter that the person chose to open.
         transmitter: Option<Transmitter>,
     },
+    /// Open an `.etx` file.
+    File(PathBuf),
+    /// Save all of the open `.etx` file, to this place if there is one, and go on.
+    SaveFile(Option<PathBuf>, Box<Next>),
     /// Make a new model, and open it.
     Change(CardChange),
     Quit,
@@ -256,6 +263,8 @@ impl OpenModel {
 
 struct Open {
     card: Card,
+    /// The file that the card's folder belongs to, if it isn't a real card.
+    file: Option<OpenFile>,
     radio: Entity<RadioDocument>,
     _radio_observer: Subscription,
     settings_page: Entity<SectionPage>,
@@ -291,6 +300,8 @@ struct Question {
 /// Everything read from a card.
 struct Contents {
     card: Card,
+    /// A file that was just opened.
+    file: Option<EtxFile>,
     models: CardModels,
     files: CardFiles,
     chosen: Option<String>,
@@ -302,7 +313,7 @@ struct Contents {
 impl Contents {
     /// Reads the card with the chosen model, or with the one selected on the
     /// radio. Blocks while the files settle.
-    fn read(folder: PathBuf, chosen: Option<String>) -> Result<Contents, Error> {
+    fn read(folder: PathBuf, chosen: Option<String>, is_etx: bool) -> Result<Contents, Error> {
         let card = Card::open(folder)?;
         let radio = card.radio_file()?;
         let settings = radio.settings();
@@ -312,15 +323,39 @@ impl Contents {
             .ok_or(Error::NoSelectedModel)
             .and_then(|file| card.model_path(file))
             .and_then(Model::open);
+        let mut models = CardModels::read(&card, &settings);
+        models.is_etx = is_etx;
         Ok(Contents {
-            models: CardModels::read(&card, &settings),
-            files: CardFiles::read(&card, &settings),
+            models,
+            files: match is_etx {
+                true => CardFiles::read_etx(&card, &settings),
+                false => CardFiles::read(&card, &settings),
+            },
             card,
+            file: None,
             chosen,
             radio,
             settings,
             model,
         })
+    }
+}
+
+impl Contents {
+    /// Opens an `.etx` file, with the first model if it doesn't have the
+    /// selected one. Also says what isn't in it.
+    fn open_file(path: PathBuf, work: &Path) -> Result<(Contents, Option<Differences>), EtxError> {
+        let file = EtxFile::open(path, work)?;
+        let folder = file.card().folder().to_owned();
+        let mut contents = Contents::read(folder.clone(), None, true)?;
+        if contents.model.is_err()
+            && let Some(first) = contents.models.list.models.first()
+        {
+            contents = Contents::read(folder, Some(first.file.clone()), true)?;
+        }
+        let differences = Differences::of(&file)?;
+        contents.file = Some(file);
+        Ok((contents, differences))
     }
 }
 
@@ -566,7 +601,20 @@ impl MainWindow {
     /// Whether there is anything that can be saved to the card.
     fn has_unsaved(&self, cx: &App) -> bool {
         let settings = self.open.as_ref();
-        self.has_changes(cx) || settings.is_some_and(|open| open.saving.read(cx).has_unsaved(cx))
+        self.has_changes(cx)
+            || settings.is_some_and(|open| open.saving.read(cx).has_unsaved(cx))
+            || self.etx().is_some_and(|file| file.is_changed)
+    }
+
+    /// The open `.etx` file, if it isn't a card.
+    fn etx(&self) -> Option<&OpenFile> {
+        self.open.as_ref()?.file.as_ref()
+    }
+
+    /// Whether this is the working folder of the open `.etx` file.
+    fn is_etx(&self, folder: &Path) -> bool {
+        self.etx()
+            .is_some_and(|open| open.file.card().folder() == folder)
     }
 
     fn is_saving(&self, cx: &App) -> bool {
@@ -590,6 +638,9 @@ impl MainWindow {
                 cx,
             );
             return false;
+        }
+        if self.etx().is_some() {
+            return self.may_leave_file(next, window, cx);
         }
         if !self.has_changes(cx) {
             return self.may_leave_settings(next, window, cx);
@@ -619,6 +670,349 @@ impl MainWindow {
         false
     }
 
+    /// Like [`may_leave`](Self::may_leave), for an `.etx` file. Within the file,
+    /// changes to a model go to the working folder without a question, as they
+    /// are only kept once the file is saved.
+    fn may_leave_file(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let stays = match &next {
+            Next::Quit | Next::File(_) => false,
+            Next::Open { folder, .. } => self.is_etx(folder),
+            Next::Stay | Next::SaveFile(..) | Next::Change(_) => true,
+        };
+        if stays {
+            if self.has_changes(cx) {
+                self.write_open_model(next, window, cx);
+                return false;
+            }
+            return matches!(next, Next::SaveFile(..)) || self.may_leave_radio(next, window, cx);
+        }
+        if !self.has_unsaved(cx) {
+            return self.may_leave_radio(next, window, cx);
+        }
+        let name = self.etx().map(OpenFile::name).unwrap_or_default();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Save your changes to {name}?"),
+            Some("Otherwise they are lost."),
+            &[
+                PromptButton::ok("Save"),
+                PromptButton::new("Don't save"),
+                PromptButton::cancel("Cancel"),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            this.update_in(cx, |this, window, cx| match answer {
+                Ok(0) => this.save(next, window, cx),
+                Ok(1) if this.may_leave_radio(next.clone(), window, cx) => {
+                    this.go(next, window, cx);
+                }
+                _ => {}
+            })
+        })
+        .detach_and_log_err(cx);
+        false
+    }
+
+    /// Notes that something in the working folder of an `.etx` file is another
+    /// thing now, and finds out whether that still differs from the file.
+    fn working_folder_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_mut().and_then(|open| open.file.as_mut()) else {
+            return;
+        };
+        open.is_changed = true;
+        let file = open.file.clone();
+        let check = cx.background_spawn(async move { file.has_changes() });
+        open.check = Some(cx.spawn_in(window, async move |this, cx| {
+            let has_changes = check.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(open) = this.open.as_mut().and_then(|open| open.file.as_mut()) {
+                    open.is_changed = has_changes.unwrap_or(true);
+                }
+                window.set_window_edited(this.has_unsaved(cx));
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Saves the settings in the working folder if they changed, and then the
+    /// file. The open model is there already.
+    fn save_file(
+        &mut self,
+        to: Option<PathBuf>,
+        next: Next,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else { return };
+        if open.saving.read(cx).has_unsaved(cx) {
+            let next = Next::SaveFile(to, Box::new(next));
+            self.save_settings(Some(next), window, cx);
+            return;
+        }
+        let Some(mut file) = self.etx().map(|open| open.file.clone()) else {
+            return;
+        };
+        self.saving = true;
+        self.changes += 1;
+        cx.notify();
+        let write = cx.background_spawn(async move {
+            let result = match to {
+                Some(path) => file.save_as(path),
+                None => file.save(),
+            };
+            (file, result)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (file, result) = write.await;
+            this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                cx.notify();
+                match result {
+                    Ok(()) => {
+                        if let Some(open) = &mut this.open {
+                            open.file = Some(OpenFile::new(file));
+                        }
+                        this.notice = None;
+                        window.set_window_edited(this.has_unsaved(cx));
+                        if next != Next::Stay && this.may_leave(next.clone(), window, cx) {
+                            this.go(next, window, cx);
+                        }
+                    }
+                    Err(EtxError::NoName) => this.save_file_as(next, window, cx),
+                    Err(EtxError::ChangedOnDisk(path)) => {
+                        this.ask_to_replace_file(path, next, window, cx);
+                    }
+                    Err(error) => {
+                        let text = format!("{} The file wasn't saved.", sentence(&error));
+                        window.push_notification(Notification::error(text).autohide(false), cx);
+                    }
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn ask_to_replace_file(
+        &mut self,
+        path: PathBuf,
+        next: Next,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.etx().map(OpenFile::name).unwrap_or_default();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Replace {name}?"),
+            Some(
+                "Another program changed this file after you opened it. If you replace it, those \
+                 changes are lost.",
+            ),
+            &[
+                PromptButton::ok("Save under another name…"),
+                PromptButton::new("Replace"),
+                PromptButton::cancel("Cancel"),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            this.update_in(cx, |this, window, cx| match answer {
+                Ok(0) => this.save_file_as(next, window, cx),
+                Ok(1) => this.save_to(Some(path), next, window, cx),
+                _ => {}
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Asks for a place, and saves the open `.etx` file there.
+    fn save_file_as(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_for_place(window, cx, move |this, path, window, cx| {
+            this.save_to(Some(path), next, window, cx);
+        });
+    }
+
+    /// Saves everything in the open `.etx` file.
+    fn save_to(
+        &mut self,
+        path: Option<PathBuf>,
+        next: Next,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_saving(cx) || self.loading || self.show_errors("Nothing was saved.", window, cx)
+        {
+            return;
+        }
+        let next = Next::SaveFile(path, Box::new(next));
+        if self.may_leave(next.clone(), window, cx) {
+            self.go(next, window, cx);
+        }
+    }
+
+    /// Asks where to put an `.etx` file.
+    fn ask_for_place(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let now = self.etx().and_then(|open| open.file.path());
+        let folder = now.and_then(Path::parent).map(Path::to_owned);
+        let folder = folder.or_else(dirs::document_dir).or_else(dirs::home_dir);
+        let name = match self.etx() {
+            Some(open) if open.file.path().is_some() => open.name().to_string(),
+            _ => {
+                let transmitter = self.open_transmitter(cx).map(Transmitter::label);
+                etx::file_name(&transmitter.unwrap_or_default())
+            }
+        };
+        let chosen = cx.prompt_for_new_path(&folder.unwrap_or_default(), Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = chosen.await;
+            this.update_in(cx, |this, window, cx| match chosen {
+                Ok(Ok(Some(path))) => {
+                    let path = reports::with_ending(path, tx_workshop_etx::EXTENSION);
+                    then(this, path, window, cx);
+                }
+                Ok(Err(error)) => {
+                    let text = format!("Couldn't ask for a place: {error}");
+                    window.push_notification(Notification::error(text), cx);
+                }
+                _ => {}
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Puts what is on the card into a new `.etx` file.
+    fn export_card(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        if self.is_saving(cx) || self.loading {
+            let text = "The card is busy. Try again in a moment.";
+            window.push_notification(Notification::info(text), cx);
+            return;
+        }
+        let card = open.card.clone();
+        let work = cx.global::<Places>().etx.clone();
+        let has_unsaved = self.has_unsaved(cx);
+        self.saving = true;
+        cx.notify();
+        let write = cx.background_spawn(async move {
+            let mut file = EtxFile::of_card(&card, &work)?;
+            file.save_as(path)?;
+            let models = file.card().models()?.len();
+            let differences = Differences::of(&file)?;
+            Ok((OpenFile::new(file).name(), models, differences))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let written: Result<_, EtxError> = write.await;
+            this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                cx.notify();
+                let (name, models, differences) = match written {
+                    Ok(written) => written,
+                    Err(error) => {
+                        let text = format!("{} The file wasn't saved.", sentence(&error));
+                        window.push_notification(Notification::error(text).autohide(false), cx);
+                        return;
+                    }
+                };
+                let models = match models {
+                    1 => "1 model".to_owned(),
+                    count => format!("{count} models"),
+                };
+                let mut text = format!("{name} now has {models} and the radio's settings.");
+                if has_unsaved {
+                    text += " Your changes that aren't saved on the card aren't in it.";
+                }
+                let stays = has_unsaved || differences.as_ref().is_some_and(|all| all.stays);
+                if let Some(differences) = differences {
+                    text = format!("{text} {}", differences.text);
+                }
+                let note = match stays {
+                    true => Notification::warning(text).autohide(false),
+                    false => Notification::success(text),
+                };
+                window.push_notification(note, cx);
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Lets the person choose an `.etx` file to open.
+    fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = chosen.await;
+            this.update_in(cx, |this, window, cx| match chosen {
+                Ok(Ok(Some(mut files))) => {
+                    if let Some(file) = files.pop() {
+                        this.open_file(file, window, cx);
+                    }
+                }
+                Ok(Err(error)) => {
+                    this.error = Some(format!("Couldn't show the file picker: {error}").into());
+                    cx.notify();
+                }
+                Ok(Ok(None)) | Err(_) => {}
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let next = Next::File(path);
+        if self.may_leave(next.clone(), window, cx) {
+            self.go(next, window, cx);
+        }
+    }
+
+    fn load_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.loading = true;
+        self.changes += 1;
+        self.error = None;
+        self.without_settings = None;
+        cx.notify();
+        let started = self.changes;
+        let before = self.edited(cx);
+        let next = Next::File(path.clone());
+        let work = cx.global::<Places>().etx.clone();
+        let read = cx.background_spawn(async move { Contents::open_file(path, &work) });
+        cx.spawn_in(window, async move |this, cx| {
+            let contents = read.await;
+            this.update_in(cx, |this, window, cx| {
+                if this.changes != started {
+                    return;
+                }
+                this.loading = false;
+                cx.notify();
+                match contents {
+                    Ok((contents, differences)) => {
+                        // Someone may have typed while it was loading.
+                        if this.edited(cx) != before && !this.may_leave(next, window, cx) {
+                            return;
+                        }
+                        this.show(contents, window, cx);
+                        if let Some(differences) = differences {
+                            let note = Notification::info(differences.text);
+                            window.push_notification(note.autohide(!differences.stays), cx);
+                        }
+                    }
+                    Err(error) => this.error = Some(sentence(&error)),
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
     /// Like [`may_leave`](Self::may_leave), for the radio's settings.
     fn may_leave_settings(
         &mut self,
@@ -631,7 +1025,8 @@ impl MainWindow {
         let leaves_card = match &next {
             Next::Quit => true,
             Next::Open { folder, .. } => folder != open.card.folder(),
-            Next::Stay | Next::Change(_) => false,
+            Next::File(_) => true,
+            Next::Stay | Next::SaveFile(..) | Next::Change(_) => false,
         };
         if !leaves_card || !open.saving.read(cx).has_unsaved(cx) {
             return self.may_leave_radio(next, window, cx);
@@ -672,6 +1067,7 @@ impl MainWindow {
     fn settings_written(&mut self, leaving: bool, window: &mut Window, cx: &mut Context<Self>) {
         // A slower read from before this is out of date.
         self.changes += 1;
+        self.working_folder_changed(window, cx);
         window.set_window_edited(self.has_unsaved(cx));
         if let Some(open) = &mut self.open
             && open.chosen.is_none()
@@ -743,6 +1139,8 @@ impl MainWindow {
         }
         match command {
             Command::OpenCard => self.choose_card(window, cx),
+            Command::OpenFile => self.choose_file(window, cx),
+            Command::Save if self.etx().is_some() => self.save(Next::Stay, window, cx),
             Command::Save => {
                 let settings =
                     (self.open.as_ref()).is_some_and(|o| o.saving.read(cx).has_unsaved(cx));
@@ -772,6 +1170,8 @@ impl MainWindow {
                 model,
                 transmitter,
             } => self.load(folder, model, transmitter, window, cx),
+            Next::File(path) => self.load_file(path, window, cx),
+            Next::SaveFile(to, next) => self.save_file(to, *next, window, cx),
             Next::Change(change) => self.change_card(change, window, cx),
             Next::Quit => cx.quit(),
         }
@@ -814,7 +1214,8 @@ impl MainWindow {
                 let Some(open) = &self.open else { return };
                 let is_open = open.file(cx).as_ref() == Some(&entry.file);
                 let has_changes = is_open && self.has_changes(cx);
-                let (title, detail) = models::delete_question(&entry, has_changes);
+                let (title, detail) =
+                    models::delete_question(&entry, open.file.is_some(), has_changes);
                 let buttons = [PromptButton::new("Delete"), PromptButton::cancel("Cancel")];
                 let level = PromptLevel::Warning;
                 let answer = window.prompt(level, &title, Some(&detail), &buttons, cx);
@@ -1010,6 +1411,9 @@ impl MainWindow {
                         *label = new;
                     }
                 }
+                if done.is_ok() {
+                    this.working_folder_changed(window, cx);
+                }
                 match done {
                     Ok(Some(model)) => {
                         if model.is_some() && !is_about_labels {
@@ -1051,6 +1455,14 @@ impl MainWindow {
             })
         })
         .detach_and_log_err(cx);
+    }
+
+    /// Opens a card's folder or an `.etx` file.
+    pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        match etx::is_etx(&path) {
+            true => self.open_file(path, window, cx),
+            false => self.open_card(path, window, cx),
+        }
     }
 
     pub fn open_card(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -1116,7 +1528,8 @@ impl MainWindow {
             transmitter: transmitter.clone(),
         };
         let before = self.edited(cx);
-        let read = cx.background_spawn(async move { Contents::read(folder, model) });
+        let is_etx = self.is_etx(&folder);
+        let read = cx.background_spawn(async move { Contents::read(folder, model, is_etx) });
         cx.spawn_in(window, async move |this, cx| {
             let contents = read.await;
             this.update_in(cx, |this, window, cx| {
@@ -1133,10 +1546,12 @@ impl MainWindow {
                         let folder = contents.card.folder().to_owned();
                         let board = transmitters::board(&contents.settings);
                         this.warn_about_other_radio(transmitter, board.clone(), window, cx);
-                        this.change_transmitters(
-                            move |list| transmitters::opened(list, &folder, board),
-                            cx,
-                        );
+                        if !this.is_etx(&folder) {
+                            this.change_transmitters(
+                                move |list| transmitters::opened(list, &folder, board),
+                                cx,
+                            );
+                        }
                         this.show(contents, window, cx);
                     }
                     Err(error) => {
@@ -1188,26 +1603,32 @@ impl MainWindow {
         let compared = self.open.as_ref().filter(|open| was_there(open));
         let compared = compared.map(|open| open.compare.read(cx).chosen());
         // Changes to the radio's settings stay with another model of the card.
-        let (radio, packs_page, saving) = match self.open.take() {
+        let new_file = contents.file.map(OpenFile::new);
+        let (radio, packs_page, saving, file) = match self.open.take() {
             Some(open) if was_there(&open) => {
                 (open.radio).update(cx, |radio, _| radio.take_from_disk(contents.radio));
                 // It may be busy with the card.
-                (open.radio, open.packs_page, open.saving)
+                (open.radio, open.packs_page, open.saving, open.file)
             }
             _ => {
                 let radio = cx.new(|_| RadioDocument::new(contents.radio));
                 let folder = contents.card.folder();
                 let simulators = self.simulators.clone();
-                let saving = cx.new(|cx| RadioSaving::new(folder, radio.clone(), simulators, cx));
+                let is_etx = new_file.is_some();
+                let saving =
+                    cx.new(|cx| RadioSaving::new(folder, is_etx, radio.clone(), simulators, cx));
                 let (packs, document) = (self.packs.clone(), radio.clone());
                 let folder = contents.card.folder().to_owned();
                 let page = cx.new(|cx| PacksView::of_card(packs, folder, document, window, cx));
                 if page.read(cx).is_interrupted() {
                     self.screen = Screen::Card;
                 }
-                (radio, page, saving)
+                (radio, page, saving, new_file)
             }
         };
+        if file.is_some() && self.screen == Screen::Card {
+            self.screen = Screen::Setup;
+        }
         labels::still_there(&mut self.ticked_labels, &contents.models);
         let card_labels = contents.models.list.labels.clone();
         let files = contents.files;
@@ -1252,6 +1673,7 @@ impl MainWindow {
             ),
             packs_page,
             card: contents.card,
+            file,
             board: contents.settings.board().map(str::to_owned),
             models: contents.models,
             selected: contents.settings.selected_model().map(str::to_owned),
@@ -1276,8 +1698,9 @@ impl MainWindow {
             let model = open.model.as_ref().ok()?;
             Some((open.card.folder().to_owned(), model.document.clone()))
         });
+        let file = self.etx().map(|open| open.file.clone());
         self.simulator.update(cx, |simulator, cx| {
-            simulator.show_model(opened, &radio, cx);
+            simulator.show_model(opened, file, &radio, cx);
         });
         window.set_window_edited(self.has_unsaved(cx));
     }
@@ -1293,9 +1716,10 @@ impl MainWindow {
         let chosen = open.chosen.clone();
         let model = self.model().map(|m| m.document.read(cx).model().clone());
         let started = self.changes;
+        let is_etx = open.file.is_some();
         let read = cx.background_spawn(async move {
             let on_disk = model.map(|model| model.check_disk());
-            (Contents::read(folder, chosen), on_disk)
+            (Contents::read(folder, chosen, is_etx), on_disk)
         });
         cx.spawn_in(window, async move |this, cx| {
             let (contents, on_disk) = read.await;
@@ -1423,7 +1847,13 @@ impl MainWindow {
             return;
         }
         let (card, settings) = (open.card.clone(), radio.settings().clone());
-        let read = cx.background_spawn(async move { CardFiles::read(&card, &settings) });
+        let is_etx = open.file.is_some();
+        let read = cx.background_spawn(async move {
+            match is_etx {
+                true => CardFiles::read_etx(&card, &settings),
+                false => CardFiles::read(&card, &settings),
+            }
+        });
         // A newer change replaces this task.
         self.voice_files = Some(cx.spawn(async move |this, cx| {
             let files = read.await;
@@ -1463,6 +1893,13 @@ impl MainWindow {
     }
 
     fn save(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
+        if self.etx().is_some() {
+            return self.save_to(None, next, window, cx);
+        }
+        self.write_open_model(next, window, cx);
+    }
+
+    fn write_open_model(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving || self.loading || self.show_errors("Nothing was saved.", window, cx) {
             return;
         }
@@ -1498,6 +1935,7 @@ impl MainWindow {
                     Ok(SaveOutcome::Saved | SaveOutcome::NothingToSave) => {
                         this.notice = None;
                         this.change_document(window, cx, |document| document.saved(model, &sent));
+                        this.working_folder_changed(window, cx);
                         // Edits made during the save would still be lost.
                         if next != Next::Stay && this.may_leave(next.clone(), window, cx) {
                             this.go(next, window, cx);
@@ -2029,6 +2467,10 @@ impl MainWindow {
                 if radio.is_some_and(|radio| !has_screen(radio, *screen)) {
                     continue;
                 }
+                // The packs are for a real card.
+                if *screen == Screen::Card && self.etx().is_some() {
+                    continue;
+                }
                 let (label, screen) = (*label, *screen);
                 let selected = self.screen == screen;
                 let item = h_flex()
@@ -2078,7 +2520,10 @@ impl MainWindow {
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_changes = self.has_changes(cx);
+        let has_changes = match self.etx() {
+            Some(_) => self.has_unsaved(cx),
+            None => self.has_changes(cx),
+        };
         let has_own_window = self.simulator.read(cx).has_own_window;
         let (can_undo, can_redo) = self.model().map_or((false, false), |model| {
             let document = model.document.read(cx);
@@ -2090,7 +2535,10 @@ impl MainWindow {
                 .truncate()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(open.card.folder().display().to_string())
+                .child(match &open.file {
+                    Some(open) => etx::place(&open.file),
+                    None => open.card.folder().display().to_string(),
+                })
         });
         h_flex()
             .flex_none()
@@ -2163,7 +2611,12 @@ impl MainWindow {
     fn card_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let entries = self.transmitters.clone();
         let current = self.open_transmitter(cx).cloned();
-        let label = (current.as_ref()).map_or_else(|| "Open card".to_owned(), Transmitter::label);
+        let label = match self.etx() {
+            Some(open) => open.name().to_string(),
+            None => (current.as_ref()).map_or_else(|| "Open card".to_owned(), Transmitter::label),
+        };
+        let is_open = self.open.is_some();
+        let is_etx = self.etx().is_some();
         let this = cx.entity().downgrade();
         Button::new("open")
             .small()
@@ -2191,6 +2644,26 @@ impl MainWindow {
                             let _ = new.update(cx, |this, cx| this.make_transmitter(window, cx));
                         }),
                     );
+                let (browse, save) = (this.clone(), this.clone());
+                menu = menu.item(PopupMenuItem::new("Open .etx file…").on_click(
+                    move |_, window, cx| {
+                        let _ = browse.update(cx, |this, cx| this.choose_file(window, cx));
+                    },
+                ));
+                if is_open {
+                    let label = match is_etx {
+                        true => "Save under another name…",
+                        false => "Copy to a new .etx file…",
+                    };
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        let _ = save.update(cx, |this, cx| match is_etx {
+                            true => this.save_file_as(Next::Stay, window, cx),
+                            false => this.ask_for_place(window, cx, |this, path, window, cx| {
+                                this.export_card(path, window, cx);
+                            }),
+                        });
+                    }));
+                }
                 if let Some(current) = &current {
                     let (this, transmitter) = (this.clone(), current.clone());
                     menu = menu.item(
@@ -2564,6 +3037,16 @@ impl MainWindow {
                     .mt_2()
                     .gap_2()
                     .child(
+                        Button::new("open-file")
+                            .small()
+                            .ghost()
+                            .label("Open .etx file")
+                            .debug_selector(|| "open-file".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_file(window, cx);
+                            })),
+                    )
+                    .child(
                         Button::new("simulators")
                             .small()
                             .ghost()
@@ -2692,7 +3175,10 @@ impl Render for MainWindow {
                 let next = next.map(str::to_owned);
                 let settings = open.list_settings.clone();
                 let has_some = settings.read(cx).has_some(cx);
-                let note = "To save changes, go to Radio settings.";
+                let note = match open.file.is_some() {
+                    true => "Save writes these to the file too.",
+                    false => "To save changes, go to Radio settings.",
+                };
                 models::screen(
                     &models,
                     models::Special {
@@ -4937,5 +5423,183 @@ pub(crate) mod tests {
         assert_eq!(saved.outputs()[0].max, Limit::Tenths(700));
         assert!(!saved.outputs()[0].reversed);
         assert!(!has_dialog(cx));
+    }
+
+    fn open_path(main: &Entity<MainWindow>, path: &Path, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            main.update(cx, |main, cx| main.open_path(path.to_owned(), window, cx));
+        });
+        cx.run_until_parked();
+    }
+
+    fn has_unsaved(main: &Entity<MainWindow>, cx: &mut VisualTestContext) -> bool {
+        main.read_with(cx, |main, cx| main.has_unsaved(cx))
+    }
+
+    #[gpui::test]
+    async fn opens_edits_and_saves_etx_files(cx: &mut TestAppContext) {
+        let place = crate::session::tests::own_folder();
+        cx.update(|cx| cx.set_global(Places::in_folder(&place)));
+        let card = TestCard::new();
+        card.change_radio("stickMode: 1", "stickMode: 1\nspeakerVolume: 9");
+        card.add_model("model2.yml", "Wing");
+        std::fs::write(card.folder.join("MODELS/model3.yml"), "").unwrap();
+        let first = card.read();
+        let radio_file = std::fs::read(card.folder.join("RADIO/radio.yml")).unwrap();
+        let (main, cx) = open(&card, cx);
+        let known = |cx: &mut VisualTestContext| main.read_with(cx, |m, _| m.transmitters.len());
+        assert_eq!(known(cx), 1);
+
+        // From a card. That stays open, and what isn't saved isn't in the file.
+        set_first_weight(&main, 35, cx);
+        let chosen = place.join("My radio");
+        let path = place.join("My radio.etx");
+        cx.update(|window, cx| {
+            main.update(cx, |main, cx| {
+                main.ask_for_place(window, cx, |main, path, window, cx| {
+                    main.export_card(path, window, cx);
+                });
+            });
+        });
+        cx.simulate_new_path_selection(|_| Some(chosen));
+        cx.run_until_parked();
+        assert!(path.is_file());
+        assert!(main.read_with(cx, |main, _| main.etx().is_none() && !main.saving));
+        assert_eq!(weights(&main, cx)[0], "35%");
+
+        // Opening it asks about the card's changes, and it isn't a transmitter.
+        open_path(&main, &path, cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Don't save");
+        cx.run_until_parked();
+        assert_eq!(known(cx), 1);
+        assert_eq!(weights(&main, cx)[0], "100%");
+        assert!(!has_unsaved(&main, cx));
+        let name = main.read_with(cx, |main, _| main.etx().unwrap().name());
+        assert_eq!(name, "My radio.etx");
+
+        // Another model of the file opens without a question, and nothing is in
+        // the file before it is saved.
+        let before = std::fs::read(&path).unwrap();
+        set_first_weight(&main, 60, cx);
+        open_model(&main, "model2.yml", cx);
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(open_file(&main, cx), "model2.yml");
+        assert!(has_unsaved(&main, cx));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        set_first_weight(&main, 70, cx);
+        main.update(cx, |main, cx| {
+            main.open.as_ref().unwrap().radio.update(cx, |radio, cx| {
+                let volume = tx_workshop_model::RadioValue::Number(12);
+                radio.set(&["speakerVolume".to_owned()], &volume).unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        // Without a simulator, all of it is saved at once.
+        save(cx);
+        assert!(!has_unsaved(&main, cx));
+        let saved = |path: &Path| {
+            let file = EtxFile::open(path, &place.join("look")).unwrap();
+            let folder = file.card().folder().to_owned();
+            let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+            (
+                read("MODELS/model1.yml"),
+                read("MODELS/model2.yml"),
+                read("RADIO/radio.yml"),
+            )
+        };
+        let (one, two, radio) = saved(&path);
+        assert!(one.contains("weight: 60"), "{one}");
+        assert!(two.contains("weight: 70"), "{two}");
+        assert!(radio.contains("speakerVolume: 12"), "{radio}");
+
+        // Someone else's change to the file isn't lost by accident.
+        std::fs::write(&path, &before).unwrap();
+        set_first_weight(&main, 80, cx);
+        save(cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(has_unsaved(&main, cx));
+        save(cx);
+        let other = place.join("Other.etx");
+        cx.simulate_prompt_answer("Save under another name…");
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|_| Some(other.clone()));
+        cx.run_until_parked();
+        assert!(saved(&other).1.contains("weight: 80"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::write(&other, &before).unwrap();
+        set_first_weight(&main, 90, cx);
+        save(cx);
+        cx.simulate_prompt_answer("Replace");
+        cx.run_until_parked();
+        assert!(saved(&other).1.contains("weight: 90"));
+        assert!(!has_unsaved(&main, cx));
+
+        // Going back to the card asks once for all of the file.
+        set_first_weight(&main, 20, cx);
+        open_model(&main, "model1.yml", cx);
+        let folder = card.folder.clone();
+        open_path(&main, &folder, cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert!(main.read_with(cx, |main, _| main.etx().is_none()));
+        assert!(saved(&other).1.contains("weight: 20"));
+        assert_eq!(known(cx), 1);
+
+        // The card never changed.
+        assert_eq!(card.read(), first);
+        let radio_now = std::fs::read(card.folder.join("RADIO/radio.yml")).unwrap();
+        assert_eq!(radio_now, radio_file);
+    }
+
+    #[gpui::test]
+    async fn changes_the_list_of_models_of_an_etx_file(cx: &mut TestAppContext) {
+        let place = crate::session::tests::own_folder();
+        cx.update(|cx| cx.set_global(Places::in_folder(&place)));
+        let card = TestCard::new();
+        // The radio's settings name a model that isn't there.
+        card.add_model("model2.yml", "Wing");
+        std::fs::remove_file(card.folder.join("MODELS/model1.yml")).unwrap();
+        let path = place.join("Models.etx");
+        let from = Card::open(&card.folder).unwrap();
+        let mut file = EtxFile::of_card(&from, &place.join("made")).unwrap();
+        file.save_as(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let (main, cx) = start(cx);
+        main.update(cx, |main, _| main.screen = Screen::Card);
+        open_path(&main, &path, cx);
+        let shown = main.read_with(cx, |main, _| (main.screen, main.error.clone()));
+        assert_eq!(shown, (Screen::Setup, None));
+        assert_eq!(open_file(&main, cx), "model2.yml");
+        show(&main, Screen::Models, cx);
+        click("new-model", cx);
+        type_in("model-name", "Jet", cx);
+        click("make-model", cx);
+        assert!(has_unsaved(&main, cx));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        save(cx);
+        assert!(!has_unsaved(&main, cx));
+        let models = || {
+            let file = EtxFile::open(&path, &place.join("look")).unwrap();
+            let models = file.card().models().unwrap().into_iter();
+            models.map(|entry| entry.name).collect::<Vec<_>>()
+        };
+        assert_eq!(models().len(), 2);
+        assert!(models().contains(&"Jet".to_owned()));
+
+        // A file that isn't one says so, and the open one stays.
+        let bad = place.join("bad.etx");
+        std::fs::write(&bad, "no").unwrap();
+        open_path(&main, &bad, cx);
+        assert!(main.read_with(cx, |main, _| main.error.is_some() && main.etx().is_some()));
+        assert!(!has_unsaved(&main, cx));
     }
 }

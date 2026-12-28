@@ -47,6 +47,9 @@ pub struct RadioSaving {
     simulators: Entity<Simulators>,
     backups: RadioBackups,
     has_backups: bool,
+    /// Whether the settings are in the working folder of an `.etx` file. They
+    /// are saved with the file then.
+    is_etx: bool,
     busy: bool,
     /// What the last save or restore did.
     done: Option<SharedString>,
@@ -278,7 +281,7 @@ fn say_not_kept(changes: Vec<RadioChange>, window: &mut Window, cx: &mut App) {
                     .text_sm()
                     .child(
                         "The app tried the new settings in the simulator, and the radio didn't \
-                         keep them as they are here. So your card wasn't changed. Choose \
+                         keep them as they are here. So nothing was saved. Choose \
                          something else for these, then save again.",
                     )
                     .child(differences(
@@ -303,12 +306,18 @@ fn say_not_kept(changes: Vec<RadioChange>, window: &mut Window, cx: &mut App) {
 impl RadioSaving {
     pub fn new(
         card: &Path,
+        is_etx: bool,
         radio: Entity<RadioDocument>,
         simulators: Entity<Simulators>,
         cx: &mut Context<Self>,
     ) -> RadioSaving {
-        let backups = backups(card, cx);
+        let backups = match is_etx {
+            // They go with the working folder.
+            true => RadioBackups::new(card.with_file_name("settings-copies")),
+            false => backups(card, cx),
+        };
         let mut this = RadioSaving {
+            is_etx,
             has_backups: false,
             busy: false,
             done: None,
@@ -331,7 +340,7 @@ impl RadioSaving {
     }
 
     fn look_for_backups(&mut self) {
-        self.has_backups = self.backups.all().is_ok_and(|all| !all.is_empty());
+        self.has_backups = !self.is_etx && self.backups.all().is_ok_and(|all| !all.is_empty());
     }
 
     /// Whether the card's file is being replaced.
@@ -369,7 +378,9 @@ impl RadioSaving {
         if self.busy || !self.has_unsaved(cx) {
             return;
         }
-        let Some(radio) = self.radio_type(cx).filter(|_| self.has_simulator(cx)) else {
+        let has_simulator = self.has_simulator(cx);
+        // A real card gets nothing that wasn't tried.
+        let Some(radio) = (self.radio_type(cx)).filter(|_| has_simulator || self.is_etx) else {
             return fail(NO_SIMULATOR, window, cx);
         };
         let (firmware, changes) = self.simulators.read(cx).firmware(radio);
@@ -380,9 +391,17 @@ impl RadioSaving {
         let sent = self.radio.read(cx).file().clone();
         let (mut file, backups) = (sent.clone(), self.backups.clone());
         let write = cx.background_spawn(async move {
-            let firmware = firmware.map_or_else(|| places.load(radio), Ok);
+            let firmware = match has_simulator {
+                true => firmware.map_or_else(|| places.load(radio), Ok).map(Some),
+                false => Ok(None),
+            };
             let (firmware, outcome) = match firmware {
-                Ok(firmware) => {
+                Ok(None) => {
+                    let outcome = file.save(overwrite, &backups, None);
+                    let failed = |error| format!("{} Nothing was saved.", sentence(&error)).into();
+                    (None, outcome.map_err(failed))
+                }
+                Ok(Some(firmware)) => {
                     let trial = |file: &[u8]| Ok(WorkingCard::try_settings(&firmware, file)?);
                     let outcome = file.save(overwrite, &backups, Some(&trial));
                     (
@@ -424,7 +443,9 @@ impl RadioSaving {
                             radio.saved(file, &sent);
                             cx.notify();
                         });
-                        this.done = Some(after_saving(&changes));
+                        if !this.is_etx {
+                            this.done = Some(after_saving(&changes));
+                        }
                         cx.emit(SavingEvent::Written { leaving });
                     }
                     Ok(RadioSaveOutcome::ChangedOnDisk(conflicts)) => {
@@ -435,8 +456,8 @@ impl RadioSaving {
                         }
                     }
                     Ok(RadioSaveOutcome::Refused) => {
-                        let text = "The simulated radio refused these settings, so your card \
-                                    wasn't changed.";
+                        let text = "The simulated radio refused these settings, so nothing was \
+                                    saved.";
                         window.push_notification(Notification::error(text).autohide(false), cx);
                     }
                     Ok(RadioSaveOutcome::NotKept(changes)) => say_not_kept(changes, window, cx),
@@ -581,6 +602,7 @@ impl RadioSaving {
     fn text(&self, radio: &RadioDocument, cx: &App) -> SharedString {
         if radio.on_card().is_damaged() {
             let next = match self.has_backups {
+                _ if self.is_etx => "The models can still be edited.",
                 true => "Put back one of the copies that the app made.",
                 false => "If you have a copy of the file, put it on the card in place of this one.",
             };
@@ -595,6 +617,16 @@ impl RadioSaving {
             return "The app doesn't know this radio, so it can't try new settings or save them. \
                     Changes here are gone when you close the app."
                 .into();
+        }
+        if self.is_etx {
+            return match self.has_simulator(cx) {
+                true => {
+                    "Save writes these settings to the file, with its models. New settings are \
+                         tried in the simulator first."
+                }
+                false => "Save writes these settings to the file, with its models.",
+            }
+            .into();
         }
         if !self.has_simulator(cx) {
             let simulators = self.simulators.read(cx);
@@ -691,7 +723,7 @@ impl Render for RadioSaving {
                         })),
                 )
             })
-            .when(!is_damaged && knows_radio, |row| {
+            .when(!is_damaged && knows_radio && !self.is_etx, |row| {
                 row.children(kind.map(|kind| {
                     Button::new("get-simulator")
                         .small()
