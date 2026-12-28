@@ -47,6 +47,7 @@ mod module_type;
 mod multi_protocol;
 mod names;
 mod new_card;
+mod on_card;
 mod output;
 mod page;
 mod part;

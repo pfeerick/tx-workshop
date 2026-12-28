@@ -336,11 +336,9 @@ fn some_settings_only_show() {
         "board",
         "ownerRegistrationID",
         "bluetoothName",
-        "currModelFilename",
         "globalTimer",
         "calib.LH.mid",
         "mysterySetting",
-        "selectedTheme",
         // The T15 has none of these.
         "antennaMode",
         "bluetoothMode",
@@ -1486,6 +1484,222 @@ fn takes_over_what_the_simulated_radio_changed() {
     let left = file.changes_in_simulator(&sent, &simulated);
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].differences[0].label, "PPM Units");
+}
+
+#[test]
+fn a_theme_of_the_card_can_be_chosen() {
+    let card = TestCard::new("radio-themes");
+    let theme = |folder: &str, name: &str| {
+        let folder = card.0.join("THEMES").join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        let text = format!("---\nsummary:\n  name: {name}\n  author: Me\n");
+        fs::write(folder.join("theme.yml"), text).unwrap();
+    };
+    for (folder, name) in [
+        ("A", "Night"),
+        ("B", "Day light"),
+        ("C", "\"Night\""),
+        ("D", "Ärger"),
+        ("E", "A name that is much too long"),
+        // With only half of its last letter, the radio couldn't find it again.
+        ("F", "A name that is much too xäh"),
+        ("G", ""),
+        ("H", "\"Not closed"),
+        ("I", "EdgeTX Default"),
+        (".J", "Hidden"),
+        ("K", "Space "),
+    ] {
+        theme(folder, name);
+    }
+    fs::create_dir_all(card.0.join("THEMES/Empty")).unwrap();
+    let mut file = card.open();
+    let all = [
+        "EdgeTX Default",
+        "A name that is much too lo",
+        "Day light",
+        "Night",
+        "Space ",
+        "Ärger",
+        "Dark (not on this card)",
+    ];
+    assert_eq!(labels(&file, "selectedTheme"), all);
+    let settings = file.settings();
+    let setting = settings.setting(&["selectedTheme"]).unwrap();
+    assert_eq!(setting.value, all[6]);
+    let control = setting.control.as_ref().unwrap();
+    assert_eq!(control.value(), Some(choice("Dark")));
+
+    // The one that isn't there can stay, also when something else changes.
+    file.set(&["selectedTheme"], &choice("Dark")).unwrap();
+    assert!(!file.has_changes());
+    file.set(&["imperial"], &choice("1")).unwrap();
+    assert!(text(&file).contains("selectedTheme: \"Dark\"\n"));
+    assert!(file.set(&["selectedTheme"], &choice("Hidden")).is_err());
+    for (code, written) in [
+        ("Ärger", "\\xC3\\x84rger"),
+        ("A name that is much too lo", "A name that is much too lo"),
+        ("EdgeTX Default", "EdgeTX Default"),
+        ("Night", "Night"),
+    ] {
+        file.set(&["selectedTheme"], &choice(code)).unwrap();
+        let line = format!("selectedTheme: \"{written}\"\n");
+        assert!(text(&file).contains(&line), "{code}");
+        assert_eq!(labels(&file, "selectedTheme"), all[..6], "{code}");
+    }
+    // What the radio makes of a missing or a long name.
+    for (name, chosen) in [
+        ("", all[0]),
+        ("A name that is much too long", all[1]),
+        ("Day light", all[2]),
+    ] {
+        card.write(&RADIO.replace("\"Dark\"", &format!("\"{name}\"")));
+        let settings = card.open().settings();
+        let setting = settings.setting(&["selectedTheme"]).unwrap();
+        assert_eq!(setting.value, chosen);
+    }
+    // Without the card, nothing says that the theme is missing.
+    let file = read(RADIO);
+    assert_eq!(labels(&file, "selectedTheme"), [all[0], "Dark"]);
+    let settings = RadioSettings::from_bytes(&contents(RADIO));
+    assert_eq!(settings.setting(&["selectedTheme"]).unwrap().value, "Dark");
+}
+
+#[test]
+fn another_model_can_be_selected() {
+    let card = TestCard::new("radio-select");
+    let model = |file: &str, name: &str| {
+        let text = format!("semver: 2.11.0\nheader:\n   name: \"{name}\"\n");
+        fs::write(card.0.join("MODELS").join(file), text).unwrap();
+    };
+    for (file, name) in [
+        ("model1.yml", "Glider"),
+        ("model2.yml", ""),
+        ("model3.yml", "Twin"),
+        ("model10.yml", "Twin"),
+        // The radio ignores these.
+        ("glider.yml", "Ignored"),
+        ("model.yml", ""),
+        ("model123456789.yml", "Long"),
+    ] {
+        model(file, name);
+    }
+    let (backups, key) = (card.backups(), ["currModelFilename"]);
+    let mut file = card.open();
+    let all = [
+        "Glider",
+        "model2.yml",
+        "Twin (model3.yml)",
+        "Twin (model10.yml)",
+    ];
+    assert_eq!(labels(&file, key[0]), all);
+    assert_eq!(file.settings().setting(&key).unwrap().value, "Glider");
+    assert!(file.settings().setting(&key).unwrap().caution.is_some());
+
+    // The simulated radio has no models, so it says nothing about them. It gets
+    // the new settings all the same.
+    let tried = RefCell::new(Vec::new());
+    let trial = |file: &[u8]| {
+        tried.borrow_mut().push(file.to_vec());
+        Ok(Some(saved_by_radio(file, &[])))
+    };
+    let on_card = Card::open(&card.0).unwrap();
+    let select = |file: &str| on_card.select_model(file, &backups, Some(&trial));
+    let error = select("model4.yml").unwrap_err();
+    assert!(matches!(error, Error::BadValue(_)), "{error}");
+    let outcome = select("model1.yml").unwrap();
+    assert_eq!(outcome, RadioSaveOutcome::NothingToSave);
+    assert!(tried.borrow().is_empty());
+    let changed = with_checksum(RADIO);
+    card.write(&changed);
+    assert_eq!(select("model10.yml").unwrap(), RadioSaveOutcome::Saved);
+    assert_eq!(tried.borrow().len(), 1);
+    let selected = |file: &str| RADIO.replace("\"model1.yml\"", &format!("\"{file}\""));
+    assert_eq!(card.text(), with_checksum(&selected("model10.yml")));
+    assert_eq!(card.backed_up(), [changed]);
+
+    // Settings that were read before that are saved too, and leave it alone.
+    file.set(&["imperial"], &choice("1")).unwrap();
+    assert_eq!(file.check_disk().unwrap(), RadioDiskState::Changed);
+    let outcome = file.save(Overwrite::Ask, &backups, Some(&trial)).unwrap();
+    assert_eq!(outcome, RadioSaveOutcome::Saved);
+    let both = selected("model10.yml").replace("imperial: 0", "imperial: 1");
+    assert_eq!(card.text(), with_checksum(&both));
+
+    // Both places select another one.
+    file.set(&key, &choice("model2.yml")).unwrap();
+    assert_eq!(select("model3.yml").unwrap(), RadioSaveOutcome::Saved);
+    let conflicts = match file.save(Overwrite::Ask, &backups, None).unwrap() {
+        RadioSaveOutcome::ChangedOnDisk(conflicts) => conflicts,
+        other => panic!("{other:?}"),
+    };
+    let difference = &conflicts[0].differences[0];
+    assert_eq!(difference.label, "Selected model");
+    assert_eq!((&*difference.before, &*difference.after), (all[1], all[2]));
+
+    // It was deleted since.
+    on_card.delete_model("model2.yml").unwrap();
+    let error = file.save(Overwrite::ChangedParts, &backups, None);
+    assert!(matches!(error, Err(Error::BadValue(_))), "{error:?}");
+    assert!(on_card.delete_model("model3.yml").is_err());
+    card.write(&selected("model2.yml"));
+    let expected = [
+        all[0],
+        "Twin (model3.yml)",
+        "Twin (model10.yml)",
+        "model2.yml (not on this card)",
+    ];
+    assert_eq!(labels(&card.open(), key[0]), expected);
+    card.write(&selected("MODEL3.YML"));
+    let settings = card.open().settings();
+    assert_eq!(settings.setting(&key).unwrap().value, "Twin (model3.yml)");
+}
+
+#[test]
+fn a_radio_without_colour_selects_by_number() {
+    let card = TestCard::new("radio-select-number");
+    for (file, name) in [("model00.yml", "First"), ("model12.yml", "Quad")] {
+        let text = format!("header:\n   name: \"{name}\"\n");
+        fs::write(card.0.join("MODELS").join(file), text).unwrap();
+    }
+    let text = "board: gx12\ncurrModel: 3\ncontrast: 20\n";
+    card.write(text);
+    let file = card.open();
+    // It can't select `model1.yml`, which is there too.
+    let expected = ["First", "Quad", "model03.yml (not on this card)"];
+    assert_eq!(labels(&file, "currModel"), expected);
+    let on_card = Card::open(&card.0).unwrap();
+    let backups = card.backups();
+    assert!(on_card.select_model("model1.yml", &backups, None).is_err());
+    let outcome = on_card.select_model("model12.yml", &backups, None).unwrap();
+    assert_eq!(outcome, RadioSaveOutcome::Saved);
+    assert_eq!(card.text(), text.replace("currModel: 3", "currModel: 12"));
+    let settings = on_card.radio_settings().unwrap();
+    assert_eq!(settings.selected_model(), Some("model12.yml"));
+
+    // Some radios have both, and use only the file's name.
+    let both = "board: nv14\ncurrModel: 0\ncurrModelFilename: \"model1.yml\"\n";
+    let file = read(both);
+    assert_eq!(control(&file, "currModel"), None);
+    assert!(control(&file, "currModelFilename").is_some());
+}
+
+/// The simulator runs the model that a person has open, whichever the radio has.
+#[test]
+fn a_simulated_radio_keeps_its_own_selected_model() {
+    let copies = [
+        ("radio.yml", "model1.yml"),
+        ("copy/radio.yml", "model2.yml"),
+        ("copy/radio.yml", "model3.yml"),
+    ];
+    let [here, sent, simulated] = copies.map(|(path, model)| {
+        let text = RADIO.replace("\"model1.yml\"", &format!("\"{model}\""));
+        RadioFile::from_bytes(path, contents(&text))
+    });
+    assert_eq!(here.changes_in_simulator(&sent, &simulated), []);
+    assert_eq!(sent.changes_in_simulator(&sent, &here), []);
+    // Between copies of one file it counts.
+    let changed = sent.changes_in_simulator(&sent, &simulated);
+    assert_eq!(changed.len(), 1);
 }
 
 #[test]

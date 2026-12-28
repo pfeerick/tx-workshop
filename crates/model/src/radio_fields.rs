@@ -5,8 +5,12 @@
 
 use crate::module_type::{Bluetooth, ModuleType};
 use crate::names::{Source, SourceKind, SourceNames, SwitchLetter};
+use crate::on_card::{BUILT_IN_THEME, OnCard, THEME_NAME_BYTES};
 use crate::page::Page;
-use crate::radio::{MODEL_NUMBER, Setting, SettingGroup, numbered_model, order_of_channels};
+use crate::radio::{
+    MODEL_NUMBER, Setting, SettingGroup, is_model_name, number_of_model, numbered_model,
+    order_of_channels,
+};
 use crate::radio_control::{RadioChoice, RadioControl, RadioNumber, RadioUnit, RadioValue, Scale};
 use crate::radio_support::{Screen, StatusLight};
 use crate::radios::{KnobType, RadioType, SwitchType};
@@ -14,6 +18,8 @@ use crate::text::{Line, Node, find};
 
 /// Longest name of a switch, knob or stick.
 pub(crate) const CONTROL_NAME_BYTES: usize = 3;
+/// The settings that say which model a radio starts with. It has one of them.
+pub(crate) const SELECTED_MODEL: [&str; 2] = ["currModelFilename", MODEL_NUMBER];
 /// How many favourites the quick menu has room for.
 const FAVOURITES: usize = 12;
 const BUTTON_START: &str = "START_PREVIOUS";
@@ -24,6 +30,7 @@ pub(crate) struct File<'a> {
     pub lines: &'a [Line],
     pub nodes: &'a [Node],
     pub names: &'a SourceNames,
+    pub card: Option<&'a OnCard>,
 }
 
 impl File<'_> {
@@ -84,6 +91,13 @@ fn usual_form(file: &File, path: &[&str], raw: &str) -> String {
         (["backlightMode"], "backlight_mode_off") => "backlight_mode_keys",
         // And shows 0 as the first step.
         (["lightAutoOff"], "0") if file.radio.has_colour_screen => "1",
+        (["selectedTheme"], "") => BUILT_IN_THEME,
+        (["selectedTheme"], _) => &raw[..raw.floor_char_boundary(THEME_NAME_BYTES)],
+        (["currModelFilename"], _) => {
+            let mut models = file.card.iter().flat_map(|card| &card.models);
+            let same = models.find(|model| model.file.eq_ignore_ascii_case(raw));
+            same.map_or(raw, |model| &model.file)
+        }
         (["modelGVDisabled"], "1") if !file.radio.can_hide_variables() => "0",
         // The radio raises it to at least the other one.
         (["backlightBright"], _) => match (raw.parse::<i32>(), file.radio.screen_brightness()) {
@@ -346,6 +360,47 @@ fn is_none(file: &File, list: &str, entry: &str) -> bool {
     kind.eq_ignore_ascii_case("none")
 }
 
+const THEME: Kind = Listed(|file, path| {
+    let own = file.card.iter().flat_map(|card| &card.themes);
+    let own = own.map(|name| choice(name, name));
+    let themes = [choice(BUILT_IN_THEME, BUILT_IN_THEME)].into_iter();
+    with_present(file, path, themes.chain(own).collect(), str::to_owned)
+});
+const MODEL: Kind = Listed(|file, path| {
+    let is_numbered = path == [MODEL_NUMBER];
+    let models = file.card.iter().flat_map(|card| &card.models);
+    let models = models.filter_map(|model| {
+        let code = match is_numbered {
+            true => number_of_model(&model.file)?.to_string(),
+            false if is_model_name(&model.file) => model.file.clone(),
+            false => return None,
+        };
+        Some(choice(&code, &model.name))
+    });
+    with_present(file, path, models.collect(), |code| {
+        let number = code.parse().ok().filter(|_| is_numbered);
+        number.map_or_else(|| code.to_owned(), numbered_model)
+    })
+});
+
+/// Adds what the file has now, if the card no longer has that.
+fn with_present(
+    file: &File,
+    path: &[&str],
+    mut choices: Vec<RadioChoice>,
+    name: impl Fn(&str) -> String,
+) -> Vec<RadioChoice> {
+    let now = usual_form(file, path, &file.text(path).unwrap_or_default());
+    if !now.is_empty() && !choices.iter().any(|choice| choice.code == now) {
+        let label = match file.card {
+            Some(_) => format!("{} (not on this card)", name(&now)),
+            None => name(&now),
+        };
+        choices.push(choice(&now, &label));
+    }
+    choices
+}
+
 pub(crate) const VOICES: [(&str, &str); 22] = [
     ("ar", "Arabic"),
     ("cn", "Chinese"),
@@ -602,12 +657,8 @@ const GROUPS: &[(&str, &str, Contents)] = &[
         RADIO_SETUP,
         "Manage models",
         Settings(&[
-            ("currModelFilename", "Selected model's file", AS_WRITTEN),
-            (
-                MODEL_NUMBER,
-                "Selected model's file",
-                Shown(|_, v| v.parse().ok().map(numbered_model)),
-            ),
+            ("currModelFilename", "Selected model", MODEL),
+            (MODEL_NUMBER, "Selected model", MODEL),
             (
                 "modelSelectLayout",
                 "Layout",
@@ -800,7 +851,7 @@ const GROUPS: &[(&str, &str, Contents)] = &[
     (
         "Themes",
         "Themes",
-        Settings(&[("selectedTheme", "Theme", AS_WRITTEN)]),
+        Settings(&[("selectedTheme", "Theme", THEME)]),
     ),
     (
         HARDWARE,
@@ -997,6 +1048,9 @@ fn is_offered(file: &File, key: &str) -> bool {
         "trainerTipOnly" => radio.has_trainer_lead(),
         "keysBacklight" => radio.has_key_lights(),
         "contrast" => !radio.has_colour_screen,
+        "selectedTheme" => radio.has_colour_screen,
+        // Some have both, and go by the file's name.
+        MODEL_NUMBER => !has("currModelFilename"),
         "backlightBright" => !matches!(radio.screen_brightness(), Screen::Oled(..)),
         "pwrOnSpeed" | "disableMemoryWarning" => !radio.has_colour_screen,
         "pwrOffSpeed" => radio.has_power_off_delay(),
@@ -1030,6 +1084,9 @@ fn caution(path: &[&str]) -> Option<&'static str> {
              the module."
         }
         ["countryCode"] => "It must match where you fly.",
+        ["currModelFilename" | MODEL_NUMBER] => {
+            "The radio starts with this model. Check that it is the one you want before you fly."
+        }
         ["stickMode"] => "This counts for every model. Check the controls before you fly.",
         ["sticksConfig" | "potsConfig", _, "inv"] | ["imuInvert"] => {
             "This counts for every model. Check the controls before you fly."

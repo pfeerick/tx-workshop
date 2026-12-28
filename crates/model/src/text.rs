@@ -211,6 +211,38 @@ fn closing_quote(value: &[u8]) -> Option<usize> {
         .or_else(|| (1..value.len()).rev().find(|&i| value[i] == b'"'))
 }
 
+/// What the radio makes of the rest of a line, which can differ from
+/// [`decode`]: spaces at its end belong to the text, and so does a `#`. `None`
+/// if the text starts with a quote and has no other one.
+pub(crate) fn as_radio_reads(rest: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(rest.len());
+    let mut is_quoted = rest.first() == Some(&b'"');
+    let mut i = usize::from(is_quoted);
+    while i < rest.len() {
+        match rest[i] {
+            b'"' if is_quoted => is_quoted = false,
+            b'\\'
+                if is_quoted
+                    && matches!(rest.get(i + 1), Some(b'b' | b't' | b'n' | b'f' | b'r')) =>
+            {
+                out.extend(decode(&[b"\"", &rest[i..i + 2], b"\""].concat()));
+                i += 1;
+            }
+            b'\\' if is_quoted && rest.get(i + 1) == Some(&b'x') && i + 4 <= rest.len() => {
+                out.extend(decode(&[b"\"", &rest[i..i + 4], b"\""].concat()));
+                i += 3;
+            }
+            b'\\' => {
+                out.extend(rest.get(i + 1));
+                i += 1;
+            }
+            byte => out.push(byte),
+        }
+        i += 1;
+    }
+    (!is_quoted).then_some(out)
+}
+
 /// The value without its quotes. An escape that the specification doesn't
 /// describe is kept as it is written.
 pub(crate) fn decode(raw: &[u8]) -> Vec<u8> {
@@ -603,6 +635,22 @@ mod tests {
         assert_eq!(decode(br#""a\x42\t: c""#), b"aB\t: c");
         assert_eq!(decode(br#""\q\x4""#), br"\q\x4");
         assert_eq!(decode(b"plain"), b"plain");
+        // Each of these was tried in a simulated radio.
+        for (rest, read) in [
+            (r#"Plain"#, Some("Plain")),
+            (r#"With # hash "#, Some("With # hash ")),
+            (r#"Say "hi""#, Some(r#"Say "hi""#)),
+            (r#"back\slash \n"#, Some("backslash n")),
+            (r#""Quoted"  # hi"#, Some("Quoted  # hi")),
+            (r#""a"b"c""#, Some(r#"ab"c""#)),
+            (r#""a \"b\" \\ \'c \z""#, Some(r#"a "b" \ 'c z"#)),
+            (r#""\x41\t\xC3\x84""#, Some("A\tÄ")),
+            (r#""not closed"#, None),
+            (r#""not closed \"#, None),
+        ] {
+            let text = as_radio_reads(rest.as_bytes());
+            assert_eq!(text.as_deref(), read.map(str::as_bytes), "{rest}");
+        }
         assert_eq!(encode("I0", false), b"I0");
         assert_eq!(encode("!SA0", false), br#""!SA0""#);
         assert_eq!(encode("a\"\\\u{1}", true), br#""a\x22\x5C\x01""#);

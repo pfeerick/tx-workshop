@@ -5,7 +5,7 @@
 use crate::error::Error;
 use crate::radio::{MODEL_NUMBER, RadioSettings, Setting, with_settings};
 use crate::radio_fields::{Kind, kind_of};
-use crate::radio_file::{RadioChange, RadioDifference, RadioFile};
+use crate::radio_file::{RadioChange, RadioDifference, RadioFile, is_selected_model};
 use crate::special_function::SPECIAL_FUNCTION_DATA;
 
 /// Starts a simulated radio with the contents of a `radio.yml`, and returns what
@@ -89,6 +89,8 @@ impl RadioFile {
             return Err(Error::NotTried(reason.into()));
         }
         let mut changes = given.changes_in_simulator(&given, &saved);
+        // No model is on the card for the trial.
+        changes.retain(|change| !is_selected_model(&change.unit));
         for change in &mut changes {
             change.is_conflict = false;
         }

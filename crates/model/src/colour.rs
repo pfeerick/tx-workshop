@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use crate::text::{find, parse, split_lines};
+use crate::text::{as_radio_reads, find, parse, split_lines};
 
 /// A colour as a widget has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,12 +166,16 @@ impl Default for ThemeColours {
 }
 
 impl ThemeColours {
-    /// Reads a theme's file. Gives the theme's name too. Colours that the file
-    /// doesn't have are those of the built-in theme.
-    pub(crate) fn read(bytes: &[u8]) -> (String, ThemeColours) {
+    /// Reads a theme's file. Gives the theme's name too, as the radio reads it.
+    /// Colours that the file doesn't have are those of the built-in theme.
+    pub(crate) fn read(bytes: &[u8]) -> (Option<Vec<u8>>, ThemeColours) {
         let lines = split_lines(bytes);
         let nodes = parse(&lines);
-        let name = find(&nodes, "summary").and_then(|summary| summary.child_text(&lines, "name"));
+        let name = find(&nodes, "summary").and_then(|summary| {
+            let name = summary.child("name")?;
+            let start = name.value.as_ref()?.start;
+            as_radio_reads(&lines[name.line].text[start..])
+        });
         let mut colours = ThemeColours::default();
         if let Some(own) = find(&nodes, "colors") {
             for ((name, ..), colour) in THEME.iter().zip(&mut colours.0) {
@@ -181,7 +185,7 @@ impl ThemeColours {
                 }
             }
         }
-        (name.unwrap_or_default(), colours)
+        (name, colours)
     }
 }
 
@@ -251,7 +255,7 @@ mod tests {
         let text = "---\nsummary:\n  name: Mine\n  author: Me\ncolors:\n  PRIMARY1: 0xA0A0A0\n  \
                     PRIMARY2: RGB(1, 2,255)\n  FOCUS: blue\n  EDIT: RGB(1,2)\n";
         let (name, theme) = ThemeColours::read(text.as_bytes());
-        assert_eq!(name, "Mine");
+        assert_eq!(name.unwrap(), b"Mine");
         assert_eq!(Colour::Own(0).in_theme(&theme), 0xA0A0A0);
         assert_eq!(Colour::Own(1).in_theme(&theme), 0x0102FF);
         let usual = ThemeColours::default();
@@ -261,6 +265,6 @@ mod tests {
         assert_eq!(Colour::Own(33).in_theme(&theme), 0xC000C0);
         assert_eq!(Colour::Own(34).in_theme(&theme), 0xFFFFFF);
         assert!(Colour::Own(13).follows_theme() && !Colour::Own(14).follows_theme());
-        assert_eq!(ThemeColours::read(b""), (String::new(), usual));
+        assert_eq!(ThemeColours::read(b""), (None, usual));
     }
 }
