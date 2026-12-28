@@ -1,0 +1,11 @@
+[package]
+name = "tx-workshop-firmware"
+description = "Opens and saves firmware files, for TX Workshop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = "2"

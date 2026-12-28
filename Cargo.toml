@@ -29,6 +29,7 @@ tx-workshop-card = { version = "0.1.0", path = "crates/card" }
 tx-workshop-archive = { version = "0.1.0", path = "crates/archive" }
 tx-workshop-etx = { version = "0.1.0", path = "crates/etx" }
 tx-workshop-download = { version = "0.1.0", path = "crates/download" }
+tx-workshop-firmware = { version = "0.1.0", path = "crates/firmware" }
 
 [profile.dev]
 # Keeps line numbers in backtraces while making builds smaller and faster.
