@@ -17,6 +17,7 @@ use std::slice;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::button::{COLOURS, PARTS};
 use crate::checksum;
 use crate::error::Error;
 use crate::item::{aligned, normal_number};
@@ -30,13 +31,13 @@ use crate::radio::{
 use crate::radio_backup::{RadioBackup, RadioBackups};
 use crate::radio_control::{RadioControl, RadioValue};
 use crate::radio_fields::{
-    File, Kind, NO_PAGE, NO_TWO_ALIKE, OWNER_ID, SELECTED_MODEL, Which, in_use, kind_of, port_mode,
-    settings_of, unused_port, usual,
+    File, Kind, NO_PAGE, NO_TWO_ALIKE, OWNER_ID, SELECTED_MODEL, Which, has_setting, in_use,
+    is_colour, kind_of, port_mode, settings_of, unused_port, usual,
 };
 use crate::radio_trial::RadioTrial;
 use crate::radios::RadioType;
 use crate::script_file::ScriptFile;
-use crate::section::{Layout, Section, SectionKind, plain_number};
+use crate::section::{Layout, Section, SectionKind, is_even, plain_number};
 use crate::special_function::{
     self, Limits, SPECIAL_FUNCTION_DATA, SPECIAL_FUNCTIONS, SpecialFunction, SpecialFunctionEdit,
 };
@@ -70,7 +71,18 @@ const LISTS: [&SectionKind; 9] = {
     use Layout::{Named, Numbered, Settings};
     const SHORTCUT: &[&str] = &["shortcut"];
     [
-        &list("switchConfig", Named, &["name", "type", "start"], &[]),
+        &list(
+            "switchConfig",
+            Named,
+            &[
+                "name",
+                "type",
+                "start",
+                "onColorLuaOverride",
+                "offColorLuaOverride",
+            ],
+            &[],
+        ),
         &list("potsConfig", Named, &["type", "inv", "name"], &[]),
         &list("flexSwitches", Named, &["channel"], &[]),
         &list("sticksConfig", Numbered, &["inv", "name"], &[]),
@@ -842,6 +854,7 @@ impl RadioFile {
         self.with_file(|file| {
             let keys: Vec<_> = path.iter().map(String::as_str).collect();
             let text = match (file.at(&keys), keys.as_slice()) {
+                (Some(_), _) if is_colour(&keys) => file.text(&keys).unwrap_or_default().into(),
                 (Some(node), _) => node.bytes(file.lines),
                 (None, [list, .., entry, key]) => usual(file, list, entry, key).into_bytes(),
                 (None, _) => return Vec::new(),
@@ -879,15 +892,19 @@ impl RadioFile {
         // too.
         let missing = self.with_file(|file| {
             let is_new = file.at(&path[..path.len() - 1]).is_none();
-            let settings = settings_of(list, entry).into_iter().filter(|_| is_new);
-            let settings = settings.map(|(own, ..)| (own, usual(file, list, entry, own)));
+            let settings = settings_of(list).into_iter().map(|(own, ..)| own);
+            let settings =
+                settings.filter(|own| is_new && has_setting(file.radio, list, entry, own));
+            let settings = settings.map(|own| (own, usual(file, list, entry, own)));
             settings.collect::<Vec<_>>()
         });
+        let old = self.with_file(|file| file.text(&path));
         self.edit_list(kind, |section| {
             for (own, usual) in missing {
-                section.set(&[inside, &[own]].concat(), &usual);
+                let path = [&[*list], inside, &[own]].concat();
+                write(section, &path, None, usual.as_bytes());
             }
-            section.set_bytes(&path[1..], text);
+            write(section, &path, old.as_deref(), text);
             Ok(())
         })
     }
@@ -963,6 +980,9 @@ impl RadioFile {
             let mut written = vec![file.raw(&path)];
             if path == ["timezone"] {
                 written.push(file.raw(&["timezoneMinutes"]));
+            }
+            if is_colour(&path) {
+                written.extend(PARTS.map(|part| file.raw(&[&path[..], &[part]].concat())));
             }
             let port = match path.as_slice() {
                 ["serialPort", port, "mode"] => {
@@ -1106,10 +1126,42 @@ fn can_edit(nodes: &[Node], key: &str) -> bool {
     match (same.next(), same.next()) {
         (None, _) => kind.is_some(),
         (Some(node), None) => match kind {
-            Some(kind) => Section::problem(kind, node).is_none(),
+            Some(kind) => {
+                Section::problem(kind, node).is_none() && node.children.iter().all(has_good_colours)
+            }
             None => node.children.is_empty(),
         },
         _ => false,
+    }
+}
+
+/// Whether each colour of a switch is there once at most, with only its parts.
+fn has_good_colours(switch: &Node) -> bool {
+    COLOURS.into_iter().all(|key| {
+        let is_same = |node: &&Node| node.key.as_deref() == Some(key);
+        let mut same = switch.children.iter().filter(is_same);
+        let first = same.next();
+        let is_good = |node: &Node| {
+            let mut parts = node.children.iter();
+            node.value.is_none() && is_even(node) && parts.all(|part| part.children.is_empty())
+        };
+        first.is_none_or(is_good) && same.next().is_none()
+    })
+}
+
+/// Writes a setting of a list. The text of a colour has its parts, and those that
+/// stay as they are in `old` keep their lines.
+fn write(section: &mut Section, path: &[&str], old: Option<&str>, text: &[u8]) {
+    let inside = &path[1..];
+    if !is_colour(path) {
+        section.set_bytes(inside, text);
+        return;
+    }
+    let mut old = old.into_iter().flat_map(|old| old.split(','));
+    for (part, text) in PARTS.into_iter().zip(text.split(|byte| *byte == b',')) {
+        if old.next().is_none_or(|old| old.as_bytes() != text) {
+            section.set_bytes(&[inside, &[part]].concat(), text);
+        }
     }
 }
 
@@ -1209,13 +1261,16 @@ mod tests {
             if list.key == GLOBAL_FUNCTIONS {
                 continue;
             }
-            for entry in ["0", "SA", "SW1"] {
-                for (key, _, kind) in settings_of(list.key, entry) {
-                    let nested = list.nested.iter().flat_map(|(_, values)| values.iter());
-                    let mut values = list.values.iter().chain(nested);
-                    assert!(values.any(|value| *value == key), "{} {key}", list.key);
-                    assert!(!matches!(kind, Kind::Shown(_)));
-                }
+            for (key, _, kind) in settings_of(list.key) {
+                let nested = list.nested.iter().flat_map(|(_, values)| values.iter());
+                let mut values = list.values.iter().chain(nested);
+                let is_colour = matches!(kind, Kind::Colour);
+                assert!(
+                    is_colour || values.any(|value| *value == key),
+                    "{} {key}",
+                    list.key
+                );
+                assert!(!matches!(kind, Kind::Shown(_)));
             }
         }
     }

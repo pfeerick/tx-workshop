@@ -251,6 +251,7 @@ fn values(control: &RadioControl) -> Vec<RadioValue> {
             let shortest = if *max_bytes == 3 { "" } else { "a" };
             ["Abc", "\"\\\"", shortest, "- 1"].map(name).into()
         }
+        RadioControl::Colour(_) => [0, 0x12_34_56, 0xFF_FF_FF].map(RadioValue::Colour).into(),
     }
 }
 
@@ -1774,6 +1775,151 @@ fn a_switch_without_a_type_can_have_a_name() {
         .unwrap();
     assert_eq!(control(&file, "potsConfig.P1.name"), None);
     assert!(shows(&file, "potsConfig.P1.name"));
+}
+
+#[test]
+fn a_button_with_a_light_has_colours() {
+    let colour = |file: &RadioFile, path: &str| match control(file, path) {
+        Some(RadioControl::Colour(colour)) => colour,
+        other => panic!("{path}: {other:?}"),
+    };
+    let mut file = on("tx16smk3");
+    let (lit, unlit) = ("switchConfig.SW2.onColor", "switchConfig.SW2.offColor");
+    assert_eq!(colour(&file, lit), Some(0xFF_FF_FF));
+    assert_eq!(colour(&file, unlit), Some(0));
+    let settings = file.settings();
+    let setting = settings.setting(&at(lit)).unwrap();
+    assert_eq!((&*setting.value, &*setting.children), ("#FFFFFF", &[][..]));
+    let button = settings.setting(&at("switchConfig.SW2")).unwrap();
+    let labels: Vec<_> = button.children.iter().map(|child| &*child.label).collect();
+    let expected = [
+        "Name",
+        "Type",
+        "Startup",
+        "On colour",
+        "Off colour",
+        "Allow Lua override (on)",
+        "Allow Lua override (off)",
+    ];
+    assert_eq!(labels, expected);
+
+    // Only the parts that differ change.
+    let old = text(&file).replace("checksum: 0\n", "");
+    file.set(&at(lit), &RadioValue::Colour(0xFF_80_FF)).unwrap();
+    assert_eq!(text(&file), old.replacen("g: 255", "g: 128", 1));
+    let changes = file.changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].name.as_deref(), Some("SW2"));
+    let difference = &changes[0].differences[..];
+    assert_eq!(difference.len(), 1);
+    assert_eq!(
+        (&*difference[0].before, &*difference[0].after),
+        ("#FFFFFF", "#FF80FF")
+    );
+    // Parts that are missing are as usual, and stay missing.
+    let short = |parts: &str| {
+        text(&file).replacen(
+            "         r: 255\n         g: 128\n         b: 255\n",
+            parts,
+            1,
+        )
+    };
+    let mut part = read(&short("         g: 128\n"));
+    assert_eq!(colour(&part, lit), Some(0xFF_80_FF));
+    part.set(&at(lit), &RadioValue::Colour(0xFF_07_FF)).unwrap();
+    assert_eq!(text(&part), short("         g: 7\n"));
+    file.set(&at(unlit), &RadioValue::Colour(0x01_00_00))
+        .unwrap();
+    let parts = "      offColor:\n         r: 1\n         g: 0\n         b: 0\n";
+    assert!(text(&file).contains(parts), "{}", text(&file));
+    file.set(
+        &at("switchConfig.SW2.onColorLuaOverride"),
+        &RadioValue::OnOff(true),
+    )
+    .unwrap();
+    assert!(text(&file).contains("      onColorLuaOverride: ON\n"));
+    let too_high = RadioValue::Colour(0x1_00_00_00);
+    assert!(file.set(&at(lit), &too_high).is_err());
+
+    // A button that isn't in the file yet gets all of its settings.
+    let new = "switchConfig.SW3.onColor";
+    file.set(&at(new), &RadioValue::Colour(0x0A_0B_0C)).unwrap();
+    let parts = "   SW3:\n      name: \"\"\n      type: 2POS\n      start: START_PREVIOUS\n      \
+                 onColor:\n         r: 10\n         g: 11\n         b: 12\n      offColor:\n         \
+                 r: 0\n         g: 0\n         b: 0\n      onColorLuaOverride: OFF\n      \
+                 offColorLuaOverride: OFF\n";
+    assert!(text(&file).contains(parts), "{}", text(&file));
+
+    // Another copy takes them over as a whole.
+    let mut other = on("tx16smk3");
+    let changes = other.changes_in_simulator(&other, &file);
+    assert_eq!(changes.len(), 2);
+    other.take_over(&changes, &file).unwrap();
+    assert_eq!(other.settings(), file.settings());
+}
+
+#[test]
+fn colours_depend_on_the_radio_and_the_type() {
+    let lit = "switchConfig.SW2.onColor";
+    // The T15 has no lights in its buttons.
+    assert_eq!(control(&read(RADIO), lit), None);
+    let mut file = on("tx16smk3");
+    file.set(&at("switchConfig.SW2.type"), &choice("TOGGLE"))
+        .unwrap();
+    assert!(control(&file, lit).is_some());
+    file.set(&at("switchConfig.SW2.type"), &choice("NONE"))
+        .unwrap();
+    assert_eq!(control(&file, lit), None);
+    // SA and SD of the GX12 are buttons with lights.
+    let mut file = on("gx12");
+    file.set(&at("switchConfig.SA.type"), &choice("2POS"))
+        .unwrap();
+    for (switch, is_button) in [("SA", true), ("SD", true), ("SB", false), ("SW1", true)] {
+        for key in ["onColor", "offColorLuaOverride"] {
+            let path = format!("switchConfig.{switch}.{key}");
+            assert_eq!(control(&file, &path).is_some(), is_button, "{path}");
+        }
+    }
+    assert!(control(&file, "switchConfig.SA.start").is_some());
+}
+
+#[test]
+fn odd_colours_stay_until_someone_chooses_another() {
+    let lit = "switchConfig.SW2.onColor";
+    let green = "         g: 255\n";
+    let with = |other: &str| {
+        let text = RADIO.replace("board: t15", "board: tx16smk3");
+        read(&text.replacen(green, other, 1))
+    };
+    let mut file = with("         g: 300\n");
+    assert_eq!(control(&file, lit), Some(RadioControl::Colour(None)));
+    let settings = file.settings();
+    assert_eq!(settings.setting(&at(lit)).unwrap().value, "255,300,255");
+    file.set(&at("switchConfig.SW2.name"), &name("Lit"))
+        .unwrap();
+    assert!(text(&file).contains("g: 300"));
+    file.set(&at(lit), &RadioValue::Colour(0xFF_00_FF)).unwrap();
+    assert!(text(&file).contains("         g: 0\n"));
+    // One part is missing, which means that it is as usual.
+    let file = with("");
+    assert_eq!(
+        control(&file, lit),
+        Some(RadioControl::Colour(Some(0xFF_FF_FF)))
+    );
+    // It isn't clear what these are.
+    for odd in [
+        "         g:\n            x: 1\n",
+        "         g: 1\n         g: 2\n",
+        "      onColor:\n         g: 1\n",
+        "          g: 1\n",
+    ] {
+        let mut file = with(odd);
+        assert_eq!(control(&file, lit), None, "{odd}");
+        assert!(
+            file.set(&at("switchConfig.SW2.name"), &name("Lit"))
+                .is_err()
+        );
+    }
 }
 
 #[test]
