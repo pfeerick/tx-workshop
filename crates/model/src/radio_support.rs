@@ -300,3 +300,23 @@ impl RadioType {
             || more.contains(&switch)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A radio with another name in a list would silently lose the setting.
+    #[test]
+    fn the_lists_have_only_known_radios() {
+        let count = |has: fn(&RadioType) -> bool| {
+            let radios = RadioType::ALL.iter();
+            radios.filter(|radio| has(radio)).count()
+        };
+        assert_eq!(RadioType::ALL.len(), 49);
+        assert_eq!(count(RadioType::has_owner_id), 26);
+        assert_eq!(count(RadioType::has_button_colours), 13);
+        assert_eq!(count(RadioType::has_backlight_colours), 2);
+        assert_eq!(count(|radio| radio.calibration_steps().is_none()), 3);
+        assert_eq!(count(|radio| radio.calibration_steps() == Some(128)), 4);
+    }
+}

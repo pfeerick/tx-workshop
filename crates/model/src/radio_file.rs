@@ -172,7 +172,8 @@ struct Facts {
 #[derive(Clone, PartialEq, Eq)]
 pub struct RadioDifference {
     pub label: String,
-    /// Readable, as in [`Setting::value`].
+    /// Readable, as in [`Setting::value`]. This can be the owner's ID, which may
+    /// show on the screen but not in a log. `Debug` leaves it out.
     pub before: String,
     pub after: String,
     /// As in [`Setting::is_private`].

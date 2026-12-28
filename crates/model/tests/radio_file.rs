@@ -1680,6 +1680,7 @@ fn a_theme_of_the_card_can_be_chosen() {
         // With only half of its last letter, the radio couldn't find it again.
         ("F", "A name that is much too xäh"),
         ("G", ""),
+        ("G2", "\"\""),
         ("H", "\"Not closed"),
         ("I", "EdgeTX Default"),
         (".J", "Hidden"),

@@ -31,7 +31,8 @@ pub(crate) fn numbered_model(number: u8) -> String {
 }
 
 /// Whether a radio that selects its model by the file's name can select this one.
-/// It ignores files with another name, and cuts off longer ones.
+/// It ignores files with another name, and those with more digits than it can
+/// store.
 pub(crate) fn is_model_name(file: &str) -> bool {
     let file = file.to_ascii_lowercase();
     let number = file
@@ -480,6 +481,22 @@ pub(crate) fn with_lines(bytes: &[u8], settings: &[(&str, Vec<u8>)]) -> Vec<u8> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn some_names_can_not_be_selected() {
+        for name in ["model1.yml", "MODEL2.YML", "Model12345678.yml"] {
+            assert!(is_model_name(name), "{name}");
+        }
+        for name in [
+            "model.yml",
+            "model123456789.yml",
+            "model1.txt",
+            "model1a.yml",
+            "my1.yml",
+        ] {
+            assert!(!is_model_name(name), "{name}");
+        }
+    }
 
     #[test]
     fn some_radios_number_the_selected_model() {
