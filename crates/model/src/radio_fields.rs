@@ -570,8 +570,8 @@ const GROUPS: &[(&str, &str, Contents)] = &[
                 "Inactivity",
                 Number(|_| Scale::plain(0, 250, RadioUnit::Minutes)),
             ),
-            ("disableMemoryWarning", "Memory low", OffOn),
-            ("disableAlarmWarning", "Sound off", OffOn),
+            ("disableMemoryWarning", "Memory low warning", OffOn),
+            ("disableAlarmWarning", "Sound off warning", OffOn),
             ("disableRssiPoweroffAlarm", "Check RSSI on shutdown", OffOn),
             (
                 "disableTrainerPoweroffAlarm",
