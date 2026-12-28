@@ -10,7 +10,7 @@
 //!   settings, telemetry, transmitter modules, trainer, helicopter mix, USB
 //!   joystick, mixer scripts, which pages the radio shows, main screens and
 //!   telemetry screens, edits them, and saves them without touching any other
-//!   setting in the file.
+//!   setting in the file. It also copies lines to other places and models.
 //! - [`RadioSettings`] turns `RADIO/radio.yml` into readable text.
 //! - [`RadioFile`] changes the settings in that file, and saves them after
 //!   trying them in a simulated radio and keeping a copy in [`RadioBackups`].
@@ -26,6 +26,7 @@ mod card_models;
 mod checksum;
 mod codes;
 mod colour;
+mod copied_lines;
 mod curve;
 mod custom_curve;
 mod error;
@@ -35,6 +36,7 @@ mod helicopter;
 mod input;
 mod item;
 mod labels;
+mod line_uses;
 mod logical_switch;
 mod lua_text;
 mod main_screen;
@@ -86,6 +88,9 @@ pub use card::{Card, ModelEntry};
 pub use card_file::{FileKind, FileList};
 pub use card_models::{ModelCopy, NewModel};
 pub use colour::{Colour, ThemeColours};
+pub use copied_lines::{
+    CopiedLines, LineId, LineKind, PasteNote, PasteOutcome, PastePlace, Pasted,
+};
 pub use curve::{CURVES, Curve, CurveFunction};
 pub use custom_curve::{
     CURVE_SLOPES, CustomCurve, CustomCurveEdit, MAX_CURVE_NAME_BYTES, MAX_CURVE_NUMBERS,
@@ -108,6 +113,7 @@ pub use input::{
     MAX_INPUT_PERCENT, MAX_SCALE, Side,
 };
 pub use labels::{LabelLanguage, MAX_LABEL_BYTES, label_fits};
+pub use line_uses::NoteKind;
 pub use logical_switch::{
     Combination, Comparison, Condition, EdgeEnd, LOGICAL_SWITCHES, LogicalSwitch,
     LogicalSwitchEdit, MAX_EDGE_END, MAX_LOGICAL_TIME, SourceComparison, nearest_time,

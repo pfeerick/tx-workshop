@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::global_variable::{GlobalVariable, MAX_GLOBAL_VALUE};
 use crate::item::normal_number;
 use crate::mix::{MAX_TIME, switch_after_saving};
-use crate::names::{Source, SourceKind, Switch};
+use crate::names::{Source, SourceKind, Switch, SwitchKind};
 use crate::radios::RadioType;
 use crate::section::{Layout, Reader, Section, SectionKind};
 
@@ -237,7 +237,7 @@ impl Condition {
         }
     }
 
-    fn sources(&self) -> Vec<&Source> {
+    pub(crate) fn sources(&self) -> Vec<&Source> {
         match self {
             Condition::Number { source, .. } => vec![source],
             Condition::Sources { first, second, .. } => vec![first, second],
@@ -245,7 +245,24 @@ impl Condition {
         }
     }
 
-    fn switches(&self) -> Vec<&Switch> {
+    pub(crate) fn switches(&self) -> Vec<&Switch> {
+        match self {
+            Condition::Switches { first, second, .. } => vec![first, second],
+            Condition::Sticky { on, off } => vec![on, off],
+            Condition::Edge { switch, .. } => vec![switch],
+            _ => Vec::new(),
+        }
+    }
+
+    fn sources_mut(&mut self) -> Vec<&mut Source> {
+        match self {
+            Condition::Number { source, .. } => vec![source],
+            Condition::Sources { first, second, .. } => vec![first, second],
+            _ => Vec::new(),
+        }
+    }
+
+    fn switches_mut(&mut self) -> Vec<&mut Switch> {
         match self {
             Condition::Switches { first, second, .. } => vec![first, second],
             Condition::Sticky { on, off } => vec![on, off],
@@ -535,6 +552,30 @@ impl LogicalSwitchEdit {
             switches.set(&[&entry, key], &value);
         }
         Ok(())
+    }
+}
+
+/// Gives other numbers to the logical switches that one uses. All count from 1.
+pub(crate) fn renumber(switches: &mut Section, entry: &str, number: impl Fn(u8) -> u8) {
+    let now = LogicalSwitch::read(&switches.reader(), entry, 0);
+    let mut new = now.clone();
+    let mut used = new.condition.switches_mut();
+    used.push(&mut new.and_switch);
+    for switch in used {
+        if let SwitchKind::Logical(own) = &mut switch.kind {
+            *own = number(*own);
+        }
+    }
+    for source in new.condition.sources_mut() {
+        if let SourceKind::LogicalSwitch(own) = &mut source.kind {
+            *own = number(*own);
+        }
+    }
+    if new.condition != now.condition {
+        switches.set(&[entry, "def"], &new.condition.code().1);
+    }
+    if new.and_switch != now.and_switch {
+        switches.set(&[entry, "andsw"], &new.and_switch.to_string());
     }
 }
 

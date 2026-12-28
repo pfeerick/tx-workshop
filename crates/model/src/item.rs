@@ -291,6 +291,16 @@ impl List {
         id
     }
 
+    /// Adds a copy of an item, which can be of another list, and returns its
+    /// identifier. `position` is as for [`add`](Self::add).
+    pub fn paste(&mut self, item: &Item, group: u32, position: usize) -> u64 {
+        let mut item = Item::new(self.style.restyle(self.base, &item.lines));
+        item.set_group(self.kind, group, &self.style);
+        let id = item.id;
+        self.insert(item, group, position);
+        id
+    }
+
     pub fn move_to(&mut self, index: usize, group: u32, position: usize) {
         let mut item = self.items.remove(index);
         item.set_group(self.kind, group, &self.style);
