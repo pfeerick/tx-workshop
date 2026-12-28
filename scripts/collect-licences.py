@@ -26,6 +26,16 @@ LICENCE_FILE = re.compile(
 SKIPPED_SUFFIXES = {".rs", ".py", ".sh", ".toml", ".json", ".spdx", ".svg", ".png"}
 SKIPPED_FOLDERS = {"tests", "test", "benches", "examples", "test_fonts", "fuzz"}
 
+# Other people's work in this repository that is built into the app.
+INCLUDED = [
+    (
+        "the font IBM Plex Sans",
+        "https://github.com/IBM/plex",
+        "OFL-1.1",
+        "crates/report/fonts/LICENSE.txt",
+    ),
+]
+
 # Words that show a file holds this licence. The order says which standard text
 # to use when a library allows several.
 STANDARD_TEXTS = {
@@ -142,6 +152,11 @@ def main():
         for text in texts:
             entry = by_text.setdefault("\n".join(text.split()), (text, {}))
             entry[1][package["id"]] = describe(package, has_own)
+
+    for name, page, licence, file in INCLUDED:
+        text = (ROOT / file).read_text("utf-8")
+        entry = by_text.setdefault("\n".join(text.split()), (text, {}))
+        entry[1][name] = f'<a href="{page}">{name}</a> ({licence})'
 
     parts = [
         '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n',

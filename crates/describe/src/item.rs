@@ -6,8 +6,8 @@ use tx_workshop_model::{
     Amount, BUTTON_GROUPS, ButtonKind, ButtonStart, CheckedSwitch, Condition, CountdownSound,
     DEFAULT_CENTER, FailsafeMode, GlobalValue, InputTrim, JoystickCircles, JoystickKind,
     JoystickRole, KnobChecks, Limit, Module, ModuleKind, ModuleSetting, Multiplex, Numbered,
-    PageChoice, Part, Position, Repeat, ScreenBar, ScreenLayout, ScriptState, SensorKind,
-    SettingValues, Side, SourceKind, SpecialFunction, Stick, StickFilter, Swashplate,
+    PageChoice, Part, Position, RadioFile, Repeat, ScreenBar, ScreenLayout, ScriptState,
+    SensorKind, SettingValues, Side, SourceKind, SpecialFunction, Stick, StickFilter, Swashplate,
     TelemetryScreen, TimeUnit, Timer, TimerMemory, TimerMode, TrainerMode, TrimDisplay, TrimStep,
     TrimUse, Unit, UsbMode,
 };
@@ -237,6 +237,17 @@ fn count_lines(items: &mut [Item]) {
 
 fn time(tenths: i32) -> String {
     format!("{} s", number::seconds(tenths))
+}
+
+/// The radio's global functions, which work with every model.
+pub fn global_functions(file: &RadioFile) -> Vec<Item> {
+    let settings = file.settings();
+    // They look like the special functions of a model.
+    let model = file.global_functions_as_model();
+    let described = Described::new(&model, settings.names(), settings.hardware());
+    let functions = described.special_functions.iter();
+    let functions = functions.map(|function| special_function(function, "GF", &described));
+    functions.collect()
 }
 
 impl Described {

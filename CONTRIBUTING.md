@@ -115,6 +115,12 @@ TMPDIR=/Volumes/TESTCARD cargo test -p tx-workshop-packs
 hdiutil detach /Volumes/TESTCARD
 ```
 
+To look at the PDF reports that `crates/report` makes without starting the app, run its example with a radio's settings file, a model file and an existing folder. It writes `radio.pdf` and `model.pdf` to the folder:
+
+```sh
+cargo run -p tx-workshop-report --example make_report -- crates/describe/tests/radio.yml crates/describe/tests/glider.yml target
+```
+
 To make the same ready-to-run app that GitHub Actions builds, run `scripts/package.sh`. It puts the app for your computer in `dist/`, with the licences of the libraries inside it. It needs Python 3. On Windows, run it from Git Bash.
 
 ## Before you open a pull request
@@ -138,7 +144,7 @@ cargo install --locked cargo-deny
 cargo deny check licenses bans sources
 ```
 
-`scripts/collect-licences.py` adds each Rust library's licence to the ready-to-run apps. If a library brings in code with a licence of its own, such as C code, check that this licence ends up in the package too.
+`scripts/collect-licences.py` adds each Rust library's licence to the ready-to-run apps. If a library brings in code with a licence of its own, such as C code, check that this licence ends up in the package too. If you add other people's work to this repository, such as a font, put its licence next to it and add it to the list in that script.
 
 ## Where things are
 
@@ -149,6 +155,7 @@ cargo deny check licenses bans sources
 | `crates/describe` | Puts the settings of a model in words, for the screens, reports and comparisons. No user interface. |
 | `crates/download` | Downloads a file, for the other library crates |
 | `crates/packs` | Gets EdgeTX's SD card and sound packs, and puts them on a card, without a user interface |
+| `crates/report` | Makes PDF reports of models and of the radio's settings, without a user interface |
 | `crates/simulator` | Loads and runs the simulator module, without a user interface |
 | `crates/sound` | Plays the simulated radio's sound on the computer's speakers, and tracks and the radio's own sounds without a simulator |
 | `docs` | A copy of the specification |
