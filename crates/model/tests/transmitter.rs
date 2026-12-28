@@ -533,6 +533,12 @@ fn receivers_are_registered_with_an_id() {
     let mut none = with_id("TYPE_R9M_PXX2", "\"\"");
     assert_eq!(same.registration_id().as_deref(), Some("EXAMPLE1"));
     assert_eq!(none.registration_id(), None);
+    // Logs and error texts never have it, not even as the bytes of the file.
+    let shown = format!("{same:?}");
+    assert_eq!(
+        shown,
+        "Model { path: \"model1.yml\", changed_parts: [], .. }"
+    );
     for model in [&same, &none] {
         assert!(!model.has_other_registration_id(&own));
     }
