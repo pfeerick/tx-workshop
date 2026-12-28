@@ -3,6 +3,7 @@
 //! The radio's own settings, as its menus have them: their names, their values,
 //! and what each can be changed to.
 
+use crate::button::{COLOURS, PARTS};
 use crate::module_type::{Bluetooth, ModuleType};
 use crate::names::{Source, SourceKind, SourceNames, SwitchLetter};
 use crate::on_card::{BUILT_IN_THEME, OnCard, THEME_NAME_BYTES};
@@ -44,8 +45,22 @@ impl File<'_> {
         (rest.iter()).try_fold(find(self.nodes, first)?, |node, key| node.child(key))
     }
 
+    /// The parts of a colour are in one text, such as `255,128,0`.
     pub fn text(&self, path: &[&str]) -> Option<String> {
-        self.at(path).map(|node| node.text(self.lines))
+        let node = self.at(path)?;
+        let [list, entry, key] = path else {
+            return Some(node.text(self.lines));
+        };
+        if !is_colour(path) {
+            return Some(node.text(self.lines));
+        }
+        let usual = usual(self, list, entry, key);
+        let parts = PARTS.into_iter().zip(usual.split(','));
+        let parts = parts.map(|(part, usual)| match node.child_text(self.lines, part) {
+            Some(text) => text,
+            None => usual.to_owned(),
+        });
+        Some(parts.collect::<Vec<_>>().join(","))
     }
 
     /// Exactly as it is in the file.
@@ -66,6 +81,8 @@ pub(crate) enum Kind {
     Shown(fn(&File, &str) -> Option<String>),
     /// 1 is on.
     OnOff,
+    /// Written as `ON` and `OFF`.
+    OnOffWord,
     /// 1 is off, for settings that turn something off.
     OffOn,
     /// The texts in the file and what they mean, in the order of the radio.
@@ -77,8 +94,21 @@ pub(crate) enum Kind {
     TimeZone,
     /// The most bytes.
     Name(usize),
+    /// See [`File::text`].
+    Colour,
 }
-use Kind::{Listed, Name, Named, Number, OffOn, OnOff, Shown, TimeZone};
+use Kind::{Colour, Listed, Name, Named, Number, OffOn, OnOff, OnOffWord, Shown, TimeZone};
+
+/// Whether this is a colour, which has settings of its own in the file.
+pub(crate) fn is_colour(path: &[&str]) -> bool {
+    matches!(path, ["switchConfig", _, key] if COLOURS.contains(key))
+}
+
+fn colour(text: &str) -> Option<u32> {
+    let mut parts = text.split(',').map(|part| part.parse::<u8>().ok());
+    let mut part = || parts.next().flatten();
+    Some(u32::from_be_bytes([0, part()?, part()?, part()?]))
+}
 
 /// The same value in the form that is among the choices.
 fn usual_form(file: &File, path: &[&str], raw: &str) -> String {
@@ -138,6 +168,8 @@ impl Kind {
             Shown(_) => return None,
             OnOff => RadioControl::OnOff(flag("1", "0")),
             OffOn => RadioControl::OnOff(flag("0", "1")),
+            OnOffWord => RadioControl::OnOff(flag("ON", "OFF")),
+            Colour => RadioControl::Colour(colour(&raw)),
             Named(choices) => among(
                 choices
                     .iter()
@@ -183,6 +215,11 @@ impl Kind {
         let text = match (self, value) {
             (OnOff, RadioValue::OnOff(on)) => flag(*on),
             (OffOn, RadioValue::OnOff(on)) => flag(!on),
+            (OnOffWord, RadioValue::OnOff(on)) => if *on { "ON" } else { "OFF" }.to_owned(),
+            (Colour, RadioValue::Colour(colour)) => {
+                let [_, red, green, blue] = colour.to_be_bytes();
+                format!("{red},{green},{blue}")
+            }
             (Named(_) | Listed(_), RadioValue::Choice(code)) => code.clone(),
             (TimeZone, RadioValue::Choice(code)) => {
                 let (hours, quarters) = code.split_once(':')?;
@@ -251,6 +288,7 @@ impl RadioControl {
                 is_likely.then(|| unit.text(value))
             }
             RadioControl::Text { value, .. } => Some(value.clone()),
+            RadioControl::Colour(colour) => Some(format!("#{:06X}", (*colour)?)),
         }
     }
 }
@@ -1068,16 +1106,30 @@ fn is_offered(file: &File, key: &str) -> bool {
     }
 }
 
-/// The same for a setting of an entry in a list, which can depend on the others.
+/// Whether an entry of a list has this setting in the file of this radio.
+pub(crate) fn has_setting(radio: &RadioType, list: &str, entry: &str, key: &str) -> bool {
+    if list != "switchConfig" || matches!(key, "name" | "type") {
+        return true;
+    }
+    let is_button = match Source::parse(entry).kind {
+        SourceKind::Button(_) => true,
+        SourceKind::Switch(letter) => radio.button_switches.contains(&letter),
+        _ => false,
+    };
+    is_button && (key == "start" || radio.has_button_colours())
+}
+
+/// Whether the radio's menus have a setting of an entry in a list, which can depend
+/// on the others of that entry.
 fn is_offered_inside(file: &File, list: &str, entry: &str, key: &str) -> bool {
     let kind = || text_or_usual(file, [list, entry, "type"]);
     match (list, key) {
         ("serialPort", "power") => file.radio.switches_port_power() && entry != "VCP",
         ("potsConfig", "inv") => kind() != KnobType::SixPositions.code(),
-        // The radio leaves this out for a button that is turned off or has to be held.
-        ("switchConfig", "start") => {
-            let without = [SwitchType::None, SwitchType::Toggle].map(SwitchType::code);
-            !without.contains(&&*kind())
+        // One that has to be held always starts off.
+        ("switchConfig", "start") if kind() == SwitchType::Toggle.code() => false,
+        ("switchConfig", _) if key != "name" && key != "type" => {
+            has_setting(file.radio, list, entry, key) && !is_none(file, list, entry)
         }
         _ => true,
     }
@@ -1392,21 +1444,25 @@ fn entries(radio: &RadioType, list: &[&str]) -> Vec<String> {
 }
 
 /// The settings of an entry in a list, in the order of the file.
-pub(crate) fn settings_of(list: &str, entry: &str) -> Vec<(&'static str, &'static str, Kind)> {
-    const INVERT: (&str, &str, Kind) = ("inv", "Invert", OnOff);
-    const NAME: (&str, &str, Kind) = ("name", "Name", Name(CONTROL_NAME_BYTES));
+pub(crate) fn settings_of(list: &str) -> Vec<Entry> {
+    const INVERT: Entry = ("inv", "Invert", OnOff);
+    const NAME: Entry = ("name", "Name", Name(CONTROL_NAME_BYTES));
     match list {
         "switchConfig" => {
-            let mut settings = vec![NAME, ("type", "Type", Listed(switch_types))];
-            if is_button(entry) {
-                let starts = &[
-                    ("START_OFF", "↑"),
-                    ("START_ON", "↓"),
-                    (BUTTON_START, "Last"),
-                ];
-                settings.push(("start", "Startup", Named(starts)));
-            }
-            settings
+            let starts = &[
+                ("START_OFF", "↑"),
+                ("START_ON", "↓"),
+                (BUTTON_START, "Last"),
+            ];
+            vec![
+                NAME,
+                ("type", "Type", Listed(switch_types)),
+                ("start", "Startup", Named(starts)),
+                (COLOURS[0], "On colour", Colour),
+                (COLOURS[1], "Off colour", Colour),
+                ("onColorLuaOverride", "Allow Lua override (on)", OnOffWord),
+                ("offColorLuaOverride", "Allow Lua override (off)", OnOffWord),
+            ]
         }
         "flexSwitches" => vec![("channel", "Worked by", Listed(flex_channels))],
         "potsConfig" => vec![("type", "Type", Listed(knob_types)), INVERT, NAME],
@@ -1446,6 +1502,9 @@ pub(crate) fn usual(file: &File, list: &str, entry: &str, setting: &str) -> Stri
             _ => "NONE",
         },
         ("switchConfig", "start") => BUTTON_START,
+        ("switchConfig", "onColor") => "255,255,255",
+        ("switchConfig", "offColor") => "0,0,0",
+        ("switchConfig", "onColorLuaOverride" | "offColorLuaOverride") => "OFF",
         // The radio leaves out a knob that is turned off, but its first file has
         // the others.
         ("potsConfig", "type") if find(file.nodes, "switchConfig").is_some() => "NONE",
@@ -1581,7 +1640,14 @@ impl Fields<'_> {
                 | "serialPort" | "keyShortcuts" | "qmFavorites"),
                 entry,
             ]
-            | [list @ "trainer", "mix", entry] => settings_of(list, entry),
+            | [list @ "trainer", "mix", entry] => {
+                let mut own = settings_of(list);
+                let in_file = |key| in_file.iter().any(|node| node.key.as_deref() == Some(key));
+                own.retain(|(key, ..)| {
+                    in_file(key) || has_setting(self.file.radio, list, entry, key)
+                });
+                own
+            }
             _ => Vec::new(),
         };
         if self.which == Which::All && (self.can_edit)(path[0]) {
@@ -1600,6 +1666,12 @@ impl Fields<'_> {
                 if !keys.iter().any(|(other, _)| *other == key) {
                     keys.insert(index.min(keys.len()), (key, None));
                 }
+            }
+            if !own.is_empty() {
+                keys.sort_by_key(|(key, _)| {
+                    let place = own.iter().position(|(own, ..)| own == key);
+                    place.unwrap_or(own.len())
+                });
             }
         }
         let known = known_entries(self.file.radio, path);
@@ -1634,6 +1706,7 @@ impl Fields<'_> {
             unreachable!("a list has entries with settings");
         };
         let raw = match node {
+            Some(_) if is_colour(path) => file.text(path).unwrap_or_default(),
             Some(node) => node.text(file.lines),
             None => usual(file, list, entry, key),
         };
@@ -1722,8 +1795,8 @@ pub(crate) fn groups(
 
 /// What a setting holds, by its path.
 pub(crate) fn kind_of(path: &[&str]) -> Option<Kind> {
-    let find = |list: &str, entry: &str, key: &str| {
-        let settings = settings_of(list, entry).into_iter();
+    let find = |list: &str, key: &str| {
+        let settings = settings_of(list).into_iter();
         settings
             .filter(|(own, ..)| *own == key)
             .map(|(.., kind)| kind)
@@ -1737,8 +1810,8 @@ pub(crate) fn kind_of(path: &[&str]) -> Option<Kind> {
             }
             Inside(..) => None,
         }),
-        ["trainer", "mix", entry, key] => find("trainer", entry, key),
-        [list, entry, key] => find(list, entry, key),
+        ["trainer", "mix", _, key] => find("trainer", key),
+        [list, _, key] => find(list, key),
         _ => None,
     }
 }
