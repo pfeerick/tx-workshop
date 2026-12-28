@@ -225,7 +225,11 @@ impl RadioType {
     /// The speeds that its settings offer for the built-in module, with their
     /// numbers.
     pub(crate) fn internal_speeds(&self) -> Vec<(i32, &'static str)> {
-        let speeds = (0..).zip(SPEEDS);
+        let count = match self.board {
+            "t20" | "tprov2" => 4,
+            _ => SPEEDS.len(),
+        };
+        let speeds = (0..).zip(SPEEDS).take(count);
         speeds
             .map(|(index, name)| (self.modules.speeds.number(index), name))
             .collect()
