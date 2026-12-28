@@ -9,8 +9,8 @@ use tx_workshop_model::{
     SwitchKind,
 };
 use tx_workshop_report::{
-    Block, Choices, Colour, Fact, Paper, Picture, Preview, Report, Section, Table, TextSize,
-    model_report, radio_report,
+    Block, Cell, Choices, Colour, Fact, Paper, Picture, Preview, Report, Row, Section, Table,
+    TextSize, model_report, radio_report,
 };
 
 const GLIDER: &str = include_str!("../../describe/tests/glider.yml");
@@ -508,6 +508,9 @@ fn a_person_can_choose_what_is_in_a_report() {
     assert_eq!(titles[..3], ["Model setup", "Flight modes", "Inputs"]);
     assert!(!titles.contains(&""));
 
+    let all = report.to_web_page(&Choices::default(), "");
+    let has = |page: &str, text: &str| page.contains(text);
+    assert!(has(&all, "<h2>Mixes</h2>") && has(&all, "<img ") && !has(&all, "Left out here"));
     let choices = Choices {
         picture: false,
         left_out: ["Mixes", "Curves", "Something of another report"]
@@ -515,6 +518,11 @@ fn a_person_can_choose_what_is_in_a_report() {
             .into(),
         ..Choices::default()
     };
+    let part = report.to_web_page(&choices, "");
+    assert!(!has(&part, "<h2>Mixes</h2>") && !has(&part, "<h2>Curves</h2>"));
+    assert!(has(&part, "<h2>Inputs</h2>") && !has(&part, "<img "));
+    assert!(has(&part, "<dt>Left out here</dt><dd>Mixes, Curves</dd>"));
+
     let sections = |preview: &Preview| -> Vec<String> {
         (preview.sections())
             .map(|section| section.title.to_owned())
@@ -586,4 +594,78 @@ fn the_preview_shows_the_pages() {
     fn can_move<T: Send + Sync>(_: &T) {}
     can_move(&preview);
     can_move(&report);
+}
+
+#[test]
+fn names_are_only_text_in_a_web_page() {
+    let bad = r#"</style></script><script>alert(1)</script><img src=x onerror=alert(1)>"&'\u{0}"#;
+    let cell = Cell {
+        text: bad.into(),
+        name: bad.into(),
+        is_quiet: true,
+    };
+    let table = Table {
+        title: bad.into(),
+        columns: vec![bad.into(); 2],
+        rows: vec![Row {
+            cells: vec![cell; 2],
+            continues: false,
+        }],
+    };
+    let curves = report_of(&model(GLIDER), "tx16smk3");
+    let [Block::Curves(drawings)] = section(&curves, "Curves").blocks.as_slice() else {
+        panic!("{curves:?}");
+    };
+    let mut drawing = drawings[0].clone();
+    drawing.title.text = bad.into();
+    drawing.notes = vec![bad.into()];
+    let facts = vec![Fact::new(bad, bad)];
+    let report = Report {
+        title: bad.into(),
+        subtitle: bad.into(),
+        facts: facts.clone(),
+        picture: None,
+        sections: vec![Section {
+            title: bad.into(),
+            blocks: vec![
+                Block::Note(bad.into()),
+                Block::Facts {
+                    title: bad.into(),
+                    facts,
+                },
+                Block::Table(table),
+                Block::Curves(vec![drawing]),
+            ],
+        }],
+    };
+    let page = report.to_web_page(&Choices::default(), "p { color: red } </style><b>");
+    let count = |text: &str| page.matches(text).count();
+    assert_eq!([count("<script"), count("<img")], [0, 0]);
+    assert_eq!([count("<style>"), count("</style>")], [2, 2]);
+    assert_eq!(count("&lt;script&gt;alert(1)&lt;/script&gt;"), 20);
+    assert!(page.contains("<section id=\"style-script-script-alert-1-"));
+    assert!(!page.contains('\0'));
+    // Every quote is one of the page's own.
+    let body = &page[page.find("<body>").unwrap()..];
+    for mark in body.split(['<', '>']).skip(1).step_by(2) {
+        assert!(mark.matches('"').count() % 2 == 0, "{mark}");
+        assert!(!mark.contains("alert(1)"), "{mark}");
+    }
+    let policy = page.find("Content-Security-Policy").unwrap();
+    assert!(policy < page.find("<title>").unwrap());
+}
+
+#[test]
+fn every_section_has_an_own_name_in_a_web_page() {
+    for report in [
+        report_of(&model(GLIDER), "tx16smk3"),
+        radio_report(&radio("tx16smk3"), date()),
+    ] {
+        let page = report.to_web_page(&Choices::default(), "");
+        for title in report.section_titles() {
+            let name = title.to_lowercase().replace(' ', "-");
+            let own = format!("<section id=\"{name}\">\n<h2>{title}</h2>");
+            assert_eq!(page.matches(&own).count(), 1, "{own}");
+        }
+    }
 }
