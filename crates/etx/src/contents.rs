@@ -39,7 +39,7 @@ pub struct Entry {
     pub name: String,
     /// The names that its picture can have. None if it has no picture, or if the
     /// radio shows none.
-    pictures: Vec<String>,
+    pub pictures: Vec<String>,
     pub checklist: Option<Checklist>,
 }
 
@@ -290,7 +290,7 @@ pub fn are_same(a: &Files, b: &Files) -> bool {
 }
 
 /// Where a picture can be in `IMAGES`. Two places if the radio isn't known.
-fn picture_files(picture: String, radio: Option<&RadioType>) -> Vec<String> {
+pub fn picture_files(picture: String, radio: Option<&RadioType>) -> Vec<String> {
     let with_ending = format!("{picture}.bmp");
     match radio {
         _ if picture.is_empty() => Vec::new(),

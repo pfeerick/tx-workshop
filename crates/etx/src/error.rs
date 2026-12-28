@@ -3,7 +3,8 @@
 use std::io;
 use std::path::PathBuf;
 
-/// Why a file couldn't be opened, made or saved. Nothing was changed then.
+/// Why a file couldn't be opened, made, saved or put on a card. Nothing was changed
+/// then, except after an interrupted [`Change`](Error::Change) to a card.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -36,8 +37,14 @@ pub enum Error {
     NotAsWritten(PathBuf),
     #[error("{}: {source}", .path.display())]
     Io { path: PathBuf, source: io::Error },
+    /// A choice for a card that isn't possible.
+    #[error("{0}")]
+    BadChoice(&'static str),
     #[error(transparent)]
     Card(#[from] tx_workshop_model::Error),
+    /// Writing to a card.
+    #[error(transparent)]
+    Change(#[from] tx_workshop_card::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
