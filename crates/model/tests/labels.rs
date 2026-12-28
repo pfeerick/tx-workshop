@@ -52,6 +52,8 @@ impl Folder {
         let files = fs::read_dir(self.0.join("MODELS")).unwrap();
         let mut files: Vec<_> = files
             .map(|file| file.unwrap().file_name().into_string().unwrap())
+            // macOS makes these for its own notes on a card.
+            .filter(|name| !name.starts_with("._"))
             .map(|name| (name.clone(), self.read(&name)))
             .collect();
         files.sort();

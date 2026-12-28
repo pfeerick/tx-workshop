@@ -237,6 +237,21 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
+    /// All files, without those that macOS makes for its own notes on a card.
+    fn files_in(folder: &Path) -> Vec<PathBuf> {
+        let files = fs::read_dir(folder).unwrap();
+        let mut files: Vec<_> = files.map(|entry| entry.unwrap().path()).collect();
+        files.retain(|path| {
+            !path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("._")
+        });
+        files.sort();
+        files
+    }
+
     #[test]
     fn replaces_only_what_was_read() {
         let folder = folder("replace");
@@ -247,7 +262,7 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"newer");
         replace(&path, b"mine", Some(b"newer")).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"mine");
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert_eq!(files_in(&folder).len(), 1);
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -261,10 +276,7 @@ mod tests {
             expected: expected.map(|text| text.into()),
         };
         let contents = || {
-            let mut names: Vec<_> = (fs::read_dir(&folder).unwrap())
-                .map(|entry| entry.unwrap().path())
-                .collect();
-            names.sort();
+            let names = files_in(&folder);
             let texts = names.iter().map(|path| fs::read_to_string(path).unwrap());
             texts.collect::<Vec<_>>()
         };

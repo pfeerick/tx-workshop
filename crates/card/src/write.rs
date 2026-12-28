@@ -739,7 +739,9 @@ pub mod tests {
                     .to_str()
                     .unwrap()
                     .replace('\\', "/");
-                if path.is_dir() {
+                if name.rsplit('/').next().unwrap().starts_with("._") {
+                    // macOS makes these for its own notes on such a disk.
+                } else if path.is_dir() {
                     if fs::read_dir(&path).unwrap().next().is_none() {
                         found.insert(name + "/", String::new());
                     }

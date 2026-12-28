@@ -135,6 +135,10 @@ fn read(folder: &Path) -> Files {
         for entry in fs::read_dir(folder).unwrap() {
             let entry = entry.unwrap();
             let name = format!("{prefix}{}", entry.file_name().to_str().unwrap());
+            if entry.file_name().to_str().unwrap().starts_with("._") {
+                // macOS makes these for its own notes on a card.
+                continue;
+            }
             match entry.path().is_dir() {
                 true => visit(&entry.path(), &format!("{name}/"), files),
                 false => _ = files.insert(name, fs::read_to_string(entry.path()).unwrap()),
