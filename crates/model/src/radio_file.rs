@@ -41,7 +41,7 @@ use crate::section::{Layout, Section, SectionKind, is_even, plain_number};
 use crate::special_function::{
     self, Limits, SPECIAL_FUNCTION_DATA, SPECIAL_FUNCTIONS, SpecialFunction, SpecialFunctionEdit,
 };
-use crate::storage::{Replacement, read_all_settled, read_settled, replace_all};
+use crate::storage::{Replacement, read_all_settled, read_settled, replace_all_and_check};
 use crate::text::{Line, Node, Style, encode, find, insert_lines, join_lines, parse, split_lines};
 
 const GLOBAL_FUNCTIONS: &str = SPECIAL_FUNCTION_DATA.key;
@@ -1133,13 +1133,7 @@ impl RadioFile {
                 bytes: new.clone(),
                 expected: old.map(<[u8]>::to_vec),
             });
-            replace_all(&files)?;
-            for file in files {
-                let is_right = fs::read(&file.path).is_ok_and(|written| written == file.bytes);
-                if !is_right {
-                    return Err(Error::NotAsWritten(file.path));
-                }
-            }
+            replace_all_and_check(&files)?;
             if let Some(copy) = copy {
                 backups.remove_oldest(&copy);
             }

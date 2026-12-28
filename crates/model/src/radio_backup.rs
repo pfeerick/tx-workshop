@@ -15,8 +15,9 @@ use crate::storage::{Replacement, replace};
 const MOST_BACKUPS: usize = 20;
 const DAY: u64 = 24 * 60 * 60;
 
-/// A folder on the computer with copies of one card's `radio.yml`. They have
-/// everything that the file has, so also what identifies the owner.
+/// A folder on the computer with copies of one card's `radio.yml`, and of models
+/// from before the app changed several at once. They have everything that the
+/// files have, so also what identifies the owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RadioBackups {
     folder: PathBuf,
@@ -42,6 +43,24 @@ impl RadioBackups {
 
     /// The latest one first.
     pub fn all(&self) -> Result<Vec<RadioBackup>, Error> {
+        let found = self.find(parse_file_name)?.into_iter();
+        Ok(found
+            .map(|(made_at, path)| RadioBackup { path, made_at })
+            .collect())
+    }
+
+    /// The folders of [`keep_models`](Self::keep_models), the latest one first.
+    pub(crate) fn model_folders(&self) -> Result<Vec<(SystemTime, PathBuf)>, Error> {
+        let mut found = self.find(|name| parse_name("models-", name))?;
+        found.retain(|(_, path)| path.is_dir());
+        Ok(found)
+    }
+
+    /// What has a name with a time in it, the latest one first.
+    fn find(
+        &self,
+        parse: impl Fn(&str) -> Option<(SystemTime, u32)>,
+    ) -> Result<Vec<(SystemTime, PathBuf)>, Error> {
         let entries = match fs::read_dir(&self.folder) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -51,15 +70,13 @@ impl RadioBackups {
         for entry in entries {
             let path = entry.map_err(|e| Error::io(&self.folder, e))?.path();
             let name = path.file_name().and_then(|name| name.to_str());
-            if let Some((made_at, number)) = name.and_then(parse_name) {
+            if let Some((made_at, number)) = name.and_then(&parse) {
                 found.push((made_at, number, path));
             }
         }
         found.sort_by_key(|(made_at, number, _)| std::cmp::Reverse((*made_at, *number)));
         let found = found.into_iter();
-        Ok(found
-            .map(|(made_at, _, path)| RadioBackup { path, made_at })
-            .collect())
+        Ok(found.map(|(made_at, _, path)| (made_at, path)).collect())
     }
 
     /// Keeps a copy, unless the latest one is the same. Returns the one that has
@@ -84,9 +101,21 @@ impl RadioBackups {
     }
 
     /// Keeps a copy of each model file as it is, in a new folder such as
-    /// `models-20261227-101530`. These stay until a person removes them: a card
-    /// needs this once at most, unless it gets models of another kind of software.
+    /// `models-20261227-101530`. Leaves out what has a copy already, and what has
+    /// nothing in it. These stay until a person removes them: a card hardly ever
+    /// needs this. [`Card::restore_models`](crate::Card::restore_models) puts them
+    /// back.
     pub(crate) fn keep_models(&self, files: &[Replacement], now: SystemTime) -> Result<(), Error> {
+        let copies = self.model_folders()?;
+        let is_new = |file: &&Replacement| {
+            let (name, bytes) = (file.path.file_name(), file.expected.as_ref());
+            let (Some(name), Some(bytes)) = (name, bytes.filter(|bytes| !bytes.is_empty())) else {
+                return false;
+            };
+            let mut same = copies.iter().map(|(_, folder)| fs::read(folder.join(name)));
+            !same.any(|copy| copy.is_ok_and(|copy| copy == *bytes))
+        };
+        let files: Vec<_> = files.iter().filter(is_new).collect();
         if files.is_empty() {
             return Ok(());
         }
@@ -145,11 +174,12 @@ fn name(start: &str, time: SystemTime, number: u32) -> String {
     format!("{start}-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}{again}")
 }
 
-fn parse_name(name: &str) -> Option<(SystemTime, u32)> {
-    let mut parts = name
-        .strip_prefix("radio-")?
-        .strip_suffix(".yml")?
-        .split('-');
+fn parse_file_name(name: &str) -> Option<(SystemTime, u32)> {
+    parse_name("radio-", name.strip_suffix(".yml")?)
+}
+
+fn parse_name(start: &str, name: &str) -> Option<(SystemTime, u32)> {
+    let mut parts = name.strip_prefix(start)?.split('-');
     let mut digits = |count: usize| {
         let part = parts.next()?;
         let is_good = part.len() == count && part.bytes().all(|b| b.is_ascii_digit());
@@ -224,9 +254,9 @@ mod tests {
         ] {
             let time = UNIX_EPOCH + Duration::from_secs(seconds);
             assert_eq!(file_name(time, 1), name);
-            assert_eq!(parse_name(name), Some((time, 1)));
+            assert_eq!(parse_file_name(name), Some((time, 1)));
         }
-        let second = parse_name("radio-19700101-000001-2.yml");
+        let second = parse_file_name("radio-19700101-000001-2.yml");
         assert_eq!(second, Some((UNIX_EPOCH + Duration::from_secs(1), 2)));
         for other in [
             "radio.yml",
@@ -234,7 +264,7 @@ mod tests {
             "radio-2026-000000.yml",
             "radio-20260101-000000-2-good.yml",
         ] {
-            assert_eq!(parse_name(other), None, "{other}");
+            assert_eq!(parse_file_name(other), None, "{other}");
         }
     }
 
