@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Reports of a model or of the radio's settings, to keep or to print.
+//! Reports of a model or of the radio's settings, to look at, to keep or to print.
 //!
 //! [`model_report`] and [`radio_report`] say what is in one, in the same words
-//! as the app's screens, and [`Report::to_pdf`] puts it on pages.
+//! as the app's screens. [`Report::preview`] shows it on pages, and
+//! [`Report::to_pdf`] writes the same pages to a file.
 
 mod choices;
 mod content;
@@ -11,9 +12,11 @@ mod layout;
 mod model;
 mod pdf;
 mod picture;
+mod preview;
 mod radio;
 mod text;
 
+use crate::layout::Layout;
 use crate::pdf::NotWritten;
 use crate::text::Fonts;
 
@@ -21,6 +24,7 @@ pub use crate::choices::{Choices, Colour, Paper, TextSize};
 pub use crate::content::{Block, Cell, Drawing, Fact, Report, Row, Section, Table};
 pub use crate::model::model_report;
 pub use crate::picture::{Picture, PictureError};
+pub use crate::preview::{PageImage, Preview, SectionPlace};
 pub use crate::radio::radio_report;
 
 #[derive(Debug, thiserror::Error)]
@@ -33,15 +37,16 @@ impl Report {
     /// The bytes of a PDF file. Takes a few hundredths of a second, or longer if
     /// a name has letters that need another font of the computer.
     pub fn to_pdf(&self, choices: &Choices) -> Result<Vec<u8>, Error> {
-        self.to_pdf_with(choices, &mut Fonts::new(true))
+        self.pages(choices, &mut Fonts::new(true)).1
     }
 
-    fn to_pdf_with(&self, choices: &Choices, fonts: &mut Fonts) -> Result<Vec<u8>, Error> {
+    /// The pages, and the PDF of them.
+    fn pages(&self, choices: &Choices, fonts: &mut Fonts) -> (Layout, Result<Vec<u8>, Error>) {
         let report = self.chosen(choices);
         let title = self.full_title(" - ");
         loop {
             let layout = layout::lay_out(&report, choices, fonts);
-            return match pdf::write(&layout, fonts, &title) {
+            let pdf = match pdf::write(&layout, fonts, &title) {
                 // Another one may have the letters. If not, they are boxes, which
                 // is better than no PDF.
                 Err(NotWritten::Font(font)) if fonts.leave_out(&font) => continue,
@@ -49,7 +54,23 @@ impl Report {
                 Err(NotWritten::Other(error)) => Err(Error::Pdf(error)),
                 Ok(pdf) => Ok(pdf),
             };
+            return (layout, pdf);
         }
+    }
+
+    /// The pages of the PDF, to look at. Takes as long as [`Report::to_pdf`], and
+    /// then some hundredths of a second for each page that is drawn.
+    pub fn preview(&self, choices: &Choices) -> Preview {
+        self.preview_with(choices, Fonts::new(true))
+    }
+
+    fn preview_with(&self, choices: &Choices, mut fonts: Fonts) -> Preview {
+        let mut layout = layout::lay_out(&self.chosen(choices), choices, &mut fonts);
+        if fonts.use_others() {
+            // Some can't be put in a PDF, and then the preview isn't to have them.
+            layout = self.pages(choices, &mut fonts).0;
+        }
+        Preview { layout, fonts }
     }
 
     /// A name for the file, such as `Glider - Model settings.pdf` with the
@@ -136,22 +157,29 @@ mod tests {
     }
 
     #[test]
-    fn letters_can_need_a_font_of_the_computer() {
+    fn the_preview_has_the_same_letters_as_the_pdf() {
         use crate::text::made_up::{Kind, LETTER, fonts};
         let report = Report {
             title: LETTER.into(),
             ..Report::default()
         };
+        let choices = Choices::default();
         let made = |kinds: &[Kind]| {
-            let pdf = report.to_pdf_with(&Choices::default(), &mut fonts(kinds));
-            String::from_utf8_lossy(&pdf.expect("a PDF")).into_owned()
+            let pdf = report.pages(&choices, &mut fonts(kinds)).1;
+            let pdf = String::from_utf8_lossy(&pdf.expect("a PDF")).into_owned();
+            let preview = report.preview_with(&choices, fonts(kinds));
+            (pdf, preview.fonts.use_others(), preview.draw(0, 1.))
         };
-        // One for the letter, and one for the page number.
-        let fonts = |pdf: &str| pdf.matches("/FontFile").count();
-        assert_eq!(fonts(&made(&[Kind::Plain])), 2);
+        let (plain, uses_font, picture) = made(&[Kind::Plain]);
+        assert!(uses_font && plain.contains("/FontFile"));
         // One that is damaged isn't used, and another one is found.
-        assert_eq!(fonts(&made(&[Kind::Damaged, Kind::Plain])), 2);
-        // The letter has the colour of the text.
-        assert!(!made(&[Kind::Coloured]).contains("/Type3"));
+        let (_, uses_font, with_box) = made(&[Kind::Damaged]);
+        assert!(!uses_font && with_box != picture);
+        let (_, uses_font, own) = made(&[Kind::Damaged, Kind::Plain]);
+        assert!(uses_font && own == picture);
+        // The letter has the colour of the text, in both.
+        let (pdf, uses_font, own) = made(&[Kind::Coloured]);
+        assert!(uses_font && own == picture);
+        assert!(!pdf.contains("/Type3"));
     }
 }

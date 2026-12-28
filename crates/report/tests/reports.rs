@@ -9,7 +9,8 @@ use tx_workshop_model::{
     SwitchKind,
 };
 use tx_workshop_report::{
-    Block, Choices, Fact, Paper, Picture, Report, Section, Table, model_report, radio_report,
+    Block, Choices, Colour, Fact, Paper, Picture, Preview, Report, Section, Table, TextSize,
+    model_report, radio_report,
 };
 
 const GLIDER: &str = include_str!("../../describe/tests/glider.yml");
@@ -500,6 +501,32 @@ fn says_if_the_radio_is_not_known() {
 }
 
 #[test]
+fn a_person_can_choose_what_is_in_a_report() {
+    let mut report = report_of(&model(GLIDER), "tx16smk3");
+    report.picture = Some(Picture::read(PICTURE).unwrap());
+    let titles: Vec<_> = report.section_titles().collect();
+    assert_eq!(titles[..3], ["Model setup", "Flight modes", "Inputs"]);
+    assert!(!titles.contains(&""));
+
+    let choices = Choices {
+        picture: false,
+        left_out: ["Mixes", "Curves", "Something of another report"]
+            .map(String::from)
+            .into(),
+        ..Choices::default()
+    };
+    let sections = |preview: &Preview| -> Vec<String> {
+        (preview.sections())
+            .map(|section| section.title.to_owned())
+            .collect()
+    };
+    let whole = report.preview(&Choices::default());
+    assert_eq!(sections(&whole), titles);
+    let part = report.preview(&choices);
+    assert_eq!(sections(&part).len(), titles.len() - 2);
+}
+
+#[test]
 fn a_pdf_has_what_a_person_chose() {
     let mut report = report_of(&model(GLIDER), "tx16smk3");
     report.picture = Some(Picture::read(PICTURE).unwrap());
@@ -526,4 +553,37 @@ fn both_reports_have_other_titles() {
     for title in radio.section_titles() {
         assert!(model.section_titles().all(|own| own != title), "{title}");
     }
+}
+
+#[test]
+fn the_preview_shows_the_pages() {
+    let mut report = report_of(&model(GLIDER), "tx16smk3");
+    report.picture = Some(Picture::read(PICTURE).unwrap());
+    let colour = Colour(1, 200, 3);
+    let choices = Choices {
+        colour,
+        text_size: TextSize::Large,
+        paper: Paper::Letter,
+        ..Choices::default()
+    };
+    let preview = report.preview(&choices);
+    assert!(preview.pages() > 3);
+    assert_eq!(preview.page_size(), (612., 792.));
+    let page = preview.draw(0, 1.5).unwrap();
+    assert_eq!((page.width, page.height), (918, 1188));
+    assert_eq!(page.rgba.len(), 918 * 1188 * 4);
+    let dots = page.rgba.as_chunks::<4>().0;
+    assert!(dots.iter().all(|dot| dot[3] == 255));
+    // The paper, the line below a title and the picture.
+    for dot in [[255; 4], [1, 200, 3, 255], [255, 0, 0, 255]] {
+        assert!(dots.contains(&dot), "{dot:?}");
+    }
+    assert!(preview.draw(preview.pages(), 1.).is_none());
+    assert!(preview.draw(0, 0.).is_none());
+    assert!(preview.draw(0, f32::NAN).is_none());
+
+    // The app makes it away from its screens.
+    fn can_move<T: Send + Sync>(_: &T) {}
+    can_move(&preview);
+    can_move(&report);
 }
