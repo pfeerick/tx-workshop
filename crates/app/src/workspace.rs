@@ -364,6 +364,42 @@ pub struct MainWindow {
     _subscriptions: Vec<Subscription>,
 }
 
+/// A heading in the list at the side, which folds with the one on the page.
+fn side_heading(
+    page: &Entity<SectionPage>,
+    heading: &'static str,
+    folded: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let page = page.clone();
+    let chevron = match folded {
+        true => IconName::ChevronRight,
+        false => IconName::ChevronDown,
+    };
+    h_flex()
+        .id(SharedString::from(format!("side-heading-{heading}")))
+        .debug_selector(move || format!("side-heading-{heading}"))
+        .mt_1p5()
+        .h_5()
+        .pl_4()
+        .pr_2()
+        .gap_1()
+        .rounded(cx.theme().radius)
+        .cursor_pointer()
+        .tab_index(0)
+        .aria_label(heading)
+        .aria_expanded(!folded)
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .hover(|item| item.bg(cx.theme().accent.opacity(0.6)))
+        .focus_visible(|item| item.bg(cx.theme().accent))
+        .on_click(move |_, _, cx| {
+            page.update(cx, |page, cx| page.set_folded(heading, !folded, cx));
+        })
+        .child(heading)
+        .child(Icon::new(chevron).xsmall())
+}
+
 impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> MainWindow {
         let simulators = cx.new(|cx| Simulators::new(cx));
@@ -1936,13 +1972,19 @@ impl MainWindow {
         };
         let Some(page) = page.cloned() else { return };
         let muted = cx.theme().muted_foreground;
+        let mut folded = false;
         for (index, (heading, title)) in page.read(cx).titles().into_iter().enumerate() {
-            let page = page.clone();
             let is_whole_page = heading == Some(title);
-            items.extend(heading.filter(|_| !is_whole_page).map(|heading| {
-                let line = div().pl_4().pt_1p5().text_xs().text_color(muted);
-                line.child(heading).into_any_element()
-            }));
+            if let Some(heading) = heading {
+                folded = !is_whole_page && page.read(cx).is_folded(heading, cx);
+                if !is_whole_page {
+                    items.push(side_heading(&page, heading, folded, cx).into_any_element());
+                }
+            }
+            if folded {
+                continue;
+            }
+            let page = page.clone();
             let item = h_flex()
                 .id(("jump", index))
                 .debug_selector(move || format!("jump-{title}"))
@@ -3669,6 +3711,29 @@ pub(crate) mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("section-General").is_some());
         assert!(cx.debug_bounds("radio-speakerVolume").is_none());
+        // A heading folds what is below it, here and in the list at the side.
+        click("heading-Radio setup", cx);
+        assert!(cx.debug_bounds("section-General").is_none());
+        assert!(cx.debug_bounds("jump-General").is_none());
+        assert!(cx.debug_bounds("section-Trainer").is_some());
+        search("volume", cx);
+        assert!(cx.debug_bounds("radio-speakerVolume").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("section-Sound").is_none());
+        click("side-heading-Radio setup", cx);
+        assert!(cx.debug_bounds("section-General").is_some());
+        click("side-heading-Radio setup", cx);
+        assert!(cx.debug_bounds("section-General").is_none());
+        // Going to one of its sections unfolds it.
+        page.update_in(cx, |page, window, cx| {
+            let titles = page.titles();
+            let place = titles.iter().position(|(_, title)| *title == "Sound");
+            page.jump(place.unwrap(), window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("radio-speakerVolume").is_some());
+        click("section-Sound", cx);
         // The list at the side leaves the search.
         search("volume", cx);
         click("jump-General", cx);

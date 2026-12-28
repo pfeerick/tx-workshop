@@ -62,7 +62,8 @@ struct Section {
     body: Body,
 }
 
-/// The page's name and the title of each open section, for all pages.
+/// The page's name and the title of each open section, for all pages. Also the
+/// headings that are folded, as those are open at first.
 struct OpenSections(BTreeSet<String>);
 
 impl gpui::Global for OpenSections {}
@@ -293,16 +294,43 @@ impl SectionPage {
         cx.global::<OpenSections>().0.contains(&self.key(index))
     }
 
-    fn set_open(&mut self, index: usize, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let key = self.key(index);
+    fn heading_key(&self, heading: &str) -> String {
+        format!("{} folded {heading}", self.name)
+    }
+
+    /// Whether the sections below this heading are out of sight.
+    pub fn is_folded(&self, heading: &str, cx: &App) -> bool {
+        let folded = &cx.global::<OpenSections>().0;
+        folded.contains(&self.heading_key(heading))
+    }
+
+    pub fn set_folded(&mut self, heading: &str, folded: bool, cx: &mut Context<Self>) {
+        self.remember(self.heading_key(heading), folded, cx);
+    }
+
+    /// The heading above a section, unless the section is the whole page.
+    fn heading(&self, index: usize) -> Option<&'static str> {
+        let section = &self.sections[index];
+        section.page.filter(|page| *page != section.title)
+    }
+
+    /// Adds a line to the file, or removes it.
+    fn remember(&mut self, key: String, is_there: bool, cx: &mut Context<Self>) {
         let file = cx.global::<Places>().sections.clone();
         let sections = &mut cx.global_mut::<OpenSections>().0;
-        if open {
+        if is_there {
             sections.insert(key);
         } else {
             sections.remove(&key);
         }
-        let written = write(&file, sections);
+        if let Err(error) = write(&file, sections) {
+            eprintln!("Could not remember the open sections: {error}");
+        }
+        cx.notify();
+    }
+
+    fn set_open(&mut self, index: usize, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember(self.key(index), open, cx);
         if !open {
             // Its button to stop is out of sight now.
             Previews::stop_all(cx);
@@ -310,10 +338,6 @@ impl SectionPage {
         if open {
             self.get_ready(index, window, cx);
         }
-        if let Err(error) = written {
-            eprintln!("Could not remember the open sections: {error}");
-        }
-        cx.notify();
     }
 
     fn get_ready(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -329,6 +353,11 @@ impl SectionPage {
     pub fn jump(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.sections.len() {
             self.stop_searching(window, cx);
+            if let Some(heading) = self.heading(index)
+                && self.is_folded(heading, cx)
+            {
+                self.set_folded(heading, false, cx);
+            }
             if !self.is_open(index, cx) {
                 self.set_open(index, true, window, cx);
             }
@@ -374,13 +403,62 @@ impl SectionPage {
         }
     }
 
-    fn section(&self, index: usize, heading: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+    /// Folds what is below it.
+    fn heading_row(&self, heading: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_search = !self.search.is_empty();
+        let folded = self.is_folded(heading, cx);
+        let chevron = match folded {
+            true => IconName::ChevronRight,
+            false => IconName::ChevronDown,
+        };
+        let row = h_flex()
+            .id(SharedString::from(format!("heading-{heading}")))
+            .debug_selector(move || format!("heading-{heading}"))
+            .mt_4()
+            .px_3()
+            .py_1()
+            .mb_1()
+            .gap_2()
+            .text_lg()
+            .font_weight(gpui::FontWeight::SEMIBOLD);
+        // A search shows all that it finds.
+        row.when(!is_search, |row| {
+            row.cursor_pointer()
+                .tab_index(0)
+                .aria_label(heading)
+                .aria_expanded(!folded)
+                .hover(|row| row.bg(cx.theme().accent.opacity(0.6)))
+                .focus_visible(|row| row.bg(cx.theme().accent))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_folded(heading, !folded, cx);
+                }))
+                .child(
+                    Icon::new(chevron)
+                        .small()
+                        .text_color(cx.theme().muted_foreground),
+                )
+        })
+        .child(heading)
+    }
+
+    fn section(
+        &self,
+        index: usize,
+        heading: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let section = &self.sections[index];
         let title = section.title;
         // A page with one section of the same name needs no heading above it.
         let is_whole_page = section.page == Some(title);
         let heading = heading.filter(|_| !is_whole_page);
         let is_search = !self.search.is_empty();
+        let heading = heading.map(|heading| self.heading_row(heading, cx).into_any_element());
+        let is_folded = (self.heading(index)).is_some_and(|above| self.is_folded(above, cx));
+        if is_folded && !is_search {
+            // Each section has its place in the list, to scroll to it.
+            return v_flex().flex_none().children(heading).into_any_element();
+        }
         let open = is_search || self.is_open(index, cx);
         let muted = cx.theme().muted_foreground;
         let (summary, warnings) = match &section.body {
@@ -421,15 +499,7 @@ impl SectionPage {
         v_flex()
             .flex_none()
             .when(is_whole_page, |section| section.pt_5())
-            .children(heading.map(|heading| {
-                div()
-                    .px_3()
-                    .pt_5()
-                    .pb_2()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(heading.to_owned())
-            }))
+            .children(heading)
             .child(
                 h_flex()
                     .id(("section", index))
