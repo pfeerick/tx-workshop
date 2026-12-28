@@ -5,7 +5,8 @@
 //! - [`Card`] opens an SD card folder and finds the selected model. It also
 //!   creates, copies, deletes and restores models. [`ModelList`] has all of them
 //!   with their labels, which [`Card`] renames, deletes and sorts, and
-//!   [`ThemeList`] the themes with their screenshots.
+//!   [`ThemeList`] the themes with their screenshots. [`MockScreen`]s show what
+//!   a theme looks like on a radio.
 //! - [`Model`] reads a model's mixes, inputs, outputs, curves, flight modes,
 //!   global variables, logical switches, special functions, timers, main
 //!   settings, telemetry, transmitter modules, trainer, helicopter mix, USB
@@ -43,6 +44,7 @@ mod lua_text;
 mod main_screen;
 mod mix;
 mod mixer_script;
+mod mock_screen;
 mod model;
 mod model_backup;
 mod model_list;
@@ -132,6 +134,7 @@ pub use mixer_script::{
     MAX_SCRIPT_LINKS, MAX_SCRIPT_NAME_BYTES, MixerScript, MixerScriptEdit, ScriptInput,
     ScriptState, ScriptValue,
 };
+pub use mock_screen::{MockScreen, MockShape, TextAlign};
 pub use model::{
     CHANNELS, DiskState, MAX_MIXES, MAX_REGISTRATION_ID_BYTES, Model, Overwrite, SaveOutcome,
 };
