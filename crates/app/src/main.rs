@@ -13,7 +13,6 @@ mod checks;
 mod curve_drawing;
 mod curve_field;
 mod curves;
-mod describe;
 mod document;
 mod entry_form;
 mod entry_table;
@@ -37,13 +36,11 @@ mod model_settings;
 mod models;
 mod modules;
 mod new_transmitter;
-mod number;
 mod output_editor;
 mod output_table;
 mod packs;
 mod packs_view;
 mod parts;
-mod percent;
 mod preferences;
 mod question;
 mod radio_document;
@@ -61,7 +58,6 @@ mod telemetry_screens;
 #[cfg(test)]
 mod test_card;
 mod timers;
-mod times;
 mod transmitter_form;
 mod transmitters;
 mod usb;
@@ -72,6 +68,7 @@ mod zoom;
 use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
+use tx_workshop_describe::{self as describe, number, percent, times};
 
 gpui_kit_assets::icon_assets!(
     MoreIcons,
