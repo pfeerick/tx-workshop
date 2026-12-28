@@ -7766,6 +7766,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tx-workshop-themes"
+version = "0.1.0"
+dependencies = [
+ "jiff 1.1.1",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tx-workshop-archive",
+ "tx-workshop-card",
+ "tx-workshop-download",
+ "tx-workshop-model",
+]
+
+[[package]]
 name = "typed-path"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
