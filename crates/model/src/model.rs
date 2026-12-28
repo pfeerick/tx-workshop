@@ -206,7 +206,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 65] = [
+static KINDS: [(Part, Kind); 66] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -269,6 +269,7 @@ static KINDS: [(Part, Kind); 65] = [
     (Part::Pages, Kind::Section(&page::TELEMETRY)),
     (Part::Pages, Kind::Section(&page::THEMES)),
     (Part::Pages, Kind::Section(&page::GLOBAL_FUNCTIONS)),
+    (Part::Pages, Kind::Section(&page::NO_GLOBAL_FUNCTIONS)),
     (Part::Pages, Kind::Section(&page::TRAINER)),
     (Part::MainScreens, Kind::Section(&SCREEN_DATA)),
     (Part::MainScreens, Kind::Section(&TOP_BAR_DATA)),
@@ -1433,13 +1434,25 @@ impl Model {
 
     /// Whether the radio shows a page for this model.
     pub fn page(&self, page: Page) -> PageChoice {
+        if page == Page::GlobalFunctions && self.has_no_global_functions() {
+            return PageChoice::Hide;
+        }
         PageChoice::read(&self.section(page.setting()).get(&[]))
+    }
+
+    /// Whether an older file switches them off. The radio then hides their page,
+    /// whatever the newer setting says.
+    fn has_no_global_functions(&self) -> bool {
+        self.section(&page::NO_GLOBAL_FUNCTIONS).get(&[]).parse() == Ok(1)
     }
 
     pub fn set_page(&mut self, page: Page, choice: PageChoice) -> Result<(), Error> {
         self.check_editable(Part::Pages)?;
         if self.page(page) != choice {
             self.section_mut(page.setting()).set(&[], choice.text());
+            if page == Page::GlobalFunctions && self.has_no_global_functions() {
+                self.section_mut(&page::NO_GLOBAL_FUNCTIONS).set(&[], "0");
+            }
         }
         Ok(())
     }
