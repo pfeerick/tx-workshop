@@ -1055,14 +1055,15 @@ impl RadioFile {
     /// What was changed here and also, in another way, in the file, or what can't
     /// go together.
     fn conflicts(&self, on_disk: &RadioFile) -> Vec<RadioChange> {
-        let (old, theirs) = (self.on_disk().facts(), on_disk.facts());
-        let own = differences(&old, &self.facts());
+        let (old, ours, theirs) = (self.on_disk().facts(), self.facts(), on_disk.facts());
+        let own = differences(&old, &ours);
         let others = differences(&old, &theirs);
-        let mut both = differences(&self.facts(), &theirs);
+        let mut both = differences(&ours, &theirs);
         let clashes = on_disk.clashes_after(&own, self);
         both.retain(|change| {
-            let is_in_both = has_unit(&own, &change.unit) && has_unit(&others, &change.unit);
-            is_in_both || change.is_in(&clashes)
+            let is_changed_there = has_unit(&others, &change.unit)
+                || is_changed_unseen(&change.unit, &old, &ours, &theirs);
+            has_unit(&own, &change.unit) && is_changed_there || change.is_in(&clashes)
         });
         for change in &mut both {
             change.is_conflict = true;
@@ -1163,6 +1164,27 @@ fn write(section: &mut Section, path: &[&str], old: Option<&str>, text: &[u8]) {
             section.set_bytes(&[inside, &[part]].concat(), text);
         }
     }
+}
+
+/// Whether `theirs` changed something in these settings that it doesn't offer, but
+/// that `ours` does since another of them changed: the colour of a switch without
+/// a type, for example.
+fn is_changed_unseen(unit: &Unit, old: &[Facts], ours: &[Facts], theirs: &[Facts]) -> bool {
+    fn find<'a>(all: &'a [Facts], unit: &Unit, path: &[String]) -> Option<&'a Fact> {
+        let facts = all.iter().find(|facts| facts.unit == *unit)?;
+        facts.settings.iter().find(|fact| fact.path == path)
+    }
+    let ours = ours.iter().filter(|facts| facts.unit == *unit);
+    let mut offered = ours
+        .flat_map(|facts| &facts.settings)
+        .filter(|fact| fact.is_offered);
+    offered.any(|fact| {
+        let before = find(old, unit, &fact.path);
+        let after = find(theirs, unit, &fact.path).filter(|after| !after.is_offered);
+        before
+            .zip(after)
+            .is_some_and(|(before, after)| before.text != after.text)
+    })
 }
 
 fn has_unit(changes: &[RadioChange], unit: &Unit) -> bool {

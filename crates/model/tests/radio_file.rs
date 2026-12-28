@@ -830,6 +830,30 @@ fn saving_keeps_a_copy_and_what_the_radio_changed() {
     assert_eq!(card.backed_up().len(), 3);
 }
 
+#[test]
+fn asks_about_what_changed_out_of_sight() {
+    let card = TestCard::new("radio-out-of-sight");
+    let mut before = on("tx16smk3");
+    let kind = at("switchConfig.SW2.type");
+    before.set(&kind, &choice("NONE")).unwrap();
+    card.write(&text(&before));
+    let mut file = card.open();
+    let backups = card.backups();
+    // The colour only shows with a type.
+    let there = text(&before).replacen("g: 255", "g: 7", 1);
+    card.write(&there);
+    file.set(&at("switchConfig.SW1.name"), &name("Go")).unwrap();
+    assert_eq!(file.check_disk().unwrap(), RadioDiskState::Changed);
+    file.set(&kind, &choice("2POS")).unwrap();
+    let outcome = file.save(Overwrite::Ask, &backups, None).unwrap();
+    let RadioSaveOutcome::ChangedOnDisk(conflicts) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].name.as_deref(), Some("SW2"));
+    assert_eq!(card.text(), there);
+}
+
 /// What a radio saves that changes these texts in every file by itself. It also
 /// counts how long it is on, and makes a model of its own.
 fn saved_by_radio(file: &[u8], changes: &[(&str, &str)]) -> Vec<u8> {
