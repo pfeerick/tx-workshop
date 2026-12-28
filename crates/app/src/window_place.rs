@@ -34,6 +34,8 @@ pub enum Which {
     Preferences,
     Report,
     Downloads,
+    /// The start-up picture of a radio without colour.
+    Splash,
 }
 
 impl Which {
@@ -44,6 +46,7 @@ impl Which {
             Which::Preferences => "settings-pages",
             Which::Report => "report",
             Which::Downloads => "downloads",
+            Which::Splash => "splash",
         }
     }
 
@@ -54,6 +57,7 @@ impl Which {
             Which::Preferences => size(px(620.), px(360.)),
             Which::Report => size(px(560.), px(360.)),
             Which::Downloads => size(px(640.), px(360.)),
+            Which::Splash => size(px(640.), px(420.)),
         }
     }
 
@@ -64,6 +68,7 @@ impl Which {
             Which::Preferences => size(px(820.), px(680.)),
             Which::Report => size(px(1060.), px(860.)),
             Which::Downloads => size(px(900.), px(680.)),
+            Which::Splash => size(px(1100.), px(760.)),
         }
     }
 }
