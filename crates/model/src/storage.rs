@@ -25,10 +25,10 @@ fn read_settled_within(path: &Path, quiet: Duration, timeout: Duration) -> Resul
     Ok(files.pop().unwrap_or_default())
 }
 
-/// [`read_settled`] for several files, in about the time that one takes. One that
-/// stays empty doesn't hold up the others: a radio can leave such a file behind
-/// if it loses power.
-pub(crate) fn read_all_settled(paths: &[PathBuf]) -> Result<Vec<Vec<u8>>, Error> {
+/// Reads several files of a card once none of them changes any more, in about the
+/// time that one takes. One that stays empty doesn't hold up the others: a radio
+/// can leave such a file behind if it loses power.
+pub fn read_all_settled(paths: &[PathBuf]) -> Result<Vec<Vec<u8>>, Error> {
     read_all_settled_within(paths, true, QUIET, TIMEOUT)
 }
 

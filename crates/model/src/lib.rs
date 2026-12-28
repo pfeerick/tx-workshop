@@ -163,6 +163,7 @@ pub use special_function::{
     MAX_TIMER, Module, PlainAction, Repeat, ResetTarget, SPECIAL_FUNCTIONS, Sound, SpecialFunction,
     SpecialFunctionEdit, TrainerControl,
 };
+pub use storage::read_all_settled;
 pub use telemetry::{
     BatteryCell, CLIMB_CENTERS, CLIMB_SPEEDS, COMBINED_SOURCES, Calculation, ClimbTones,
     MAX_PRECISION, MAX_SENSOR_NAME_BYTES, MAX_SENSOR_NUMBER, MAX_SIGNAL_ALARM, Sensor,
