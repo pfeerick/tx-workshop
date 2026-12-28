@@ -17,6 +17,7 @@ More things must stay out of the repository:
 
 - **EdgeTX's simulator module.** Don't add it to the repository or to builds.
 - **EdgeTX's SD card and sound packs**, or anything taken from them. TX Workshop's licence doesn't cover them, and the scripts in them are source code, so don't open those. The names and sizes of the files are fine.
+- **Themes from EdgeTX's collection**, or anything taken from them, such as their pictures. Many people made them, and the collection has no licence for all of them. Make up your own themes for tests.
 - **Files from someone's radio**, or anything taken from them. They can identify a person. Write your own test files, and say in the pull request where each one came from.
 
 ## Set up
@@ -106,6 +107,13 @@ The tests of `crates/packs` make their own small packs, and download nothing. To
 cargo run -p tx-workshop-packs --example try_packs -- path/to/card t15 2.12.3 en_gb-libby
 ```
 
+The tests of `crates/themes` make up their own themes, and download nothing. To list the real ones in EdgeTX's collection, run its example. With a card and a theme's name, it shows what that theme would change on the card, and changes it only if you add `write` at the end. The downloads are kept in `target/themes`:
+
+```sh
+cargo run -p tx-workshop-themes --example try_themes
+cargo run -p tx-workshop-themes --example try_themes -- path/to/card "Dark Theme"
+```
+
 A card has another file system than your computer. If you change how `crates/card` writes, also run its tests on a card or an image of one. The tests make their folders in the one that `TMPDIR` names, or `TMP` on Windows. On macOS, for example:
 
 ```sh
@@ -155,12 +163,13 @@ cargo deny check licenses bans sources
 | `crates/describe` | Puts the settings of a model in words, for the screens, reports and comparisons. No user interface. |
 | `crates/archive` | Reads and writes zips, and refuses unsafe ones, for the other library crates |
 | `crates/card` | Changes files on a card so that nothing is lost if it is pulled out halfway, for the other library crates |
-| `crates/download` | Downloads a file, for the other library crates |
+| `crates/download` | Downloads a file or a part of one, for the other library crates |
 | `crates/etx` | Opens and saves `.etx` files, and puts them on a card, without a user interface |
 | `crates/packs` | Gets EdgeTX's SD card and sound packs, and puts them on a card, without a user interface |
 | `crates/report` | Makes reports of models and of the radio's settings, as PDF files, as pictures of the pages for a preview and as web pages, without a user interface |
 | `crates/simulator` | Loads and runs the simulator module, without a user interface |
 | `crates/sound` | Plays the simulated radio's sound on the computer's speakers, and tracks and the radio's own sounds without a simulator |
+| `crates/themes` | Gets themes from EdgeTX's collection, and puts them on a card, without a user interface |
 | `docs` | A copy of the specification |
 | `packaging` | Files that go into the ready-to-run apps |
 | `scripts` | Scripts to pack the app, collect its libraries' licences and check that it starts |

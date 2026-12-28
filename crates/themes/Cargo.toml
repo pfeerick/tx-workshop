@@ -1,0 +1,19 @@
+[package]
+name = "tx-workshop-themes"
+description = "Gets themes from EdgeTX's collection for TX Workshop, and puts them on a card"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tx-workshop-archive.workspace = true
+tx-workshop-card.workspace = true
+tx-workshop-download.workspace = true
+tx-workshop-model.workspace = true
