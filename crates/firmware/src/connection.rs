@@ -2,6 +2,7 @@
 
 //! Reads and writes the memory of a device in DFU mode.
 
+use std::fmt;
 use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,6 +46,34 @@ pub struct Progress {
     pub can_stop: bool,
 }
 
+/// How long a stage took. This shows what makes writing slow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    pub stage: Stage,
+    /// How much it had to do. 0 for [`Stage::Restarting`].
+    pub bytes: u64,
+    pub time: Duration,
+    /// The pauses that the radio wanted between requests. They are left out if it can
+    /// do without them.
+    pub wanted: Duration,
+}
+
+/// Like "Writing 552 KB: 8.2 s (the radio asked for 34.6 s of pauses)".
+impl fmt::Display for Timing {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{:?}", self.stage)?;
+        if self.bytes > 0 {
+            write!(f, " {:.0} KB", self.bytes as f64 / 1000.0)?;
+        }
+        write!(f, ": {:.1} s", self.time.as_secs_f64())?;
+        if !self.wanted.is_zero() {
+            let wanted = self.wanted.as_secs_f64();
+            write!(f, " (the radio asked for {wanted:.1} s of pauses)")?;
+        }
+        Ok(())
+    }
+}
+
 /// Called often. `Break` stops the work if [`Progress::can_stop`].
 pub type OnProgress<'a> = &'a mut dyn FnMut(Progress) -> ControlFlow<()>;
 
@@ -78,10 +107,14 @@ pub(crate) struct Connection {
     memory: Memory,
     half: Half,
     dfu: Dfu,
+    /// The stages since the last [`start_timing`](Self::start_timing).
+    timings: Vec<Timing>,
+    /// Up to when they are complete.
+    timed: Duration,
     /// Whether something in the radio's lasting memory was changed.
     pub is_changed: bool,
     /// Whether to write everything without reading first what is there.
-    pub writes_blindly: bool,
+    writes_blindly: bool,
 }
 
 impl Connection {
@@ -91,8 +124,10 @@ impl Connection {
         }
         let memory = device.memory.clone().ok_or(Error::NotARadio)?;
         let half = half(&memory).ok_or(Error::NotARadio)?;
-        let dfu = Dfu::connect(bus.open(&device)?, device.setting, device.piece)?;
+        let dfu = Dfu::connect(bus.clone(), &device)?;
         Ok(Connection {
+            timings: Vec::new(),
+            timed: bus.now(),
             bus,
             device,
             memory,
@@ -109,6 +144,62 @@ impl Connection {
 
     pub fn half(&self) -> Half {
         self.half
+    }
+
+    pub fn writes_blindly(&self) -> bool {
+        self.writes_blindly
+    }
+
+    /// Writes everything without reading first what is there, and with all the pauses
+    /// that the radio wants. This is for one that can't be written in the usual way.
+    pub fn write_blindly(&mut self) {
+        self.writes_blindly = true;
+        self.dfu.slow_down();
+    }
+
+    pub fn start_timing(&mut self) {
+        self.end_stage();
+        self.timings.clear();
+    }
+
+    pub fn timings(&self) -> &[Timing] {
+        &self.timings
+    }
+
+    /// Notes how long the last stage took.
+    pub fn end_stage(&mut self) {
+        let (now, wanted) = (self.bus.now(), self.dfu.take_wanted());
+        if let Some(last) = self.timings.last_mut() {
+            last.time += now - self.timed;
+            last.wanted += wanted;
+        }
+        self.timed = now;
+    }
+
+    /// Notes when a stage begins, and reports it.
+    fn begin<'a, 'b>(
+        &mut self,
+        stage: Stage,
+        total: usize,
+        can_stop: bool,
+        progress: &'a mut (dyn FnMut(Progress) -> ControlFlow<()> + 'b),
+    ) -> Result<Report<'a, 'b>> {
+        self.end_stage();
+        let bytes = if stage == Stage::Restarting {
+            0
+        } else {
+            total as u64
+        };
+        match self.timings.last_mut() {
+            Some(last) if last.stage == stage => last.bytes += bytes,
+            _ => self.timings.push(Timing {
+                stage,
+                bytes,
+                time: Duration::ZERO,
+                wanted: Duration::ZERO,
+            }),
+        }
+        Report::new(stage, total, can_stop, progress)
     }
 
     /// Calls `step` with each piece of a place.
@@ -160,7 +251,7 @@ impl Connection {
 
     pub fn read(&mut self, place: Range<u32>, progress: OnProgress) -> Result<Vec<u8>> {
         let mut bytes = Vec::with_capacity(place.len());
-        let mut report = Report::new(Stage::Reading, place.len(), true, progress)?;
+        let mut report = self.begin(Stage::Reading, place.len(), true, progress)?;
         self.read_pieces(place, &mut |piece| {
             bytes.extend_from_slice(piece);
             report.add(piece.len())
@@ -177,7 +268,7 @@ impl Connection {
     /// of its firmware, and a copy of that can't be mistaken for a complete one.
     ///
     /// Memory after the bytes stays as it is up to `end`, or is erased if
-    /// [`writes_blindly`](Self::writes_blindly).
+    /// it [writes blindly](Self::write_blindly).
     ///
     /// This is only safe with firmware for this radio.
     pub fn write(
@@ -203,7 +294,7 @@ impl Connection {
         };
         let can_stop = !self.is_changed;
 
-        let mut report = Report::new(Stage::Comparing, bytes.len(), can_stop, progress)?;
+        let mut report = self.begin(Stage::Comparing, bytes.len(), can_stop, progress)?;
         let mut to_write = Vec::new();
         let mut unchanged_start = None;
         let after = blocks.last().map_or(end, |last| last.end)..end;
@@ -238,8 +329,37 @@ impl Connection {
             to_erase.extend(self.memory.to_erase(&after).unwrap_or_default());
         }
 
+        let change = Change {
+            address,
+            bytes,
+            start,
+            to_erase,
+            to_write,
+        };
+        let was_patient = self.dfu.is_patient();
+        match self.make(&change, progress) {
+            // This can be because the radio needs the pauses that it wants after all.
+            // It costs nothing to try, because its firmware is gone anyway.
+            Err(Error::Refused(_) | Error::Differs(_)) if !was_patient => {
+                self.dfu.slow_down();
+                self.make(&change, progress)
+            }
+            result => result,
+        }
+    }
+
+    /// Erases, writes and checks.
+    fn make(&mut self, change: &Change, progress: OnProgress) -> Result<()> {
+        let &Change {
+            address,
+            bytes,
+            start,
+            ref to_erase,
+            ref to_write,
+        } = change;
         let total = to_erase.iter().map(|block| block.len()).sum();
-        let mut report = Report::new(Stage::Erasing, total, can_stop, progress)?;
+        let can_stop = !self.is_changed;
+        let mut report = self.begin(Stage::Erasing, total, can_stop, progress)?;
         // From here on, stopping would leave the radio without working firmware.
         report.can_stop = false;
         let was_changed = self.is_changed;
@@ -256,9 +376,9 @@ impl Connection {
         }
 
         let total = to_write.iter().map(|(_, new)| new.len()).sum();
-        let mut report = Report::new(Stage::Writing, total, false, progress)?;
+        let mut report = self.begin(Stage::Writing, total, false, progress)?;
         let mut last = None;
-        for (block, new) in &to_write {
+        for (block, new) in to_write {
             let is_start = Some(block.start) == start;
             let later = if is_start {
                 self.dfu.piece().min(new.len())
@@ -275,8 +395,9 @@ impl Connection {
             self.dfu.write(block.start, first, block.end, step)?;
         }
 
-        let mut report = Report::new(Stage::Checking, bytes.len(), false, progress)?;
+        let mut report = self.begin(Stage::Checking, bytes.len(), false, progress)?;
         let mut done = 0;
+        let place = address..address + bytes.len() as u32;
         self.read_pieces(place, &mut |piece| {
             let expected = &bytes[done..done + piece.len()];
             if let Some(index) = (0..piece.len()).find(|i| piece[*i] != expected[*i]) {
@@ -300,7 +421,7 @@ impl Connection {
     ) -> Result<()> {
         let can_stop = !self.is_changed;
         let limit = RETURN_LIMIT.as_millis() as usize;
-        let mut report = Report::new(Stage::Restarting, limit, can_stop, progress)?;
+        let mut report = self.begin(Stage::Restarting, limit, can_stop, progress)?;
         report.can_stop = false;
         self.dfu.write_message(place, message)?;
         self.dfu.start(start)?;
@@ -329,8 +450,14 @@ impl Connection {
                 None => problem = Error::DidNotReturn,
                 Some(_) if !devices.is_empty() => problem = Error::SeveralDevices,
                 Some(device) => match Connection::open(self.bus.clone(), device) {
-                    Ok(connection) => {
+                    Ok(mut connection) => {
+                        self.end_stage();
+                        if self.dfu.is_patient() {
+                            connection.dfu.slow_down();
+                        }
                         *self = Connection {
+                            timings: std::mem::take(&mut self.timings),
+                            timed: self.timed,
                             is_changed: self.is_changed,
                             writes_blindly: self.writes_blindly,
                             ..connection
@@ -348,6 +475,16 @@ impl Connection {
     pub fn start(&mut self, address: u32) -> Result<()> {
         self.dfu.start(address)
     }
+}
+
+/// What [`Connection::write`] found out that it has to do.
+struct Change<'a> {
+    address: u32,
+    bytes: &'a [u8],
+    start: Option<u32>,
+    to_erase: Vec<Range<u32>>,
+    /// Blocks of memory, and what goes into them. The start is the first.
+    to_write: Vec<(Range<u32>, &'a [u8])>,
 }
 
 /// Tells how far a stage is.
