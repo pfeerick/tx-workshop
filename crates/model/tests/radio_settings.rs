@@ -116,9 +116,10 @@ fn the_groups_go_by_page() {
     pages.dedup();
     let expected = [
         "Radio setup",
+        "Trainer",
         "Themes",
         "Hardware",
-        "Other menus",
+        "Other",
         "Not shown on the radio",
     ];
     assert_eq!(pages, expected);

@@ -1863,7 +1863,8 @@ impl MainWindow {
         let muted = cx.theme().muted_foreground;
         for (index, (heading, title)) in page.read(cx).titles().into_iter().enumerate() {
             let page = page.clone();
-            items.extend(heading.map(|heading| {
+            let is_whole_page = heading == Some(title);
+            items.extend(heading.filter(|_| !is_whole_page).map(|heading| {
                 let line = div().pl_4().pt_1p5().text_xs().text_color(muted);
                 line.child(heading).into_any_element()
             }));
@@ -1878,6 +1879,10 @@ impl MainWindow {
                 .tab_index(0)
                 .aria_label(title)
                 .text_color(muted)
+                // Not one of those under the heading before it.
+                .when(is_whole_page, |item| {
+                    item.mt_1p5().text_color(cx.theme().foreground)
+                })
                 .hover(|item| item.bg(cx.theme().accent.opacity(0.6)))
                 .focus_visible(|item| item.bg(cx.theme().accent))
                 .on_click(cx.listener(move |_, _, window, cx| {

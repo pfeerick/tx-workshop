@@ -3,7 +3,7 @@
 //! The fields for one group of the radio's settings, such as its sounds. The
 //! library says what each setting can be, so they all work in the same way.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement, PromptButton, PromptLevel,
@@ -11,7 +11,6 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme, Sizable,
-    button::Button,
     checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -37,8 +36,6 @@ pub struct RadioGroup {
     /// Whether settings that can't be changed are left out.
     only_editable: bool,
     fields: BTreeMap<Path, Field>,
-    /// The private settings that the person has asked to see.
-    uncovered: BTreeSet<Path>,
     _observer: Subscription,
 }
 
@@ -177,11 +174,7 @@ pub fn summary(settings: &[Setting]) -> String {
     let is_simple = settings.iter().all(|setting| setting.children.is_empty());
     let parts = settings.iter().map(|setting| {
         if setting.children.is_empty() {
-            let value = match setting.is_private() && !setting.value.is_empty() {
-                true => "hidden",
-                false => &setting.value,
-            };
-            return format!("{} {value}", setting.label);
+            return format!("{} {}", setting.label, setting.value);
         }
         let inside = on_one_line(setting).unwrap_or_else(|| summary(&setting.children));
         format!("{}: {inside}", setting.label)
@@ -202,7 +195,6 @@ impl RadioGroup {
             title,
             only_editable: false,
             fields: BTreeMap::new(),
-            uncovered: BTreeSet::new(),
             _observer: observer,
         }
     }
@@ -449,6 +441,21 @@ impl RadioGroup {
         self.fields.insert(path, field);
     }
 
+    /// Whether a switch or knob is turned off, so that this can't be changed.
+    fn needs_type(&self, path: &[String], cx: &App) -> bool {
+        let [list, entry, key] = path else {
+            return false;
+        };
+        let has_type = matches!(list.as_str(), "switchConfig" | "potsConfig");
+        if !has_type || !matches!(key.as_str(), "name" | "start" | "inv") {
+            return false;
+        }
+        let kind = [list.as_str(), entry, "type"];
+        let kind = self.radio.read(cx).settings().setting(&kind);
+        let kind = kind.and_then(|kind| kind.control.as_ref()?.value());
+        kind == Some(RadioValue::Choice("NONE".into()))
+    }
+
     /// The control for a setting, or its value if it can't be changed. `name`
     /// says which one it is where that isn't clear from its label.
     fn control(&self, setting: &Setting, name: String, cx: &mut Context<Self>) -> AnyElement {
@@ -466,19 +473,12 @@ impl RadioGroup {
                 .child(text)
         };
         let Some(control) = &setting.control else {
-            if !setting.is_private() || setting.value.is_empty() || self.uncovered.contains(&path) {
-                return area.child(text(setting.value.clone())).into_any_element();
+            if self.needs_type(&path, cx) {
+                return area
+                    .child(hint("Set the type first", cx))
+                    .into_any_element();
             }
-            let show = Button::new(id)
-                .xsmall()
-                .outline()
-                .label("Show")
-                .accessibility_label(format!("Show {name}"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.uncovered.insert(path.clone());
-                    cx.notify();
-                }));
-            return area.child(show).into_any_element();
+            return area.child(text(setting.value.clone())).into_any_element();
         };
         if let RadioControl::OnOff(on) = control {
             let odd = on.is_none().then(|| setting.value.clone());
@@ -495,8 +495,12 @@ impl RadioGroup {
         }
         match self.fields.get(&path) {
             // There is nothing to choose.
-            Some(Field::Choose { choices, .. }) if matches!(choices.as_slice(), [(only, _)] if Some(only) == control.value().as_ref()) => {
-                area.child(text(setting.value.clone())).into_any_element()
+            Some(Field::Choose { choices, .. }) if matches!(choices.as_slice(), [(only, _)] if Some(only) == control.value().as_ref()) =>
+            {
+                let more = (path[0] == "flexSwitches")
+                    .then(|| hint("First set the type of a pot to Switch", cx));
+                let row = h_flex().gap_4().child(text(setting.value.clone()));
+                area.child(row.children(more)).into_any_element()
             }
             Some(Field::Choose { choices, list, .. }) => {
                 let longest = choices.iter().map(|(_, label)| label.chars().count()).max();
@@ -662,7 +666,7 @@ mod tests {
             summaries.collect::<Vec<_>>(),
             [
                 "Mode All, Volume 9 of 23",
-                "Owner ID hidden",
+                "Owner ID abc",
                 "SA: Type 3POS; SF: Type Toggle, Name Trn"
             ]
         );
