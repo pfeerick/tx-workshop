@@ -12,9 +12,11 @@
 //! [AN3156]: https://www.st.com/resource/en/application_note/an3156-usb-dfu-protocol-used-in-the-stm32-bootloader-stmicroelectronics.pdf
 
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::{Error, Result};
+use crate::usb::{Bus, Device};
 
 const DOWNLOAD: u8 = 1;
 const UPLOAD: u8 = 2;
@@ -37,6 +39,8 @@ pub(crate) const ANSWER_LIMIT: Duration = Duration::from_secs(5);
 const WORK_LIMIT: Duration = Duration::from_secs(100);
 /// A pause for a device that says it is busy, but not for how long.
 const SHORT_PAUSE: Duration = Duration::from_millis(1);
+/// A pause for a device that refuses to say whether it is busy.
+const REFUSED_PAUSE: Duration = Duration::from_millis(10);
 
 /// Why a request failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,7 +70,6 @@ pub(crate) trait Port: Send {
     fn receive(&mut self, request: u8, value: u16, length: u16) -> Result<Vec<u8>, RequestError>;
     /// Chooses one of the device's memories.
     fn select(&mut self, setting: u8) -> Result<()>;
-    fn pause(&mut self, time: Duration);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,31 +85,42 @@ enum State {
 
 struct Status {
     code: u8,
-    /// How long to wait before the next request.
+    /// How long it wants to be left alone.
     pause: Duration,
     state: State,
 }
 
 pub(crate) struct Dfu {
+    bus: Arc<dyn Bus>,
     port: Box<dyn Port>,
     /// How many bytes it takes at once.
     piece: u16,
     /// How long to wait for work that the device is doing.
     limit: Duration,
+    /// Whether to leave it alone for as long as it wants while it works.
+    is_patient: bool,
+    /// The pauses that it wanted, all together.
+    wanted: Duration,
 }
 
 impl Dfu {
-    /// Chooses a memory, and ends whatever the device was doing. `piece` is the
-    /// number of bytes that it says it takes at once.
-    pub fn connect(port: Box<dyn Port>, setting: u8, piece: u16) -> Result<Dfu> {
+    /// Connects to the first memory of a device, and ends whatever that was doing.
+    pub fn connect(bus: Arc<dyn Bus>, device: &Device) -> Result<Dfu> {
         let mut dfu = Dfu {
-            port,
+            port: bus.open(device)?,
+            bus,
             // Not every device says it. This is what AN3156 has as the most.
-            piece: if piece == 0 { 2048 } else { piece },
+            piece: if device.piece == 0 {
+                2048
+            } else {
+                device.piece
+            },
             // It has nothing to do yet, so it should answer at once.
             limit: ANSWER_LIMIT,
+            is_patient: false,
+            wanted: Duration::ZERO,
         };
-        dfu.port.select(setting)?;
+        dfu.port.select(device.setting)?;
         dfu.make_idle()?;
         dfu.limit = WORK_LIMIT;
         Ok(dfu)
@@ -135,25 +149,53 @@ impl Dfu {
         })
     }
 
+    /// Leaves the device alone from now on for as long as it wants while it works.
+    pub fn slow_down(&mut self) {
+        self.is_patient = true;
+    }
+
+    pub fn is_patient(&self) -> bool {
+        self.is_patient
+    }
+
+    /// The pauses that the device wanted since this was last asked.
+    pub fn take_wanted(&mut self) -> Duration {
+        std::mem::take(&mut self.wanted)
+    }
+
     /// Waits until the device has done what it was asked to do.
+    ///
+    /// Processors want longer pauses than they need. An STM32F407 was seen to want
+    /// 64 ms even after it got an address, for which it has nothing to do. For all
+    /// of a firmware that is most of the time that writing takes. So this asks again
+    /// at once, like rs-dfu. The standard lets a device give up its work then, so
+    /// whoever calls this has to [slow down](Self::slow_down) after that and try
+    /// again.
     fn finish(&mut self) -> Result<Status> {
-        let mut waited = Duration::ZERO;
-        while waited < self.limit {
-            let pause = match self.status() {
+        let start = self.bus.now();
+        let mut wanted = None;
+        // A computer can say this at once if the device is gone.
+        let mut unanswered = Duration::ZERO;
+        while (self.bus.now() - start).max(unanswered) < self.limit {
+            match self.status() {
                 Ok(status) if matches!(status.state, State::Busy | State::Waiting) => {
-                    status.pause.clamp(SHORT_PAUSE, self.limit)
+                    if wanted.is_none() {
+                        self.wanted += *wanted.insert(status.pause);
+                    }
+                    if self.is_patient {
+                        self.bus.pause(status.pause.clamp(SHORT_PAUSE, self.limit));
+                    }
                 }
                 Ok(status) => return Ok(status),
-                // Some devices don't answer while they erase.
+                // Some devices don't answer while they work. Asking early only makes
+                // that take longer.
                 Err(RequestError::NoAnswer) => {
-                    waited += ANSWER_LIMIT;
-                    SHORT_PAUSE
+                    unanswered += ANSWER_LIMIT;
+                    self.slow_down();
                 }
-                Err(RequestError::Refused) => 10 * SHORT_PAUSE,
+                Err(RequestError::Refused) => self.bus.pause(REFUSED_PAUSE),
                 Err(error) => return Err(error.into()),
-            };
-            self.port.pause(pause);
-            waited += pause;
+            }
         }
         Err(Error::NoAnswer)
     }
@@ -177,7 +219,11 @@ impl Dfu {
             } else if status.state == State::Idle {
                 return Ok(());
             } else {
-                self.port.send(ABORT, 0, &[])?;
+                match self.port.send(ABORT, 0, &[]) {
+                    // Its status says what to do next.
+                    Ok(()) | Err(RequestError::Refused) => (),
+                    Err(error) => return Err(error.into()),
+                }
             }
         }
         Err(Error::Refused("it doesn't get ready"))
@@ -203,7 +249,20 @@ impl Dfu {
 
     fn command(&mut self, command: u8, address: u32) -> Result<()> {
         let [a, b, c, d] = address.to_le_bytes();
-        self.download(0, &[command, a, b, c, d])
+        self.do_harmless(|dfu| dfu.download(0, &[command, a, b, c, d]))
+    }
+
+    /// Does something that can be done twice. If the device refuses it, this tries
+    /// once more with the pauses that the device wants.
+    fn do_harmless(&mut self, work: impl Fn(&mut Dfu) -> Result<()>) -> Result<()> {
+        let was_patient = self.is_patient;
+        match work(self) {
+            Err(Error::Refused(_)) if !was_patient => {
+                self.slow_down();
+                work(self)
+            }
+            result => result,
+        }
     }
 
     /// Erases the block of memory that starts at this address.
@@ -212,7 +271,8 @@ impl Dfu {
     }
 
     /// Writes to memory that is erased up to `end`. Calls `step` with the number
-    /// of bytes after each piece.
+    /// of bytes after each piece. If this fails, the memory has to be erased again,
+    /// because some can't be written twice.
     pub fn write(
         &mut self,
         address: u32,
@@ -243,8 +303,10 @@ impl Dfu {
 
     /// Writes to the working memory, which is lost when the radio is off.
     pub fn write_message(&mut self, address: u32, bytes: &[u8]) -> Result<()> {
-        self.command(SET_ADDRESS, address)?;
-        self.download(FIRST_BLOCK, bytes)
+        self.do_harmless(|dfu| {
+            dfu.command(SET_ADDRESS, address)?;
+            dfu.download(FIRST_BLOCK, bytes)
+        })
     }
 
     /// Calls `step` with each piece. If that fails, so does this.

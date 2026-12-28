@@ -48,11 +48,54 @@ pub enum Mode {
     Unplugged,
 }
 
+/// What the radio does when it is asked for its status while it works, or before
+/// the pause that it wanted is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Early {
+    /// Answers when it is done.
+    Waits,
+    /// Says that it is still busy.
+    IsBusy,
+    /// Refuses, and goes on working.
+    Refuses,
+    /// Doesn't answer, and goes on working.
+    IsSilent,
+    /// Refuses, and gives up its work. The DFU standard has it like this.
+    GivesUp,
+    /// Stops writing half-way, but says that it is done.
+    Spoils,
+    /// Does the same, and says so after the next command.
+    SpoilsAndSaysSoLater,
+    /// Leaves USB if it writes.
+    Leaves,
+}
+
+const WORKING_MEMORY: Range<u32> = 0x2000_0000..0x2002_0000;
+
+/// How long any request takes.
+const REQUEST: Duration = Duration::from_millis(1);
+/// What the radio wants for an address and for writing. An STM32F407 was seen to
+/// want this.
+pub const PAUSE: Duration = Duration::from_millis(64);
+/// What it wants for erasing.
+const LONG_PAUSE: Duration = Duration::from_millis(1500);
+
 enum Work {
     SetAddress(u32),
     Erase(u32),
     Write(u32, Vec<u8>),
     Leave,
+}
+
+impl Work {
+    /// How long it takes, and how long a pause the radio wants for it.
+    fn times(&self) -> (Duration, Duration) {
+        match self {
+            Work::Erase(_) => (Duration::from_millis(800), LONG_PAUSE),
+            Work::Write(..) => (Duration::from_millis(10), PAUSE),
+            _ => (Duration::ZERO, PAUSE),
+        }
+    }
 }
 
 /// Everything about the radio. The tests change it to make things go wrong.
@@ -64,8 +107,11 @@ pub struct Radio {
     pub piece: u16,
     /// The processor refuses to read, write and erase.
     pub is_locked: bool,
-    /// Doesn't answer while it erases, like some devices.
-    pub is_silent: bool,
+    pub early: Early,
+    /// Gives up its work also if it is asked only while it writes here.
+    pub gives_up_at: Option<u32>,
+    /// It never gets done with erasing.
+    pub erases_forever: bool,
     /// Keeps its old value whatever is written.
     pub bad_cell: Option<u32>,
     /// The cable comes out at this request, counted from 0.
@@ -100,7 +146,11 @@ pub struct Radio {
     status: u8,
     address: u32,
     work: Option<Work>,
-    busy_until: Duration,
+    /// When it has done its work, and when the pause that it wanted is over.
+    done_at: Duration,
+    ready_at: Duration,
+    /// Something went wrong that it didn't say yet.
+    is_spoiled: bool,
 }
 
 impl Radio {
@@ -155,7 +205,7 @@ impl Radio {
             }
             Work::Write(address, new) => {
                 let place = address..address + new.len() as u32;
-                if (0x2000_0000..0x2002_0000).contains(&address) && !self.is_external() {
+                if WORKING_MEMORY.contains(&address) && !self.is_external() {
                     self.working.extend(place.zip(new));
                     return;
                 }
@@ -247,6 +297,7 @@ impl Radio {
             self.unplug();
         }
         self.requests += 1;
+        self.clock += REQUEST;
         if self.refuse_at.is_some_and(|at| at + 1 == self.requests) {
             return Err(RequestError::Refused);
         }
@@ -299,27 +350,59 @@ impl Radio {
             self.clock += Duration::from_secs(5);
             return Err(RequestError::NoAnswer);
         }
-        let mut pause = 0u32;
+        let mut wanted = Duration::ZERO;
         match self.state {
+            State::DownloadSync if std::mem::take(&mut self.is_spoiled) => self.set_error(3),
             State::DownloadSync => {
                 self.state = State::Busy;
-                pause = match self.work {
-                    Some(Work::Erase(_)) => 800,
-                    _ => 2,
-                };
-                self.busy_until = self.clock + Duration::from_millis(pause.into());
-            }
-            State::Busy if self.clock < self.busy_until => {
-                if self.is_silent {
-                    self.clock += Duration::from_secs(5);
-                    return Err(RequestError::NoAnswer);
+                let work = self.work.as_ref().unwrap();
+                let (time, pause) = work.times();
+                (self.done_at, self.ready_at) = (self.clock + time, self.clock + pause);
+                if self.erases_forever && matches!(work, Work::Erase(_)) {
+                    self.done_at = Duration::MAX;
                 }
-                return self.refuse();
+                wanted = pause;
             }
             State::Busy => {
-                self.state = State::DownloadIdle;
-                if let Some(work) = self.work.take() {
-                    self.run(work);
+                let is_there = |work: &Work| matches!(work, Work::Write(address, _) if Some(*address) == self.gives_up_at);
+                let early = match self.work.as_ref().is_some_and(is_there) {
+                    true => Early::GivesUp,
+                    false => self.early,
+                };
+                let is_done = self.clock >= self.done_at;
+                let is_early = self.clock < self.ready_at;
+                // The working memory isn't slow.
+                let is_writing = matches!(
+                    self.work,
+                    Some(Work::Write(address, _)) if !WORKING_MEMORY.contains(&address)
+                );
+                match early {
+                    Early::GivesUp if is_early => return self.refuse(),
+                    Early::Leaves if is_early && is_writing => {
+                        self.unplug();
+                        return Err(RequestError::Gone);
+                    }
+                    Early::Spoils | Early::SpoilsAndSaysSoLater if is_early && is_writing => {
+                        self.is_spoiled = early == Early::SpoilsAndSaysSoLater;
+                        self.state = State::DownloadIdle;
+                        if let Some(Work::Write(address, mut new)) = self.work.take() {
+                            new.truncate(new.len() / 2);
+                            self.run(Work::Write(address, new));
+                        }
+                    }
+                    Early::Refuses if !is_done => return Err(RequestError::Refused),
+                    Early::IsSilent if !is_done => {
+                        self.clock += Duration::from_secs(5);
+                        return Err(RequestError::NoAnswer);
+                    }
+                    Early::IsBusy if !is_done => wanted = self.ready_at.saturating_sub(self.clock),
+                    _ => {
+                        self.clock = self.clock.max(self.done_at);
+                        self.state = State::DownloadIdle;
+                        if let Some(work) = self.work.take() {
+                            self.run(work);
+                        }
+                    }
                 }
             }
             State::ManifestSync => {
@@ -329,7 +412,7 @@ impl Radio {
             }
             _ => (),
         }
-        let [first, second, third, _] = if self.is_silent { 0 } else { pause }.to_le_bytes();
+        let [first, second, third, _] = (wanted.as_millis() as u32).to_le_bytes();
         Ok(vec![self.status, first, second, third, self.state as u8, 0])
     }
 
@@ -391,7 +474,9 @@ impl TestBus {
             mode: Mode::Processor,
             piece: 2048,
             is_locked: false,
-            is_silent: false,
+            early: Early::Waits,
+            gives_up_at: None,
+            erases_forever: false,
             bad_cell: None,
             unplug_at: None,
             unplug_while: None,
@@ -413,7 +498,9 @@ impl TestBus {
             status: 0,
             address: 0,
             work: None,
-            busy_until: Duration::ZERO,
+            done_at: Duration::ZERO,
+            ready_at: Duration::ZERO,
+            is_spoiled: false,
         })))
     }
 
@@ -432,6 +519,7 @@ impl TestBus {
         radio.state = State::Idle;
         radio.status = 0;
         radio.work = None;
+        radio.is_spoiled = false;
         radio.address = 0;
         radio.working.clear();
         radio.requests = 0;
@@ -512,9 +600,5 @@ impl Port for TestPort {
     fn select(&mut self, setting: u8) -> Result<()> {
         assert_eq!(setting, 0, "the other memories must never be used");
         Ok(())
-    }
-
-    fn pause(&mut self, time: Duration) {
-        self.bus.radio().clock += time;
     }
 }

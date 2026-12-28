@@ -1,14 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::ops::ControlFlow;
+use std::time::Duration;
 
 use super::*;
 use crate::connection::Stage;
 use crate::dfu::RequestError;
-use crate::test_device::{F4, F4_LARGE, H7, Mode, TestBus};
+use crate::test_device::{Early, F4, F4_LARGE, H7, Mode, PAUSE, TestBus};
 use crate::test_files::TestFirmware;
 
 const SMALL: usize = 32 * 1024;
+
+/// The stages of writing to one memory.
+const ONCE: [Stage; 4] = [
+    Stage::Comparing,
+    Stage::Erasing,
+    Stage::Writing,
+    Stage::Checking,
+];
 
 fn firmware(bytes: Vec<u8>) -> Firmware {
     Firmware::check(FirmwareFile::open(bytes).unwrap()).unwrap()
@@ -161,13 +170,7 @@ fn writes_a_radio_with_one_memory() {
         ControlFlow::Continue(())
     });
     result.unwrap();
-    let all = [
-        Stage::Comparing,
-        Stage::Erasing,
-        Stage::Writing,
-        Stage::Checking,
-    ];
-    assert_eq!(stages, all.map(|stage| (stage, true)));
+    assert_eq!(stages, ONCE.map(|stage| (stage, true)));
     assert!(has(&bus, &new));
     // The firmware ends in the sixth block.
     let erased = bus.radio().erased.clone();
@@ -219,13 +222,7 @@ fn writes_a_radio_with_two_memories() {
     });
     result.unwrap();
     stages.dedup();
-    let once = [
-        Stage::Comparing,
-        Stage::Erasing,
-        Stage::Writing,
-        Stage::Checking,
-    ];
-    let expected = [&once[..], &[Stage::Restarting], &once[..]].concat();
+    let expected = [&ONCE[..], &[Stage::Restarting], &ONCE].concat();
     assert_eq!(stages, expected);
     assert!(has(&bus, &new));
     assert_eq!(
@@ -501,12 +498,251 @@ fn memory_that_does_not_keep_what_it_gets_is_noticed() {
     );
 }
 
+fn stages(radio: &ConnectedRadio) -> Vec<Stage> {
+    radio.timings().iter().map(|timing| timing.stage).collect()
+}
+
 #[test]
-fn devices_that_do_not_answer_while_they_erase_work_too() {
+fn radios_can_answer_early_questions_in_any_way() {
+    for early in [
+        Early::Waits,
+        Early::IsBusy,
+        Early::Refuses,
+        Early::IsSilent,
+        Early::GivesUp,
+    ] {
+        for (bus, new) in [gx12(), tx15()] {
+            bus.radio().early = early;
+            connect(&bus).unwrap().read(&mut quietly).unwrap();
+            bus.start_dfu_again();
+            write(&bus, &new).unwrap();
+            assert!(has(&bus, &new), "{early:?}");
+            // Nothing was done twice.
+            let mut erased = bus.radio().erased.clone();
+            erased.sort_unstable();
+            assert!(erased.is_sorted_by(|a, b| a < b), "{early:?}");
+            let took = bus.radio().clock.as_secs();
+            assert!(took < 60, "{early:?}: {took} s");
+        }
+    }
+}
+
+#[test]
+fn firmware_that_was_spoiled_by_early_questions_is_written_again() {
+    for early in [Early::Spoils, Early::SpoilsAndSaysSoLater] {
+        for (bus, new) in [gx12(), tx15()] {
+            bus.radio().early = early;
+            let mut radio = connect(&bus).unwrap();
+            radio.write(&new, &mut quietly).unwrap();
+            assert!(has(&bus, &new), "{early:?}");
+            assert!(stages(&radio).ends_with(&ONCE[1..]));
+            assert_eq!(stages(&radio)[..4], ONCE);
+            assert_eq!(stages(&radio)[4..7], ONCE[1..]);
+        }
+    }
+}
+
+/// Then every usual try would end the same way.
+#[test]
+fn a_repair_gives_a_radio_its_pauses_from_the_start() {
     for (bus, new) in [gx12(), tx15()] {
-        bus.radio().is_silent = true;
-        write(&bus, &new).unwrap();
+        bus.radio().early = Early::Leaves;
+        for _ in 0..2 {
+            let mut radio = connect(&bus).unwrap();
+            radio.say_which(new.radio()).unwrap();
+            let error = radio.write(&new, &mut quietly).unwrap_err();
+            assert_eq!((error.error, error.is_changed), (Error::Gone, true));
+            bus.start_dfu_again();
+        }
+        let mut radio = repair(&bus);
+        radio.say_which(new.radio()).unwrap();
+        radio.write(&new, &mut quietly).unwrap();
         assert!(has(&bus, &new));
+    }
+}
+
+#[test]
+fn waiting_for_a_radio_that_never_gets_done_ends() {
+    for early in [Early::IsBusy, Early::Refuses, Early::IsSilent] {
+        for is_patient in [false, true] {
+            let (bus, new) = gx12();
+            bus.radio().early = early;
+            bus.radio().erases_forever = true;
+            let mut radio = if is_patient {
+                repair(&bus)
+            } else {
+                connect(&bus).unwrap()
+            };
+            radio.say_which(new.radio()).unwrap();
+            let error = radio.write(&new, &mut quietly).unwrap_err();
+            assert_eq!((error.error, error.is_changed), (Error::NoAnswer, true));
+            let waited = bus.radio().clock.as_secs();
+            assert!((90..110).contains(&waited), "{early:?}: {waited}");
+        }
+    }
+}
+
+#[test]
+fn leaves_out_the_pauses_that_a_radio_does_not_need() {
+    let write = |early| {
+        let (bus, new) = gx12();
+        bus.radio().early = early;
+        let mut radio = connect(&bus).unwrap();
+        let begin = bus.radio().clock;
+        radio.write(&new, &mut quietly).unwrap();
+        assert_eq!(stages(&radio), ONCE);
+        let times = radio.timings().iter().map(|timing| timing.time);
+        assert_eq!(times.sum::<Duration>(), bus.radio().clock - begin);
+        assert!(!radio.timings()[3].time.is_zero());
+        let timing = radio.timings()[2];
+        let length = new.internal().len();
+        assert_eq!(timing.bytes, length as u64);
+        // One for the address and one for the bytes.
+        assert_eq!(timing.wanted, PAUSE * 2 * length.div_ceil(2048) as u32);
+        timing
+    };
+    let slow = write(Early::GivesUp);
+    assert!(slow.time > slow.wanted, "{slow}");
+    for early in [Early::Waits, Early::IsBusy] {
+        let fast = write(early);
+        assert!(fast.time < fast.wanted / 5, "{fast}");
+    }
+}
+
+#[test]
+fn a_timing_can_be_read_out() {
+    let mut timing = Timing {
+        stage: Stage::Writing,
+        bytes: 552_080,
+        time: Duration::from_millis(8_230),
+        wanted: PAUSE * 540,
+    };
+    let text = "Writing 552 KB: 8.2 s (the radio asked for 34.6 s of pauses)";
+    assert_eq!(timing.to_string(), text);
+    (timing.stage, timing.bytes, timing.wanted) = (Stage::Restarting, 0, Duration::ZERO);
+    assert_eq!(timing.to_string(), "Restarting: 8.2 s");
+}
+
+#[test]
+fn timings_are_of_the_last_work_only() {
+    let (bus, new) = tx15();
+    let mut radio = connect(&bus).unwrap();
+    assert!(radio.timings().is_empty());
+    radio.write(&new, &mut quietly).unwrap();
+    let all = [&ONCE[..], &[Stage::Restarting], &ONCE].concat();
+    assert_eq!(stages(&radio), all);
+    let restart = radio.timings()[4];
+    assert!(
+        (1.0..3.0).contains(&restart.time.as_secs_f64()),
+        "{restart}"
+    );
+    // For the message, its address, and where to start.
+    assert_eq!((restart.bytes, restart.wanted), (0, 3 * PAUSE));
+
+    bus.start_dfu_again();
+    let mut radio = connect(&bus).unwrap();
+    let error = radio.write(&new, &mut |_| ControlFlow::Break(()));
+    assert!(error.is_err());
+    assert_eq!(radio.timings().len(), 1);
+    let begin = bus.radio().clock;
+    let copy = radio.read(&mut quietly).unwrap();
+    let expected = [Stage::Reading, Stage::Restarting, Stage::Reading];
+    assert_eq!(stages(&radio), expected);
+    let bytes: u64 = radio.timings().iter().map(|timing| timing.bytes).sum();
+    let read: usize = copy.parts().iter().map(|part| part.bytes().len()).sum();
+    // The first bytes of the second memory are read twice.
+    assert_eq!(bytes, read as u64 + 16);
+    let times = radio.timings().iter().map(|timing| timing.time);
+    assert!(times.sum::<Duration>() <= bus.radio().clock - begin);
+    assert!(!radio.timings()[2].time.is_zero());
+}
+
+#[test]
+fn a_radio_that_needs_its_pauses_only_for_writing_gets_them() {
+    for (bus, new) in [gx12(), tx15()] {
+        let place = match new.external() {
+            Some(_) => EXTERNAL,
+            None => INTERNAL,
+        };
+        bus.radio().gives_up_at = Some(place + 0x1000);
+        let mut radio = connect(&bus).unwrap();
+        radio.write(&new, &mut quietly).unwrap();
+        assert!(has(&bus, &new));
+        let stages: Vec<_> = radio.timings().iter().map(|timing| timing.stage).collect();
+        let again = [
+            Stage::Erasing,
+            Stage::Writing,
+            Stage::Erasing,
+            Stage::Writing,
+            Stage::Checking,
+        ];
+        assert!(stages.ends_with(&again), "{stages:?}");
+    }
+}
+
+/// Also if that is only for what the app leaves in its working memory.
+#[test]
+fn a_radio_that_needs_its_pauses_for_a_message_gets_them() {
+    let (bus, new) = tx15();
+    bus.radio().gives_up_at = Some(new.message_place());
+    write(&bus, &new).unwrap();
+    assert!(has(&bus, &new));
+}
+
+#[test]
+fn one_refused_request_does_not_stop_a_write() {
+    let small = |board| TestFirmware {
+        length: 10_001,
+        ..TestFirmware::new(board)
+    };
+    for ((bus, _), new) in [
+        (gx12(), small("gx12").bin(SMALL)),
+        (tx15(), small("tx15").uf2()),
+    ] {
+        let new = firmware(new);
+        let before = {
+            let radio = bus.radio();
+            (radio.internal.clone(), radio.external.clone())
+        };
+        write(&bus, &new).unwrap();
+        let requests = bus.radio().requests;
+        let mut stayed = 0;
+        for request in 0..requests {
+            bus.start_dfu_again();
+            bus.radio().internal = before.0.clone();
+            bus.radio().external = before.1.clone();
+            bus.radio().refuse_at = Some(request);
+            let Ok(mut radio) = connect(&bus) else {
+                continue;
+            };
+            // Without a name, the person has to say which radio it is.
+            radio.say_which(new.radio()).unwrap();
+            match radio.write(&new, &mut quietly) {
+                Ok(()) => assert!(has(&bus, &new), "{request}"),
+                // It was asked to restart, and didn't do it.
+                Err(error) => {
+                    assert_eq!(error.error, Error::DidNotReturn, "{request}");
+                    stayed += 1;
+                }
+            }
+        }
+        assert!(stayed <= if new.external().is_some() { 2 } else { 0 });
+    }
+}
+
+#[test]
+fn a_changed_radio_gets_everything_whoever_wants_to_stop() {
+    for early in [Early::Waits, Early::Spoils] {
+        for (bus, new) in [gx12(), tx15()] {
+            bus.radio().early = early;
+            let mut radio = connect(&bus).unwrap();
+            let result = radio.write(&new, &mut |_| match bus.radio().erased.is_empty() {
+                true => ControlFlow::Continue(()),
+                false => ControlFlow::Break(()),
+            });
+            result.unwrap();
+            assert!(has(&bus, &new));
+        }
     }
 }
 
@@ -536,6 +772,7 @@ fn stopping_is_possible_until_something_changes() {
 
 /// Pulls the cable out at requests all over the way, and writes again after it.
 fn pull_out_everywhere(
+    early: Early,
     new: &TestFirmware,
     bus: impl Fn(&TestFirmware) -> TestBus,
     new_file: Vec<u8>,
@@ -550,6 +787,7 @@ fn pull_out_everywhere(
     let new = firmware(new_file);
     let new_radio = || {
         let bus = bus(&old);
+        bus.radio().early = early;
         bus.radio().piece = 4096;
         bus.radio().loses_power_badly = true;
         bus
@@ -558,7 +796,9 @@ fn pull_out_everywhere(
     write(&bus, &new).unwrap();
     let requests = bus.radio().requests;
     let (mut changed, mut unchanged) = (0, 0);
-    for request in 0..requests {
+    // The other kind of radio only gets more pauses, so a part of it is enough.
+    let step = if early == Early::Waits { 1 } else { 4 };
+    for request in (0..requests).step_by(step) {
         let bus = new_radio();
         let before = {
             let radio = bus.radio();
@@ -612,7 +852,9 @@ fn a_cable_pulled_out_anywhere_can_be_put_right() {
         ..TestFirmware::new("gx12")
     };
     let bus = |old: &TestFirmware| TestBus::new(F4, &old.bin(SMALL), &[]);
-    pull_out_everywhere(&new, bus, new.bin(SMALL));
+    for early in [Early::Waits, Early::GivesUp] {
+        pull_out_everywhere(early, &new, bus, new.bin(SMALL));
+    }
 }
 
 #[test]
@@ -623,5 +865,7 @@ fn a_cable_pulled_out_anywhere_with_two_memories_can_be_put_right() {
     };
     let bus =
         |old: &TestFirmware| TestBus::new(H7, &old.bootloader(0x1_0000), &old.program(EXTERNAL));
-    pull_out_everywhere(&new, bus, new.uf2());
+    for early in [Early::Waits, Early::GivesUp] {
+        pull_out_everywhere(early, &new, bus, new.uf2());
+    }
 }

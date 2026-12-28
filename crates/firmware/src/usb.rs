@@ -199,10 +199,6 @@ impl Port for UsbPort {
     fn select(&mut self, setting: u8) -> Result<()> {
         self.0.set_alt_setting(setting).wait().map_err(from_usb)
     }
-
-    fn pause(&mut self, time: Duration) {
-        std::thread::sleep(time);
-    }
 }
 
 fn from_transfer(error: TransferError) -> RequestError {
