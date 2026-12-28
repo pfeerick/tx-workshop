@@ -391,6 +391,25 @@ fn choices_follow_the_radio() {
     assert_eq!(number(&on("zorro"), "contrast"), (20, 10..=30));
     assert_eq!(number(&on("gx12"), "contrast"), (20, 2..=254));
     assert_eq!(control(&on("gx12"), "backlightBright"), None);
+    let label = |board: &str| {
+        on(board)
+            .settings()
+            .setting(&["contrast"])
+            .unwrap()
+            .label
+            .clone()
+    };
+    assert_eq!([label("zorro"), label("gx12")], ["Contrast", "Brightness"]);
+    // Without a colour screen, the light can stay off. The others take that for
+    // the first choice.
+    let off = RADIO.replace("backlight_mode_all", "backlight_mode_off");
+    for (board, choices, first) in [("t15", 4, "Keys"), ("zorro", 5, "OFF")] {
+        let file = read(&off.replace("board: t15", &format!("board: {board}")));
+        let offered = labels(&file, "backlightMode");
+        assert_eq!((offered.len(), &*offered[0]), (choices, first));
+        let now = file.settings();
+        assert_eq!(now.setting(&["backlightMode"]).unwrap().value, first);
+    }
 
     assert_eq!(
         labels(&t15, "switchConfig.SE.type"),
@@ -400,14 +419,27 @@ fn choices_follow_the_radio() {
         labels(&t15, "switchConfig.SA.type"),
         ["None", "Toggle", "2POS", "3POS"]
     );
+    // A switch in a knob's place can have any type.
+    assert_eq!(labels(&on("tx16smk3"), "switchConfig.FL1.type").len(), 4);
     let knobs = labels(&t15, "potsConfig.P1.type");
     assert!(!knobs.iter().any(|label| label == "Switch"));
     let knobs = labels(&on("tx16smk3"), "potsConfig.P1.type");
     assert!(knobs.iter().any(|label| label == "Switch"));
 
-    // P2 isn't in the file, so it is turned off.
+    // P2 isn't in the file, so it is turned off. The same goes for the whole list.
     let sources = labels(&t15, "volumeSrc");
     assert_eq!(sources[..3], ["---", "S1", "SA Flp"], "{sources:?}");
+    let sources = labels(&read("board: t15\nvolumeSrc: NONE\n"), "volumeSrc");
+    assert_eq!(sources[..2], ["---", "SA"], "{sources:?}");
+
+    for (board, count) in [("t20", 4), ("tprov2", 4), ("t20v2", 6)] {
+        let speeds = labels(&on(board), "internalModuleBaudrate");
+        assert_eq!(speeds.len(), count, "{board}");
+        assert_eq!((&*speeds[0], &*speeds[3]), ("115k", "1.87M"));
+    }
+    for (board, has_it) in [("t15", false), ("x9d+2019", false), ("zorro", true)] {
+        assert_eq!(control(&on(board), "invertLCD").is_some(), has_it);
+    }
     let sources = labels(&on("tx16smk3"), "volumeSrc");
     assert!(sources.iter().any(|label| label == "Ambient light"));
 
@@ -1740,11 +1772,17 @@ fn a_radio_without_colour_selects_by_number() {
     let settings = on_card.radio_settings().unwrap();
     assert_eq!(settings.selected_model(), Some("model12.yml"));
 
-    // Some radios have both, and use only the file's name.
-    let both = "board: nv14\ncurrModel: 0\ncurrModelFilename: \"model1.yml\"\n";
-    let file = read(both);
+    // Files can have both, but a radio uses only one of them.
+    let both = |board| format!("board: {board}\ncurrModel: 0\ncurrModelFilename: \"model1.yml\"\n");
+    let file = read(&both("nv14"));
     assert_eq!(control(&file, "currModel"), None);
     assert!(control(&file, "currModelFilename").is_some());
+    card.write(&both("pocket"));
+    let mut file = card.open();
+    assert_eq!(control(&file, "currModelFilename"), None);
+    file.select_model("model12.yml").unwrap();
+    let expected = both("pocket").replace("currModel: 0", "currModel: 12");
+    assert_eq!(self::text(&file), expected);
 }
 
 /// The simulator runs the model that a person has open, whichever the radio has.
