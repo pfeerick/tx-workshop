@@ -784,11 +784,14 @@ fn saving_keeps_a_copy_and_what_the_radio_changed() {
     let second = counted
         .replace("ppmunit: 0", "ppmunit: 2")
         .replace("\"Flp\"", "\"Gr\"");
-    assert_eq!(card.text(), second);
+    // The file had a checksum this time, so it gets a new one.
+    let summed = with_checksum(&format!("checksum: 0\n{second}"));
+    assert_eq!(card.text(), summed);
+    assert!(!read(&summed).is_damaged());
     assert_eq!(card.backed_up(), [later.as_str(), RADIO]);
     assert_eq!(file.check_disk().unwrap(), RadioDiskState::Same);
 
-    // Now it changes the same setting.
+    // Now it changes the same setting, and someone took the checksum out.
     let third = second.replace("ppmunit: 2", "ppmunit: 1");
     card.write(&third);
     file.set(&["ppmunit"], &choice("0")).unwrap();
@@ -975,8 +978,7 @@ fn the_trial_has_what_the_radio_changed_on_the_card() {
     let card = TestCard::new("radio-trial-merged");
     let mut file = card.open();
     let backups = card.backups();
-    let written = RADIO.replace("checksum: 0\n", "");
-    let radio = written.replace("ppmunit: 0", "ppmunit: 1");
+    let radio = with_checksum(&RADIO.replace("ppmunit: 0", "ppmunit: 1"));
     card.write(&radio);
     file.set(&["ppmunit"], &choice("2")).unwrap();
     file.set(&["imperial"], &choice("1")).unwrap();
@@ -985,7 +987,7 @@ fn the_trial_has_what_the_radio_changed_on_the_card() {
     assert!(is_conflict);
 
     // Someone saves on the radio while the trial runs.
-    let later = radio.replace("gpsFormat: 0", "gpsFormat: 1");
+    let later = with_checksum(&radio.replace("gpsFormat: 0", "gpsFormat: 1"));
     let slow = |file: &[u8]| {
         card.write(&later);
         Ok(Some(saved_by_radio(file, &[])))
@@ -1004,6 +1006,7 @@ fn the_trial_has_what_the_radio_changed_on_the_card() {
     let both = later
         .replace("ppmunit: 1", "ppmunit: 2")
         .replace("imperial: 0", "imperial: 1");
+    let both = with_checksum(&both);
     assert_eq!(card.text(), both);
     assert_eq!(*tried.borrow(), [contents(&both)]);
 }
@@ -1386,18 +1389,29 @@ fn a_copy_from_older_firmware_can_be_put_back() {
     };
     let by_radio = with_checksum(&with("0"));
     let older = with_checksum(&with("1")).replace("manuallyEdited: 1", "manuallyEdited: 0");
-    let plain = with("0").replace("checksum: 0\n", "");
-    for (saved, expected) in [(&by_radio, &by_radio), (&older, &plain)] {
+    for saved in [&by_radio, &older] {
         card.write(saved);
         let mut file = card.open();
         file.set(&["imperial"], &choice("1")).unwrap();
         let outcome = file.save(Overwrite::Ask, &backups, None).unwrap();
         assert_eq!(outcome, RadioSaveOutcome::Saved);
+        let changed = with("0").replace("imperial: 0", "imperial: 1");
+        assert_eq!(card.text(), with_checksum(&changed));
         let backup = backups.all().unwrap().remove(0);
         assert_eq!(card.backed_up()[0], *saved);
         file.restore(&backup, &backups).unwrap();
-        assert_eq!(card.text(), *expected);
+        assert_eq!(card.text(), by_radio);
     }
+
+    // Another model is selected now.
+    let models = card.0.join("MODELS");
+    fs::rename(models.join("model1.yml"), models.join("model2.yml")).unwrap();
+    let other = with("0").replace("model1.yml", "model2.yml");
+    card.write(&other);
+    assert_eq!(card.backed_up()[1], older);
+    let copy = backups.all().unwrap().remove(1);
+    card.open().restore(&copy, &backups).unwrap();
+    assert_eq!(card.text(), with_checksum(&other));
 }
 
 #[test]
