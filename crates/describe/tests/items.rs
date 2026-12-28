@@ -173,7 +173,12 @@ fn describes_a_whole_model() {
             "Mode: Start; Switch: SA↓ Mode; Start: 10:00; Countdown: Voice & Haptic; \
              Countdown from: 30 s; Minute call: Yes; Persistent: Flight; Stored time: -2:05",
         ),
-        (ItemKind::Setup, 1, 0, "Labels: Gliders, Club field"),
+        (
+            ItemKind::Setup,
+            1,
+            0,
+            "Labels: Gliders, Club field; Picture: ventus.png",
+        ),
         (
             ItemKind::Setup,
             3,
@@ -346,7 +351,12 @@ fn neutral_words_refer_to_things_by_the_other_number() {
             0,
             "On when: FM1; Function: Reset; Value: Tmr3; Turned on: No",
         ),
-        (ItemKind::Setup, 1, 0, "Labels: Club field, Gliders"),
+        (
+            ItemKind::Setup,
+            1,
+            0,
+            "Labels: Club field, Gliders; Picture: ventus.png",
+        ),
         (ItemKind::Setup, 3, 0, "Source: CH5; Trim idle only: Yes"),
         (
             ItemKind::Sensor,

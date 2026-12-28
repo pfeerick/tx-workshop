@@ -61,6 +61,9 @@ pub fn summaries(model: &Described) -> Vec<(u8, &'static str, String)> {
     if !setup.labels.is_empty() {
         general.push(format!("labels {}", setup.labels.join(" and ")));
     }
+    if !setup.picture.is_empty() && model.radio.has_model_pictures() {
+        general.push(format!("picture {}", setup.picture));
+    }
     let mut trims = vec![
         format!("Step {}", setup.trim_step.map_or(UNKNOWN, trim_step)),
         format!(

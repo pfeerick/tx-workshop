@@ -618,7 +618,7 @@ fn says_what_else_differs() {
         &[
             (
                 "header:\n",
-                "header:\n   bitmap: \"a.png\"\n   modelId:\n      1:\n         val: 7\n",
+                "header:\n   later: 3\n   modelId:\n      1:\n         val: 7\n",
             ),
             (
                 "      swtch: \"L2\"\n      start",
@@ -632,10 +632,33 @@ fn says_what_else_differs() {
     let found = differences(&compare(MODEL, &other));
     let expected = [
         "timers in the file: timers.0.other",
-        "main settings in the file: header.bitmap",
+        "main settings in the file: header.later",
         "transmitter settings: External RF | External RF, Receiver number: 0 | 7",
     ];
     assert_eq!(found, expected);
+}
+
+#[test]
+fn a_picture_is_compared_if_the_radio_shows_one() {
+    let own = |picture: &str| format!("header:\n   name: \"A\"\n   bitmap: \"{picture}\"\n");
+    let on = |first: (&str, &str), second: (&str, &str)| {
+        let texts = (own(first.1), own(second.1));
+        differences(&compare_on((first.0, &texts.0), (second.0, &texts.1)))
+    };
+    let nothing: [&str; 0] = [];
+    let expected = ["main settings: Model | Model, Picture: a.png | None"];
+    assert_eq!(on(("t15", "a.png"), ("t15", "")), expected);
+    assert_eq!(on(("t15", "a.png"), ("t15", "a.png")), nothing);
+    // It is only a setting that the radio leaves out.
+    let expected = ["main settings in the file: header.bitmap"];
+    assert_eq!(on(("gx12", "a"), ("gx12", "")), expected);
+    assert_eq!(on(("t15", ""), ("gx12", "")), nothing);
+    let expected = ["main settings: Model | Model, Picture: a.png | -"];
+    assert_eq!(on(("t15", "a.png"), ("gx12", "")), expected);
+    // This radio only knows one kind, and leaves out its ending.
+    assert_eq!(on(("t15", "a.bmp"), ("x9d+2019", "a")), nothing);
+    let expected = ["main settings: Model | Model, Picture: a.png | a"];
+    assert_eq!(on(("t15", "a.png"), ("x9d+2019", "a")), expected);
 }
 
 /// Changes every setting of a model in turn. The comparison must notice it, also
