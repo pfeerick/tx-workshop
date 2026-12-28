@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use tx_workshop_model::Model;
+use tx_workshop_model::{Model, RadioSettings};
 
 const RADIO: &str = "\
 semver: 3.1.0
@@ -66,6 +66,9 @@ mixData:
 somethingElse: kept
 ";
 
+/// The first model of a radio without colour.
+const NUMBERED: &str = "MODELS/model00.yml";
+
 /// Deletes its folder when dropped.
 pub struct TestCard {
     pub folder: PathBuf,
@@ -86,7 +89,11 @@ impl TestCard {
     }
 
     fn path(&self) -> PathBuf {
-        self.folder.join("MODELS/model1.yml")
+        let numbered = self.folder.join(NUMBERED);
+        match numbered.exists() {
+            true => numbered,
+            false => self.folder.join("MODELS/model1.yml"),
+        }
     }
 
     pub fn read(&self) -> String {
@@ -131,12 +138,22 @@ impl TestCard {
         write("SCRIPTS/TELEMETRY/gps.lua", "");
     }
 
-    /// Changes the radio's settings.
+    /// Changes the radio's settings. With a radio without colour, the card also
+    /// gets a number for the selected model, as such a radio has it.
     pub fn change_radio(&self, from: &str, to: &str) {
         let path = self.folder.join("RADIO/radio.yml");
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains(from));
-        fs::write(path, text.replace(from, to)).unwrap();
+        let mut text = text.replace(from, to);
+        let settings = RadioSettings::from_bytes(text.as_bytes());
+        if settings
+            .radio()
+            .is_some_and(|radio| !radio.has_colour_screen)
+        {
+            fs::rename(self.path(), self.folder.join(NUMBERED)).unwrap();
+            text = text.replace("currModelFilename: model1.yml", "currModel: 0");
+        }
+        fs::write(path, text).unwrap();
     }
 
     pub fn write(&self, text: &str) {
