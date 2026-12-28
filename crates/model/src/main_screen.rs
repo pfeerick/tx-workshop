@@ -37,6 +37,10 @@ pub(crate) const TOP_BAR_SIZES: SectionKind = SectionKind {
     ..WIDGETS
 };
 
+/// The main screen that was showing last, counted from 0. The radio writes this
+/// itself, so another number is no change.
+pub(crate) const LAST_SHOWN: SectionKind = SectionKind::value("view", |_, _| None);
+
 const TEXTS: &[&str] = &["widgetName", "stringValue"];
 const WIDGETS: SectionKind = SectionKind::value("", normal);
 
@@ -291,7 +295,12 @@ pub(crate) fn add(screens: &mut Section, layout: ScreenLayout) -> Result<usize, 
     Ok(entries.len())
 }
 
-pub(crate) fn remove(screens: &mut Section, index: usize) -> Result<(), Error> {
+/// `last_shown` goes on meaning the same screen, or the last one if that is gone.
+pub(crate) fn remove(
+    screens: &mut Section,
+    last_shown: &mut Section,
+    index: usize,
+) -> Result<(), Error> {
     entry_of(screens, index)?;
     let mut entries = entries(screens);
     if entries.len() == 1 {
@@ -299,6 +308,12 @@ pub(crate) fn remove(screens: &mut Section, index: usize) -> Result<(), Error> {
     }
     entries.remove(index);
     arrange(screens, &entries);
+    if let Ok(shown) = last_shown.get(&[]).parse::<usize>()
+        && (shown > index || shown >= entries.len())
+    {
+        let shown = (shown - 1).min(entries.len() - 1);
+        last_shown.set(&[], &shown.to_string());
+    }
     Ok(())
 }
 

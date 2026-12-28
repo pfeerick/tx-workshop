@@ -322,6 +322,39 @@ fn adds_moves_and_removes_screens() {
 }
 
 #[test]
+fn a_model_still_opens_on_the_same_screen_after_one_is_removed() {
+    let three = "screenData:\n   0:\n      LayoutId: Layout1x1\n   1:\n      LayoutId: \
+                 Layout2x1\n   2:\n      LayoutId: Layout1x2\n";
+    for (shown, removed, expected) in [
+        (0, 0, 0),
+        (0, 2, 0),
+        (1, 0, 0),
+        (1, 1, 1),
+        (1, 2, 1),
+        (2, 0, 1),
+        (2, 2, 1),
+        // More than there are, which the radio takes for the last one.
+        (7, 0, 1),
+    ] {
+        let mut model = model(&format!("view: {shown}\n{three}"));
+        model.remove_main_screen(removed).unwrap();
+        let text = String::from_utf8(model.to_bytes()).unwrap();
+        let expected = format!("view: {expected}\nscreenData:\n");
+        assert!(text.starts_with(&expected), "{shown} {removed} {text}");
+    }
+    // The radio writes it whenever someone goes to another screen.
+    let other = model(&format!("view: 2\n{three}"));
+    assert!(other.has_same_part(Part::MainScreens, &model(&format!("view: 0\n{three}"))));
+    let mut without = model(three);
+    without.remove_main_screen(0).unwrap();
+    assert!(
+        !String::from_utf8(without.to_bytes())
+            .unwrap()
+            .contains("view")
+    );
+}
+
+#[test]
 fn checks_the_settings_of_a_widget() {
     let types = built_in();
     let mut model = model(MODEL);

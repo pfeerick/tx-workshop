@@ -206,7 +206,7 @@ impl Kind {
 }
 
 /// Everything in the file that can be edited.
-static KINDS: [(Part, Kind); 64] = [
+static KINDS: [(Part, Kind); 65] = [
     (Part::Mixes, Kind::List(&MIXES)),
     (Part::Inputs, Kind::List(&INPUT_LINES)),
     (Part::Inputs, Kind::Section(&INPUT_NAMES)),
@@ -273,6 +273,7 @@ static KINDS: [(Part, Kind); 64] = [
     (Part::MainScreens, Kind::Section(&SCREEN_DATA)),
     (Part::MainScreens, Kind::Section(&TOP_BAR_DATA)),
     (Part::MainScreens, Kind::Section(&TOP_BAR_SIZES)),
+    (Part::MainScreens, Kind::Section(&main_screen::LAST_SHOWN)),
     (
         Part::TelemetryScreens,
         Kind::Section(&TELEMETRY_SCREEN_DATA),
@@ -1458,9 +1459,12 @@ impl Model {
 
     /// Removes a main screen, counted from 0. The last one has to stay.
     pub fn remove_main_screen(&mut self, screen: usize) -> Result<(), Error> {
+        let mut last_shown = self.section(&main_screen::LAST_SHOWN).clone();
         self.change_section(Part::MainScreens, &SCREEN_DATA, |screens| {
-            main_screen::remove(screens, screen)
-        })
+            main_screen::remove(screens, &mut last_shown, screen)
+        })?;
+        *self.section_mut(&main_screen::LAST_SHOWN) = last_shown;
+        Ok(())
     }
 
     /// Moves a main screen to another place, both counted from 0.
