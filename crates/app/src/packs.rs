@@ -27,6 +27,11 @@ pub struct Packs {
     pub looks: u64,
     pub job: Option<Job>,
     pub error: Option<SharedString>,
+    /// Whether EdgeTX had a newer one of these when the app last asked.
+    newer: Vec<(StoredPack, bool)>,
+    pub is_checking: bool,
+    /// Why the app doesn't know whether there are newer ones.
+    pub check_error: Option<SharedString>,
 }
 
 /// The name of a language that a voice has a folder for.
@@ -68,7 +73,63 @@ impl Packs {
             looks: 0,
             job: None,
             error: None,
+            newer: Vec::new(),
+            is_checking: false,
+            check_error: None,
         }
+    }
+
+    /// `None` if the app didn't ask yet.
+    pub fn has_newer(&self, pack: &StoredPack) -> Option<bool> {
+        let mut newer = self.newer.iter();
+        Some(newer.find(|(other, _)| other == pack)?.1)
+    }
+
+    /// The number of packs of one kind on this computer, and their size.
+    pub fn size(&self, kind: Kind) -> (usize, u64) {
+        let packs = self.stored.iter().filter(|pack| pack.kind == kind);
+        packs.fold((0, 0), |(count, bytes), pack| {
+            (count + 1, bytes + pack.bytes)
+        })
+    }
+
+    /// Asks EdgeTX's pages whether there are newer packs than those that are here.
+    pub fn check(&mut self, cx: &mut Context<Self>) {
+        if self.is_checking || self.stored.is_empty() {
+            return;
+        }
+        self.is_checking = true;
+        self.check_error = None;
+        cx.notify();
+        let (folder, packs) = (self.places.packs.clone(), self.stored.clone());
+        let work = cx.background_spawn(async move {
+            let store = PackStore::new(folder);
+            let mut newer = Vec::new();
+            for kind in [Kind::Card, Kind::Voice] {
+                let mut packs = packs.iter().filter(|pack| pack.kind == kind).peekable();
+                if packs.peek().is_none() {
+                    continue;
+                }
+                let go_on = &mut |_| std::ops::ControlFlow::Continue(());
+                let releases = store.releases(kind, go_on)?;
+                for pack in packs {
+                    newer.push((pack.clone(), store.has_newer(pack, &releases)?));
+                }
+            }
+            Result::Ok(newer)
+        });
+        cx.spawn(async move |this, cx| {
+            let newer = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.is_checking = false;
+                match newer {
+                    Ok(newer) => this.newer = newer,
+                    Err(error) => this.check_error = Some(sentence(&error)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Those that can go on this radio's card.

@@ -17,6 +17,7 @@ mod curve_drawing;
 mod curve_field;
 mod curves;
 mod document;
+mod downloads;
 mod entry_form;
 mod entry_table;
 mod etx;

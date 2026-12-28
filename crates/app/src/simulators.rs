@@ -6,18 +6,21 @@ use std::path::PathBuf;
 
 use gpui::{
     App, Context, Entity, IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
-    Styled, Subscription, Window, div, prelude::*,
+    Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
+    scroll::ScrollableElement,
     spinner::Spinner,
     v_flex,
 };
 use tx_workshop_model::{RadioType, TX16S_MK3};
 use tx_workshop_simulator::{Firmware, ModuleStore};
 
+use crate::downloads::{check_line, newer_text};
+use crate::job::megabytes;
 use crate::session::{Installed, Places};
 
 /// The radios that the app was tried with a real card of. The others were only
@@ -36,10 +39,17 @@ struct Entry {
     /// Counts new and removed modules, so that one that was being loaded
     /// meanwhile isn't taken for the current one.
     changes: u64,
+    /// Whether the server had another one when the app last asked.
+    has_newer: Option<bool>,
+    /// The app asked, but doesn't know which version is here.
+    is_unknown: bool,
 }
 
 pub struct Simulators {
     places: Places,
+    is_checking: bool,
+    /// Why the app doesn't know whether there are newer ones.
+    check_error: Option<SharedString>,
     entries: Vec<Entry>,
 }
 
@@ -54,9 +64,16 @@ impl Simulators {
                 busy: None,
                 error: None,
                 changes: 0,
+                has_newer: None,
+                is_unknown: false,
             })
             .collect();
-        Simulators { places, entries }
+        Simulators {
+            places,
+            is_checking: false,
+            check_error: None,
+            entries,
+        }
     }
 
     fn entry(&self, radio: &RadioType) -> &Entry {
@@ -179,9 +196,61 @@ impl Simulators {
                 match result {
                     Ok(firmware) => {
                         entry.changes += 1;
+                        (entry.has_newer, entry.is_unknown) = (None, false);
                         entry.firmware = Some(firmware);
                     }
                     Err(error) => entry.error = Some(error.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The number of modules on this computer, and their size.
+    pub fn size(&self) -> (usize, u64) {
+        let installed = self.entries.iter().filter_map(|e| e.installed.as_ref());
+        installed.fold((0, 0), |(count, bytes), module| {
+            (count + 1, bytes + module.bytes)
+        })
+    }
+
+    /// Asks the server whether it has newer modules than those that are here.
+    pub fn check(&mut self, cx: &mut Context<Self>) {
+        let installed = self.entries.iter().filter(|e| e.installed.is_some());
+        let asked: Vec<_> = installed
+            .map(|entry| (entry.radio, entry.changes))
+            .collect();
+        if self.is_checking || asked.is_empty() {
+            return;
+        }
+        self.is_checking = true;
+        self.check_error = None;
+        cx.notify();
+        let places = self.places.clone();
+        let work = cx.background_spawn(async move {
+            let ask = |(radio, changes): (&'static RadioType, u64)| {
+                let newer = places.store(radio).has_newer(radio.simulator_address)?;
+                Ok((radio, changes, newer))
+            };
+            let answers = asked.into_iter().map(ask);
+            answers.collect::<tx_workshop_simulator::Result<Vec<_>>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let answers = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.is_checking = false;
+                match answers {
+                    Ok(answers) => {
+                        for (radio, changes, newer) in answers {
+                            let entry = this.entry_mut(radio);
+                            if entry.changes == changes {
+                                entry.has_newer = newer;
+                                entry.is_unknown = newer.is_none();
+                            }
+                        }
+                    }
+                    Err(error) => this.check_error = Some(error.to_string().into()),
                 }
                 cx.notify();
             });
@@ -197,6 +266,7 @@ impl Simulators {
         let installed = self.places.installed(radio);
         let entry = self.entry_mut(radio);
         entry.changes += 1;
+        (entry.has_newer, entry.is_unknown) = (None, false);
         entry.firmware = None;
         entry.installed = installed;
         entry.error = result.err().map(|error| error.to_string().into());
@@ -230,7 +300,13 @@ impl SimulatorsView {
         let is_busy = entry.busy.is_some();
         let status = match (&entry.busy, &entry.installed) {
             (Some(busy), _) => format!("{busy}…"),
-            (None, Some(installed)) => installed.to_string(),
+            (None, Some(installed)) => {
+                let newer = match entry.is_unknown {
+                    true => ". Update it once, and the app can tell when there is a newer one",
+                    false => newer_text(entry.has_newer),
+                };
+                format!("{installed}, {}{newer}", megabytes(installed.bytes))
+            }
             (None, None) => "Not installed".into(),
         };
         let is_tested = TRIED_WITH_REAL_CARDS.contains(&radio);
@@ -256,7 +332,13 @@ impl SimulatorsView {
         );
         let buttons = if entry.installed.is_some() {
             vec![
-                (button("download", "Update").outline()).on_click(act(Simulators::download)),
+                button("download", "Update")
+                    .map(|button| match entry.has_newer {
+                        Some(true) => button.primary(),
+                        _ => button.outline(),
+                    })
+                    .disabled(is_busy || entry.has_newer == Some(false))
+                    .on_click(act(Simulators::download)),
                 choose,
                 (button("remove", "Remove").outline()).on_click(act(Simulators::remove)),
             ]
@@ -317,14 +399,21 @@ impl Render for SimulatorsView {
         let simulators = self.simulators.read(cx);
         let entries = self.radios.iter().map(|radio| simulators.entry(radio));
         let rows: Vec<_> = entries.map(|entry| self.row(entry, cx)).collect();
-        v_flex()
+        let page = v_flex()
             .gap_3()
-            .text_sm()
+            .max_w(px(680.))
             .child(
                 "To simulate a radio, the app needs EdgeTX's simulator module for it. It is the \
                  radio's real firmware. The EdgeTX project makes these modules, under the GPL \
                  version 2, and they aren't part of TX Workshop.",
             )
+            .child(check_line(
+                &self.simulators,
+                simulators.is_checking,
+                simulators.check_error.clone(),
+                Simulators::check,
+                cx,
+            ))
             .child(v_flex().children(rows))
             .child(
                 div()
@@ -335,6 +424,8 @@ impl Render for SimulatorsView {
                          rebuilds them every night. The app keeps yours until a new one has \
                          started properly.",
                     ),
-            )
+            );
+        let page = div().size_full().text_sm().p_4().child(page);
+        page.overflow_y_scrollbar()
     }
 }

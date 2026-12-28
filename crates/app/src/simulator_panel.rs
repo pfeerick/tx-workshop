@@ -2019,7 +2019,10 @@ mod tests {
         let (main, panel, cx) = open(&card, true, cx);
         panel.update(cx, |_, cx| cx.emit(PanelEvent::ShowSimulators));
         cx.run_until_parked();
-        assert!(main_window::has_dialog(cx));
+        let window = cx.update(|_, cx| {
+            crate::app::window_with::<crate::downloads::DownloadsWindow>(cx).unwrap()
+        });
+        let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
         assert!(cx.debug_bounds("download-tx16smk3").is_some());
         assert!(cx.debug_bounds("remove-tx16smk3").is_none());
         let remove = cx.debug_bounds("remove-t15").expect("it is installed");

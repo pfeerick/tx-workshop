@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tx_workshop_archive::key;
-use tx_workshop_download::{Progress, Received, Request, fetch};
+use tx_workshop_download::{Progress, Received, Request, fetch, only_ask};
 
 use crate::card::has_voice;
 use crate::error::{AtPath, Error, Result};
@@ -307,6 +307,28 @@ impl PackStore {
         };
         let new = self.download(&offer, progress)?;
         Ok(Some(new).filter(|new| new != pack))
+    }
+
+    /// Whether [`update`](Self::update) would get another version of a pack. The
+    /// pack itself isn't downloaded.
+    pub fn has_newer(&self, pack: &StoredPack, releases: &Releases) -> Result<bool> {
+        if releases.newer_than(&pack.release).is_some() {
+            return Ok(true);
+        }
+        // Only the release that follows development changes under its name.
+        let release = releases.newest_like(&pack.release);
+        let Some(release) = release.filter(|release| release.is_development()) else {
+            return Ok(false);
+        };
+        let offer = release.card(&pack.name, Vec::new());
+        let address = offer.kind.address(&offer.release, &offer.file);
+        let tag = pack.tag.as_deref();
+        let (mut ignored, mut ask) = (Vec::new(), only_ask());
+        match self.get(&address, LARGEST_PACK, tag, &mut ignored, &mut ask) {
+            Ok(None) => Ok(false),
+            Ok(Some(_)) | Err(Error::Cancelled) => Ok(true),
+            Err(error) => Err(error),
+        }
     }
 
     /// Downloads a pack only to recognise its files on a card, and doesn't keep
@@ -739,6 +761,40 @@ mod tests {
         for (firmware, tag) in [("2.11.0", "v2.11.5"), ("2.12.3", "v2.12.3")] {
             assert_eq!(releases.fitting(Some(firmware)).unwrap().tag, tag);
         }
+    }
+
+    #[test]
+    fn asks_for_newer_ones_without_getting_them() {
+        let folder = tempfile::tempdir().unwrap();
+        let (store, site) = store(folder.path());
+        publish(&site, &["latest", "v2.12.2"]);
+        let releases = store.releases(Kind::Card, &mut go_on).unwrap();
+        let get = |release| {
+            let offer = store.card(release, "t15", &mut go_on).unwrap();
+            store.download(&offer, &mut go_on).unwrap()
+        };
+        let packs: Vec<_> = releases.all().iter().map(get).collect();
+        let has_newer = |releases: &Releases| {
+            let packs = packs.iter();
+            let newer = packs.map(|pack| store.has_newer(pack, releases).unwrap());
+            newer.collect::<Vec<_>>()
+        };
+        assert_eq!(has_newer(&releases), [false, false]);
+
+        // The numbered one gets another release, the other one other contents.
+        let numbered = ["v2.12.2", "v2.12.3"]
+            .map(|tag| serde_json::json!({"tag_name": tag, "prerelease": false, "assets": []}));
+        let list = serde_json::to_vec(&numbered).unwrap();
+        let newer = Releases::read(Kind::Card, &list).unwrap();
+        assert!(store.has_newer(&packs[0], &newer).unwrap());
+        let address = Kind::Card.address("latest", "c480x320.zip");
+        site.lock()
+            .unwrap()
+            .files
+            .insert(address, zip(&[("new", "new")]));
+        let before = store.stored();
+        assert_eq!(has_newer(&releases), [false, true]);
+        assert_eq!(store.stored(), before);
     }
 
     #[test]

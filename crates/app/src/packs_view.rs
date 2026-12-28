@@ -26,6 +26,7 @@ use tx_workshop_packs::{
 };
 
 use crate::backups::CardBackups;
+use crate::downloads::{check_line, newer_text};
 use crate::form::{self, Choice, Choices, hint, labelled};
 use crate::job::{Counts, Job, Reporter, megabytes};
 use crate::packs::{self, Offers, Packs, language_name};
@@ -42,6 +43,8 @@ pub struct PacksView {
     /// The radio's name in its settings.
     board: Option<String>,
     firmware: Option<String>,
+    /// The only kind to show, where there is no card.
+    only: Option<Kind>,
     /// To choose the radio from, without a card.
     radios: Option<Choices<&'static RadioType>>,
     offered: Option<Offered>,
@@ -151,7 +154,6 @@ impl Group {
 
 pub const ROW: gpui::Pixels = px(24.);
 const MOST_ROWS: usize = 8;
-const DIALOG_HEIGHT: gpui::Pixels = px(480.);
 
 impl EventEmitter<CardChanged> for PacksView {}
 
@@ -234,9 +236,10 @@ fn offered(offers: &Offers, language: &str, window: &mut Window, cx: &mut App) -
 }
 
 impl PacksView {
-    /// To get packs without a card.
+    /// To get packs of one kind without a card.
     pub fn new(
         packs: Entity<Packs>,
+        kind: Kind,
         radio: &'static RadioType,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -250,7 +253,9 @@ impl PacksView {
             cx.notify();
         });
         let mut this = PacksView::start(packs, Some(radio.board.to_owned()), None, window, cx);
-        this.radios = Some(radios);
+        // A voice is for all of them.
+        this.radios = (kind == Kind::Card).then_some(radios);
+        this.only = Some(kind);
         this._subscriptions.push(chosen);
         this
     }
@@ -306,6 +311,7 @@ impl PacksView {
         let mut this = PacksView {
             board,
             firmware,
+            only: None,
             radios: None,
             offered: None,
             stored: packs.read(cx).stored.clone(),
@@ -626,6 +632,10 @@ impl PacksView {
 
     // Drawing
 
+    fn shows(&self, kind: Kind) -> bool {
+        self.only.is_none_or(|only| only == kind)
+    }
+
     fn is_busy(&self, cx: &App) -> bool {
         self.packs.read(cx).job.is_some()
             || self.card.as_ref().is_some_and(|card| card.job.is_some())
@@ -649,7 +659,7 @@ impl PacksView {
                 .child(hint("This asks EdgeTX's pages on GitHub.", cx))
                 .into_any_element();
         };
-        let has_board = self.board.is_some();
+        let has_board = self.board.is_some() && self.shows(Kind::Card);
         let download = |id: &'static str| {
             (Button::new(id).small().outline().label("Download"))
                 .debug_selector(move || id.into())
@@ -683,16 +693,18 @@ impl PacksView {
                     cx,
                 ))
             })
-            .child(labelled(
-                "Voice, for what the radio says",
-                row(
-                    voices.into_any_element(),
-                    download("download-voice")
-                        .accessibility_label("Download the voice")
-                        .on_click(cx.listener(|this, _, _, cx| this.download_voice(cx))),
-                ),
-                cx,
-            ))
+            .when(self.shows(Kind::Voice), |offers| {
+                offers.child(labelled(
+                    "Voice, for what the radio says",
+                    row(
+                        voices.into_any_element(),
+                        download("download-voice")
+                            .accessibility_label("Download the voice")
+                            .on_click(cx.listener(|this, _, _, cx| this.download_voice(cx))),
+                    ),
+                    cx,
+                ))
+            })
             .into_any_element()
     }
 
@@ -736,10 +748,12 @@ impl PacksView {
             Kind::Card => format!(". For {}", packs::radio_names(pack)),
             Kind::Voice => String::new(),
         };
+        let has_newer = self.packs.read(cx).has_newer(pack);
         let about = format!(
-            "{}, {}{radios}",
+            "{}, {}{radios}{}",
             packs::release_line(pack),
-            megabytes(pack.bytes)
+            megabytes(pack.bytes),
+            newer_text(has_newer)
         );
         let (update, remove) = (pack.clone(), pack.clone());
         h_flex()
@@ -756,10 +770,13 @@ impl PacksView {
                     .child(hint(about, cx)),
             )
             .child(
-                button("update-pack", "Update").on_click(cx.listener(move |this, _, _, cx| {
-                    let pack = update.clone();
-                    this.packs.update(cx, |packs, cx| packs.update(pack, cx));
-                })),
+                button("update-pack", "Update")
+                    .when(has_newer == Some(true), |button| button.primary())
+                    .disabled(is_busy || has_newer == Some(false))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let pack = update.clone();
+                        this.packs.update(cx, |packs, cx| packs.update(pack, cx));
+                    })),
             )
             .child(
                 button("remove-pack", "Remove").on_click(cx.listener(move |this, _, _, cx| {
@@ -1199,13 +1216,17 @@ pub fn notice(is_error: bool, cx: &App) -> gpui::Div {
 impl Render for PacksView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let offers = self.offers(cx);
-        let stored: Vec<_> = (self.stored.iter().enumerate())
+        let stored = self.stored.iter().enumerate();
+        let stored: Vec<_> = stored
+            .filter(|(_, pack)| self.shows(pack.kind))
             .map(|(index, pack)| self.stored_row(index, pack, cx))
             .collect();
         let card = self.card.as_ref().map(|card| self.card_part(card, cx));
         let packs = self.packs.clone();
         let packs = packs.read(cx);
         let error = packs.error.clone();
+        let (is_checking, check_error) = (packs.is_checking, packs.check_error.clone());
+        let check = check_line(&self.packs, is_checking, check_error, Packs::check, cx);
         let error = error.map(|error| notice(true, cx).child(error));
         let line = self.packs.update(cx, |packs, cx| {
             let job = packs.job.as_ref()?;
@@ -1219,20 +1240,36 @@ impl Render for PacksView {
             let radios = Select::new(radios).small().accessibility_label("Radio");
             labelled("Radio", radios, cx).w(px(235.))
         });
-        let has_card = self.card.is_some();
         let content = v_flex()
             .gap_3()
             .max_w(px(680.))
-            .child(
-                "The EdgeTX project makes packs with the scripts, widgets, themes and voices that \
-                 a radio's SD card should have. They aren't part of TX Workshop, and its \
-                 licence doesn't cover them.",
-            )
+            .child(match self.only {
+                None => {
+                    "The EdgeTX project makes packs with the scripts, widgets, themes and \
+                         voices that a radio's SD card should have. They aren't part of TX \
+                         Workshop, and its licence doesn't cover them."
+                }
+                Some(Kind::Card) => {
+                    "The EdgeTX project makes packs with the scripts, widgets and themes that \
+                         a radio's SD card should have. They aren't part of TX Workshop, and its \
+                         licence doesn't cover them. To put one on a card, open the card and go \
+                         to its page “SD card”."
+                }
+                Some(Kind::Voice) => {
+                    "The EdgeTX project makes the voices that the radio speaks with. They \
+                         aren't part of TX Workshop, and its licence doesn't cover them. To put \
+                         one on a card, open the card and go to its page “SD card”."
+                }
+            })
             .child(
                 h_flex()
                     .gap_3()
-                    .child(page("card-page", "Page of the SD card packs", Kind::Card))
-                    .child(page("voice-page", "Page of the voices", Kind::Voice)),
+                    .when(self.shows(Kind::Card), |line| {
+                        line.child(page("card-page", "Page of the SD card packs", Kind::Card))
+                    })
+                    .when(self.shows(Kind::Voice), |line| {
+                        line.child(page("voice-page", "Page of the voices", Kind::Voice))
+                    }),
             )
             .children(radios)
             .child(offers)
@@ -1246,16 +1283,10 @@ impl Render for PacksView {
                 ))
             })
             .when(!stored.is_empty(), |page| {
-                page.child(v_flex().children(stored))
+                page.child(check).child(v_flex().children(stored))
             })
             .children(card);
-        let page = div().size_full().text_sm();
-        match has_card {
-            true => (page.p_4().child(content).overflow_y_scrollbar()).into_any_element(),
-            // In a dialog, which doesn't scroll by itself.
-            false => (page.h_auto().max_h(DIALOG_HEIGHT).child(content))
-                .overflow_y_scrollbar()
-                .into_any_element(),
-        }
+        let page = div().size_full().text_sm().p_4().child(content);
+        page.overflow_y_scrollbar()
     }
 }
