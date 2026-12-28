@@ -1049,6 +1049,7 @@ mod tests {
 
     use super::*;
     use crate::card_files::CardFiles;
+    use crate::describe::modules as words;
     use crate::test_card::TestCard;
     use crate::{
         buttons, checks, curves, features, flight_modes, global_variables, heli, logical_switches,
@@ -1213,24 +1214,24 @@ mod tests {
 
     #[test]
     fn everything_offered_for_the_internal_module_can_be_chosen() {
-        check_offered_for(&modules::PAGE, modules::INTERNAL);
-        check_offered_for(&modules::TRAINER_PAGE, modules::TRAINER);
+        check_offered_for(&modules::PAGE, words::INTERNAL);
+        check_offered_for(&modules::TRAINER_PAGE, words::TRAINER);
     }
 
     #[test]
     fn everything_offered_for_the_external_module_can_be_chosen() {
-        check_offered_for(&modules::PAGE, modules::EXTERNAL);
+        check_offered_for(&modules::PAGE, words::EXTERNAL);
     }
 
     #[test]
     fn everything_offered_for_a_multi_protocol_module_can_be_chosen() {
         let card = TestCard::new();
         card.write(&format!("{}{}", card.read(), modules::TEST_MODULES));
-        check_offered_on(&card, &modules::PAGE, modules::EXTERNAL);
-        check_offered_on(&card, &modules::TRAINER_PAGE, modules::TRAINER);
+        check_offered_on(&card, &modules::PAGE, words::EXTERNAL);
+        check_offered_on(&card, &modules::TRAINER_PAGE, words::TRAINER);
         // DSM has no positions for a lost signal, but this one has.
         card.write(&card.read().replace("subType: 6,0", "subType: 15,0"));
-        check_offered_on(&card, &modules::PAGE, modules::FIRST_POSITION);
+        check_offered_on(&card, &modules::PAGE, words::FIRST_POSITION);
     }
 
     #[test]

@@ -6,10 +6,10 @@ use std::rc::Rc;
 
 use tx_workshop_model::{
     HelicopterEdit, Model, Page as RadioPage, Part, SWASH_RINGS, SWASH_WEIGHTS, SourceKind,
-    SwashControl, Swashplate,
+    Swashplate,
 };
 
-use crate::describe::Described;
+use crate::describe::heli::{control_name, summaries, swash_type, titles};
 use crate::document::Document;
 use crate::entry_form::{Control, Layout};
 use crate::entry_table::{Page, Row};
@@ -24,55 +24,6 @@ pub static PAGE: Page = Page {
     form,
     add: None,
 };
-
-const SWASH: u8 = 1;
-
-fn swash_type(swashplate: Option<Swashplate>) -> &'static str {
-    match swashplate {
-        Some(Swashplate::Off) => "Off",
-        Some(Swashplate::Degrees120) => "120",
-        Some(Swashplate::Degrees120Turned) => "120X",
-        Some(Swashplate::Degrees140) => "140",
-        Some(Swashplate::Degrees90) => "90",
-        None => "Unknown",
-    }
-}
-
-fn control_name(control: SwashControl) -> &'static str {
-    match control {
-        SwashControl::Collective => "Coll. pitch",
-        SwashControl::Aileron => "Lateral cyc.",
-        SwashControl::Elevator => "Long. cyc.",
-    }
-}
-
-/// For its source and its weight.
-fn titles(control: SwashControl) -> [&'static str; 2] {
-    match control {
-        SwashControl::Collective => ["Coll. pitch source", "Coll. pitch weight"],
-        SwashControl::Aileron => ["Lateral cyc. source", "Lateral cyc. weight"],
-        SwashControl::Elevator => ["Long. cyc. source", "Long. cyc. weight"],
-    }
-}
-
-pub fn summaries(model: &Described) -> Vec<(u8, &'static str, String)> {
-    let helicopter = &model.helicopter;
-    let mut parts = vec![match helicopter.swashplate {
-        Some(Swashplate::Off) => "Off".to_owned(),
-        swashplate => format!("Swash type {}", swash_type(swashplate)),
-    }];
-    if helicopter.ring != 0 {
-        parts.push(format!("swash ring {}", helicopter.ring));
-    }
-    if helicopter.swashplate != Some(Swashplate::Off) {
-        parts.extend(helicopter.inputs.iter().map(|input| {
-            let source = model.names.label(&input.source);
-            let name = control_name(input.control);
-            format!("{name} {source} {}%", input.weight)
-        }));
-    }
-    vec![(SWASH, "Heli", parts.join(", "))]
-}
 
 fn warnings(document: &Document) -> Vec<String> {
     let model = document.described();

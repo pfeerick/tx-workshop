@@ -1,6 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The parts of a model in words.
+//!
+//! The screens, the reports and the comparison of two models all take their
+//! words from here, so that a setting has the same name everywhere.
+
+pub mod buttons;
+pub mod checks;
+pub mod curves;
+pub mod features;
+pub mod flight_modes;
+pub mod global_variables;
+pub mod heli;
+pub mod logical_switches;
+pub mod main_screens;
+pub mod mixer_scripts;
+pub mod model_settings;
+pub mod modules;
+pub mod number;
+pub mod percent;
+pub mod special_functions;
+pub mod telemetry;
+pub mod telemetry_screens;
+pub mod timers;
+pub mod times;
+pub mod usb;
 
 use tx_workshop_model::{
     Amount, BUTTON_GROUPS, Button, Curve, CurveFunction, CustomCurve, DEFAULT_CENTER,
@@ -11,17 +35,10 @@ use tx_workshop_model::{
     TimeUnit, Timer, TopBarPlace, Trainer, UsbSetup,
 };
 
-use crate::parts;
-use crate::percent;
 use crate::times::seconds;
-use crate::{buttons, checks, features, heli, model_settings, modules, telemetry, timers, usb};
-use crate::{
-    curves, flight_modes, global_variables, logical_switches, mixer_scripts, special_functions,
-};
-use crate::{main_screens, telemetry_screens};
 
 /// Everything that the app shows of a model.
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone)]
 pub struct Described {
     pub names: SourceNames,
     pub mixes: Vec<Line>,
@@ -328,6 +345,15 @@ pub fn input_summary(row: &InputRow) -> String {
         parts.push(format!("“{}”", line.name));
     }
     parts.join(", ")
+}
+
+/// A list for in a sentence, such as `mixes and outputs`.
+pub fn joined(texts: &[String]) -> String {
+    match texts {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 fn with_name(own: &str, given: Option<&str>) -> String {
@@ -655,7 +681,7 @@ pub fn changed(parts: &[Part], differences: &[Difference]) -> String {
             }
         })
         .collect();
-    parts::joined(&texts)
+    joined(&texts)
 }
 
 #[cfg(test)]

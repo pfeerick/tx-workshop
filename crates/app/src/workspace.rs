@@ -4237,9 +4237,9 @@ pub(crate) mod tests {
         assert_eq!(variable.values[0], tx_workshop_model::GlobalValue::Own(40));
         document(&main, cx).read_with(cx, |document, _| {
             let model = document.described();
-            let logical = logical_switches::summary(&model.logical_switches[0], model);
+            let logical = describe::logical_switches::summary(&model.logical_switches[0], model);
             assert_eq!(logical, "a>x: --- is above 35%, delay 0.5 s");
-            let special = special_functions::summary(&model.special_functions[0], model);
+            let special = describe::special_functions::summary(&model.special_functions[0], model);
             assert_eq!(special, "Override: CH1 with -60%, when L01");
         });
         assert!(!main.read_with(cx, |main, cx| main.has_changes(cx)));

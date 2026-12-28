@@ -6,7 +6,7 @@ use tx_workshop_model::{
     GlobalVariable, MAX_PRECISION, Sensor, Source, SourceKind, TimeUnit, Unit,
 };
 
-use crate::describe::Described;
+use crate::Described;
 use crate::percent;
 use crate::times;
 

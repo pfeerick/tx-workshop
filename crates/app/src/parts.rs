@@ -4,6 +4,8 @@
 
 use tx_workshop_model::{Error, Model, Part};
 
+pub use crate::describe::joined;
+
 /// The parts in which two copies differ. This leaves out those that can't be
 /// edited in one of them, since nobody can have changed them here.
 pub fn differing(a: &Model, b: &Model) -> Vec<Part> {
@@ -27,12 +29,4 @@ pub fn take(model: &mut Model, parts: &[Part], from: &Model) -> Result<(), Error
 /// A list for in a sentence, such as `mixes and outputs`.
 pub fn names(parts: &[Part]) -> String {
     joined(&parts.iter().map(Part::to_string).collect::<Vec<_>>())
-}
-
-pub fn joined(texts: &[String]) -> String {
-    match texts {
-        [] => String::new(),
-        [only] => only.clone(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    }
 }

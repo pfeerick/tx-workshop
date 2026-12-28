@@ -7,7 +7,7 @@ use tx_workshop_model::{
     TelemetryScreenKind,
 };
 
-use crate::describe::Described;
+use crate::describe::telemetry_screens::{contents, kind_name, summaries};
 use crate::document::Document;
 use crate::entry_form::{Control, Layout};
 use crate::entry_table::{Page, Row};
@@ -36,56 +36,6 @@ const BARS: [[&str; 3]; TELEMETRY_LINES] = [
     ["Bar 3", "Left end 3", "Right end 3"],
     ["Bar 4", "Left end 4", "Right end 4"],
 ];
-
-fn kind_name(kind: Option<TelemetryScreenKind>) -> &'static str {
-    match kind {
-        Some(TelemetryScreenKind::None) => "None",
-        Some(TelemetryScreenKind::Values) => "Values",
-        Some(TelemetryScreenKind::Bars) => "Bars",
-        Some(TelemetryScreenKind::Script) => "Script",
-        None => "Unknown",
-    }
-}
-
-fn contents(screen: &TelemetryScreen, model: &Described) -> String {
-    let texts: Vec<_> = match screen {
-        TelemetryScreen::Values(lines) => {
-            let sources = lines.iter().flatten().filter(|source| !source.is_none());
-            sources.map(|source| model.names.label(source)).collect()
-        }
-        TelemetryScreen::Bars(bars) => {
-            let bars = bars.iter().filter(|bar| !bar.source.is_none());
-            bars.map(|bar| {
-                let format = Format::of_source(&bar.source, model);
-                format!(
-                    "{} from {} to {}",
-                    model.names.label(&bar.source),
-                    format.with_unit(bar.left),
-                    format.with_unit(bar.right)
-                )
-            })
-            .collect()
-        }
-        TelemetryScreen::Script(file) if !file.is_empty() => vec![file.clone()],
-        _ => Vec::new(),
-    };
-    match texts.is_empty() {
-        true => "---".into(),
-        false => texts.join(", "),
-    }
-}
-
-pub fn summaries(model: &Described) -> Vec<(u8, String, String)> {
-    let screens = (1..).zip(&model.telemetry_screens);
-    let texts = screens.map(|(number, screen)| {
-        let text = match screen {
-            TelemetryScreen::None => "None".into(),
-            _ => format!("{}: {}", kind_name(screen.kind()), contents(screen, model)),
-        };
-        (number, format!("Screen {number}"), text)
-    });
-    texts.collect()
-}
 
 fn warnings(screen: &TelemetryScreen, document: &Document) -> Vec<String> {
     let scripts = &document.files().telemetry_scripts;
