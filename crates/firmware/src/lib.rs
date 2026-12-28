@@ -14,6 +14,8 @@ mod firmware;
 mod memory;
 mod names;
 mod radio;
+mod releases;
+mod store;
 #[cfg(test)]
 mod test_device;
 #[cfg(test)]
@@ -30,6 +32,9 @@ pub use file::{BadFile, CannotReplace, FirmwareFile, Format, Part};
 pub use firmware::{Firmware, Unsuitable};
 pub use names::Name;
 pub use radio::{Processor, Radio};
+pub use releases::{Release, Releases};
+pub use store::{FirmwareStore, OnDownload, StoreError, StoredFirmware};
+pub use tx_workshop_download::Progress as DownloadProgress;
 
 /// What Linux needs to let the person at the computer use radios in DFU mode. It
 /// goes into `/etc/udev/rules.d/70-tx-workshop.rules`. The number has to be below
