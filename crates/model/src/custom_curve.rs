@@ -109,7 +109,7 @@ impl CustomCurve {
         let last = self.heights.len() - 1;
         let after = |point: usize| {
             let width = self.position(point + 1) - self.position(point);
-            let rise = f64::from(self.heights[point + 1] - self.heights[point]);
+            let rise = f64::from(self.heights[point + 1]) - f64::from(self.heights[point]);
             if width > 0.0 { rise / width } else { 0.0 }
         };
         if point == 0 {
