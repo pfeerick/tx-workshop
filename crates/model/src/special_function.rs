@@ -3,6 +3,7 @@
 use std::ops::RangeInclusive;
 
 use crate::amount::source_after_saving;
+use crate::card_file::FileKind;
 use crate::codes::codes;
 use crate::error::Error;
 use crate::item::{check_name, normal_number};
@@ -534,6 +535,21 @@ impl Action {
         }
     }
 
+    /// The file that this names, and where to look for it with
+    /// [`Card::file_list`](crate::Card::file_list) and
+    /// [`Card::find_file`](crate::Card::find_file). The name is empty until a
+    /// person chooses one.
+    pub fn file(&self) -> Option<(FileKind, &str)> {
+        match self {
+            Action::PlayTrack { file, .. } | Action::PlayMusic { file } => {
+                Some((FileKind::Track, file))
+            }
+            Action::RunScript { file, .. } => Some((FileKind::FunctionScript, file)),
+            Action::RunLights { file, .. } => Some((FileKind::LightScript, file)),
+            _ => None,
+        }
+    }
+
     fn file_mut(&mut self) -> Option<&mut String> {
         match self {
             Action::PlayTrack { file, .. }
@@ -544,16 +560,21 @@ impl Action {
         }
     }
 
-    fn check(&self, limits: &Limits) -> Result<(), Error> {
+    /// `now` is the action that this one replaces. Its file can stay, whatever
+    /// its name is.
+    fn check(&self, now: &Action, limits: &Limits) -> Result<(), Error> {
         let bad = |is_fine: bool, error| match is_fine {
             true => Ok(()),
             false => Err(Error::BadValue(error)),
         };
         let mut copy = self.clone();
+        let keeps_file = self.file() == now.file();
         if let Some(source) = copy.source_mut() {
             bad(source.is_writable(), "not a source")?;
         }
-        if let Some(file) = copy.file_mut() {
+        if let Some(file) = copy.file_mut()
+            && !keeps_file
+        {
             let error = "a file's name can have up to 8 unaccented letters, digits and symbols, \
                          but no comma";
             check_name(file, MAX_FILE_NAME_BYTES, error)?;
@@ -759,7 +780,7 @@ impl SpecialFunctionEdit {
             }
             SpecialFunctionEdit::Action(action) => {
                 if *action != now.action {
-                    action.check(limits)?;
+                    action.check(&now.action, limits)?;
                     let enabled = now.enabled || matches!(now.action, Action::Unknown { .. });
                     let (function, values) = action.code(enabled);
                     functions.set(&[&entry, "func"], function);
