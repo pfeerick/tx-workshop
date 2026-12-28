@@ -2,7 +2,7 @@
 
 //! Whole models, setting by setting.
 
-use tx_workshop_describe::{Described, Item, ItemKind};
+use tx_workshop_describe::{Described, Item, ItemKind, differences};
 use tx_workshop_model::{Model, Part, RadioSettings, RadioType};
 
 const GLIDER: &str = include_str!("glider.yml");
@@ -65,6 +65,7 @@ fn a_module_can_register_its_receivers() {
     let id = |module: &str, id: &str| {
         let text = format!("moduleData:\n   1:\n      type: {module}\n{id}");
         let items = described(&text, "tx16smk3").items(Part::Transmitter);
+        assert!(!format!("{items:?}").contains("EXAMPLE"));
         let module = find(&items, ItemKind::Module, 2, 0);
         module.get("registration").map(|own| own.value.clone())
     };
@@ -72,6 +73,12 @@ fn a_module_can_register_its_receivers() {
     assert_eq!(id("TYPE_R9M_PXX2", own).as_deref(), Some("EXAMPLE1"));
     assert_eq!(id("TYPE_R9M_PXX2", "").as_deref(), Some("None yet"));
     assert_eq!(id("TYPE_CROSSFIRE", own), None);
+
+    let [mine, theirs] = ["EXAMPLE1", "EXAMPLE2"]
+        .map(|id| described(&format!("modelRegistrationID: \"{id}\"\n"), "tx16smk3"));
+    let found = differences(&mine, &theirs, &[Part::RegistrationId]);
+    assert_eq!(found[0].theirs, ["EXAMPLE2"]);
+    assert!(!format!("{found:?}").contains("EXAMPLE"));
 }
 
 #[test]

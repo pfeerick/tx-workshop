@@ -1196,6 +1196,7 @@ impl Model {
         settings.any(|(key, value)| match key.as_str() {
             "swtch" | "crsfArmingTrigger" => is_switch(&Switch::parse(&value)),
             "name" | "widgetName" | "stringValue" | "file" => false,
+            key if key == REGISTRATION_ID.key => false,
             _ => (split_values(&value).iter()).any(|name| is_source(&Source::parse(name.trim()))),
         })
     }
@@ -1243,8 +1244,9 @@ impl Model {
     }
 
     /// Changes the ID, as "Reg. ID" does when a receiver is registered on the
-    /// radio. Say that receivers which were registered with another one have to be
-    /// registered again.
+    /// radio. The radio sends it only to register or bind a receiver. Say that
+    /// receivers which were registered with another one may have to be registered
+    /// again before they can be bound again.
     pub fn set_registration_id(&mut self, id: &str) -> Result<(), Error> {
         self.check_editable(Part::RegistrationId)?;
         if self.registration_id().as_deref().unwrap_or_default() == id {
