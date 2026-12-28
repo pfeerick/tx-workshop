@@ -223,7 +223,7 @@ fn module_form(setup: &ModuleSetup, document: &Document) -> Layout {
             (ModuleSetting::Antenna, _) => {
                 lists.push(control);
                 notes.push(
-                    "Connect an antenna before you choose External. Transmitting without one can \
+                    "Fit the external antenna before you choose it. Transmitting without one can \
                      damage the module."
                         .into(),
                 );
