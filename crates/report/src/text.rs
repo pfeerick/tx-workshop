@@ -193,21 +193,51 @@ fn is_accent(letter: char) -> bool {
     matches!(letter, '\u{300}'..='\u{36F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}')
 }
 
-/// Whether a font has a letter, and as an outline and not only as a picture.
-fn can_draw(bytes: &[u8], index: u32, letter: char) -> bool {
-    struct Nothing;
-    impl ttf_parser::OutlineBuilder for Nothing {
-        fn move_to(&mut self, _: f32, _: f32) {}
-        fn line_to(&mut self, _: f32, _: f32) {}
-        fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {}
-        fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {}
-        fn close(&mut self) {}
+/// Adds up twice the area within each closed line of an outline, with straight
+/// lines between its points.
+#[derive(Default)]
+struct Area {
+    start: (f32, f32),
+    last: (f32, f32),
+    own: f32,
+    all: f32,
+}
+
+impl ttf_parser::OutlineBuilder for Area {
+    fn move_to(&mut self, x: f32, y: f32) {
+        (self.start, self.last, self.own) = ((x, y), (x, y), 0.);
     }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.own += self.last.0 * y - x * self.last.1;
+        self.last = (x, y);
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.line_to(x1, y1);
+        self.line_to(x, y);
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.line_to(x1, y1);
+        self.quad_to(x2, y2, x, y);
+    }
+
+    fn close(&mut self) {
+        self.line_to(self.start.0, self.start.1);
+        self.all += self.own.abs();
+    }
+}
+
+/// Whether a font has a letter, and as an outline and not only as a picture. The
+/// emoji of a Mac have an outline too, but it is a line with nothing in it.
+fn can_draw(bytes: &[u8], index: u32, letter: char) -> bool {
     let Ok(face) = ttf_parser::Face::parse(bytes, index) else {
         return false;
     };
     (face.glyph_index(letter)).is_some_and(|glyph| {
-        letter.is_whitespace() || face.outline_glyph(glyph, &mut Nothing).is_some()
+        let mut area = Area::default();
+        letter.is_whitespace() || (face.outline_glyph(glyph, &mut area).is_some() && area.all > 0.)
     })
 }
 
@@ -639,6 +669,22 @@ mod tests {
         assert!(has_colours(&[Kind::Coloured]));
         assert!(!has_colours(&[Kind::Coloured, Kind::Plain]));
         assert!(!has_colours(&[Kind::Plain, Kind::Coloured]));
+    }
+
+    #[test]
+    fn a_line_with_nothing_in_it_is_no_letter() {
+        use ttf_parser::OutlineBuilder as _;
+        let area = |points: &[(f32, f32)]| {
+            let mut area = Area::default();
+            area.move_to(0., 0.);
+            for (x, y) in points {
+                area.line_to(*x, *y);
+            }
+            area.close();
+            area.all
+        };
+        assert_eq!(area(&[(800., 800.)]), 0.);
+        assert_eq!(area(&[(0., 10.), (10., 0.)]), 100.);
     }
 
     #[test]

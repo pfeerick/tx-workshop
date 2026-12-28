@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
-use tx_workshop_report::{Choices, Paper, Report};
+use tx_workshop_report::{Choices, Report};
 
 /// How long the files for printing stay. Whatever shows one may still read it.
 const KEPT: Duration = Duration::from_hours(24);
@@ -26,20 +26,46 @@ pub enum Target {
     Print(PathBuf),
 }
 
-/// Makes the PDF and says where it is. Call it on a background thread.
-pub fn write(report: &Report, paper: Paper, target: Target) -> Result<PathBuf, String> {
-    let choices = Choices {
-        paper,
-        ..Choices::default()
+/// What kind of file to make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Pdf,
+    WebPage,
+}
+
+impl Kind {
+    pub fn ending(self) -> &'static str {
+        match self {
+            Kind::Pdf => "pdf",
+            Kind::WebPage => "html",
+        }
+    }
+}
+
+/// Makes the file and says where it is. `style` is the person's own style sheet,
+/// for web pages. Call it on a background thread.
+pub fn write(
+    report: &Report,
+    choices: &Choices,
+    kind: Kind,
+    style: Option<&Path>,
+    target: Target,
+) -> Result<PathBuf, String> {
+    let bytes = match kind {
+        Kind::Pdf => report.to_pdf(choices).map_err(|error| error.to_string())?,
+        Kind::WebPage => {
+            let style = style.map_or_else(|| Ok(String::new()), fs::read_to_string);
+            let style = style.map_err(|error| format!("the style sheet can't be read: {error}"))?;
+            report.to_web_page(choices, &style).into_bytes()
+        }
     };
-    let bytes = report.to_pdf(&choices);
-    let bytes = bytes.map_err(|error| error.to_string())?;
+    let ending = kind.ending();
     let written = match target {
         Target::File(file) => {
-            let file = with_ending(file, "pdf");
+            let file = with_ending(file, ending);
             fs::write(&file, bytes).map(|()| file)
         }
-        Target::Print(folder) => write_to_print(&folder, &report.file_name("pdf"), &bytes),
+        Target::Print(folder) => write_to_print(&folder, &report.file_name(ending), &bytes),
     };
     written.map_err(|error| error.to_string())
 }

@@ -147,6 +147,7 @@ fn set_up_theme(cx: &mut App) {
         theme.list.active_highlight = false;
     });
     preferences::set_up(cx);
+    crate::report_window::set_up(cx);
 }
 
 fn command(command: Command, cx: &mut App) {
@@ -165,7 +166,8 @@ fn main_window(cx: &App) -> Option<WindowHandle<Root>> {
     window_with::<MainWindow>(cx)
 }
 
-fn window_with<V: Render>(cx: &App) -> Option<WindowHandle<Root>> {
+/// The open window that shows such a view.
+pub fn window_with<V: Render>(cx: &App) -> Option<WindowHandle<Root>> {
     let mut windows = (cx.windows().into_iter()).filter_map(|window| window.downcast::<Root>());
     windows.find(|window| {
         let root = window.read(cx);

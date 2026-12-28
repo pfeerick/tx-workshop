@@ -17,8 +17,6 @@ use gpui_component::{
     v_flex,
 };
 
-use tx_workshop_report::Paper;
-
 use crate::session::Places;
 use crate::window_place::{Keeper, Which};
 
@@ -54,8 +52,6 @@ impl Appearance {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Preferences {
     pub appearance: Appearance,
-    /// For reports.
-    pub paper: Paper,
 }
 
 impl Global for Preferences {}
@@ -71,13 +67,8 @@ impl Preferences {
             let mut all = Appearance::ALL.into_iter();
             all.find(|appearance| appearance.label() == label)
         });
-        let paper = value("paper").and_then(|name| {
-            let mut all = Paper::ALL.into_iter();
-            all.find(|paper| paper.name() == name)
-        });
         Preferences {
             appearance: appearance.unwrap_or_default(),
-            paper: paper.unwrap_or_default(),
         }
     }
 
@@ -85,8 +76,8 @@ impl Preferences {
         if let Some(parent) = file.parent() {
             fs::create_dir_all(parent)?;
         }
-        let (appearance, paper) = (self.appearance.label(), self.paper.name());
-        fs::write(file, format!("appearance {appearance}\npaper {paper}\n"))
+        let appearance = self.appearance.label();
+        fs::write(file, format!("appearance {appearance}\n"))
     }
 }
 
@@ -116,14 +107,8 @@ pub fn system_appearance_changed(window: &mut Window, cx: &mut App) {
 }
 
 fn set_appearance(appearance: Appearance, cx: &mut App) {
-    let old = *cx.global::<Preferences>();
-    keep(Preferences { appearance, ..old }, cx);
+    keep(Preferences { appearance }, cx);
     apply_appearance(cx);
-}
-
-pub fn set_paper(paper: Paper, cx: &mut App) {
-    let old = *cx.global::<Preferences>();
-    keep(Preferences { paper, ..old }, cx);
 }
 
 fn keep(preferences: Preferences, cx: &mut App) {
@@ -199,9 +184,8 @@ mod tests {
         let folder = crate::session::tests::own_folder();
         let file = folder.join("new/preferences.txt");
         assert_eq!(Preferences::read(&file), Preferences::default());
-        let papers = Paper::ALL.into_iter().cycle();
-        for (appearance, paper) in Appearance::ALL.into_iter().zip(papers) {
-            let preferences = Preferences { appearance, paper };
+        for appearance in Appearance::ALL {
+            let preferences = Preferences { appearance };
             preferences.write(&file).unwrap();
             assert_eq!(Preferences::read(&file), preferences);
         }

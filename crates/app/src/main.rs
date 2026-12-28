@@ -52,6 +52,7 @@ mod question;
 mod radio_document;
 mod radio_group;
 mod radio_saving;
+mod report_window;
 mod reports;
 mod sections;
 mod session;

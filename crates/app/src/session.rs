@@ -78,6 +78,8 @@ pub struct Places {
     pub sound: PathBuf,
     /// The app's own settings.
     pub preferences: PathBuf,
+    /// How reports look, and what is in them.
+    pub report: PathBuf,
     /// Which sections of a page are open.
     pub sections: PathBuf,
 }
@@ -111,6 +113,7 @@ impl Places {
             zoom: data.join("zoom.txt"),
             sound: data.join("sound.txt"),
             sections: data.join("sections.txt"),
+            report: data.join("report.txt"),
             preferences: data.join("preferences.txt"),
         }
     }

@@ -27,7 +27,7 @@ use tx_workshop_model::{
     Card, DiskState, Error, Model, ModelBackup, ModelEntry, Overwrite, Page, Part, RadioFile,
     RadioSettings, RadioType, SaveOutcome, SetupEdit, T15,
 };
-use tx_workshop_report::{Paper, Report, model_report, radio_report};
+use tx_workshop_report::{Report, model_report, radio_report};
 
 use crate::app::{APP_NAME, Settings, open_window};
 use crate::card_files::CardFiles;
@@ -48,12 +48,13 @@ use crate::output_table::OutputTable;
 use crate::packs::Packs;
 use crate::packs_view::{CardChanged, PacksView};
 use crate::parts;
-use crate::preferences::{self, Preferences};
+use crate::preferences;
 use crate::previews::Previews;
 use crate::radio_document::RadioDocument;
 use crate::radio_group::RadioGroup;
 use crate::radio_saving::{self, RadioSaving, SavingEvent};
-use crate::reports::{self, Subject, Target};
+use crate::report_window;
+use crate::reports::{self, Subject};
 use crate::sections::SectionPage;
 use crate::session::{Places, RadioChanges};
 use crate::simulator_panel::{PanelEvent, SimulatorPanel};
@@ -408,8 +409,6 @@ pub struct MainWindow {
     ticked_labels: Vec<String>,
     /// Something changed on the card that will matter when saving.
     notice: Option<SharedString>,
-    /// A report on its way to a file.
-    report: Option<gpui::Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -498,7 +497,6 @@ impl MainWindow {
             label_form: None,
             ticked_labels: Vec::new(),
             notice: None,
-            report: None,
             _subscriptions: subscriptions,
         };
         this.look_for_transmitters(cx);
@@ -2912,37 +2910,17 @@ impl MainWindow {
             .debug_selector(|| "report".into())
             .label("Report")
             .dropdown_caret(true)
-            .loading(self.report.is_some())
             // Without this, a screen reader can't press the button.
             .on_click(|_, _, _| {});
-        let menu = button.dropdown_menu(move |mut menu, _, cx| {
+        let menu = button.dropdown_menu(move |mut menu, _, _| {
+            menu = menu.label("Look at, print or save");
             for (name, subject) in &subjects {
-                let (Some(name), subject) = (name, *subject) else {
+                let (Some(name), subject, this) = (name, *subject, this.clone()) else {
                     continue;
                 };
-                let (save, print) = (this.clone(), this.clone());
-                menu = menu
-                    .label(name.clone())
-                    .item(
-                        PopupMenuItem::new("Save as PDF…").on_click(move |_, _, cx| {
-                            let _ = save.update(cx, |this, cx| this.save_report(subject, cx));
-                        }),
-                    )
-                    .item(
-                        PopupMenuItem::new("Open PDF to print…").on_click(move |_, _, cx| {
-                            let _ = print.update(cx, |this, cx| this.print_report(subject, cx));
-                        }),
-                    )
-                    .separator();
-            }
-            menu = menu.label("Paper");
-            let now = cx.global::<Preferences>().paper;
-            for paper in Paper::ALL {
-                menu = menu.item(
-                    PopupMenuItem::new(paper.name())
-                        .checked(paper == now)
-                        .on_click(move |_, _, cx| preferences::set_paper(paper, cx)),
-                );
+                menu = menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.show_report(subject, cx));
+                }));
             }
             menu
         });
@@ -2963,59 +2941,49 @@ impl MainWindow {
         })
     }
 
-    fn save_report(&mut self, subject: Subject, cx: &mut Context<Self>) {
-        let Some(report) = self.make_report(subject, cx) else {
-            return;
+    /// The file of the open model's picture.
+    fn picture_file(&self, cx: &App) -> Option<PathBuf> {
+        let document = self.model()?.document.read(cx);
+        document
+            .files()
+            .picture(&document.described().setup.picture)
+    }
+
+    /// What tells two models or cards apart, even if their files have the same
+    /// name.
+    fn subject_id(&self, subject: Subject) -> Option<gpui::EntityId> {
+        Some(match subject {
+            Subject::Model => self.model()?.document.entity_id(),
+            Subject::Radio => self.open.as_ref()?.radio.entity_id(),
+        })
+    }
+
+    /// Shows a report in its window, which opens if it isn't there.
+    fn show_report(&mut self, subject: Subject, cx: &mut Context<Self>) {
+        let id = self.subject_id(subject);
+        let this = cx.weak_entity();
+        let source = move |cx: &App| {
+            let this = this.upgrade()?;
+            let this = this.read(cx);
+            if this.subject_id(subject) != id {
+                return None;
+            }
+            let picture = match subject {
+                Subject::Model => this.picture_file(cx),
+                Subject::Radio => None,
+            };
+            Some((this.make_report(subject, cx)?, picture))
         };
-        let folder = dirs::document_dir().or_else(dirs::home_dir);
-        let chosen =
-            cx.prompt_for_new_path(&folder.unwrap_or_default(), Some(&report.file_name("pdf")));
         cx.spawn(async move |this, cx| {
-            let chosen = chosen.await;
-            let _ = this.update(cx, |this, cx| match chosen {
-                Ok(Ok(Some(file))) => this.write_report(report, Target::File(file), cx),
-                Ok(Err(error)) => this.report_failed(&error.to_string(), cx),
-                _ => {}
-            });
+            let opened = cx.update(|cx| report_window::open(source, cx)).await;
+            if let Err(error) = opened {
+                let _ = this.update(cx, |this, cx| {
+                    this.notice = Some(format!("The window couldn't be opened: {error:#}").into());
+                    cx.notify();
+                });
+            }
         })
         .detach();
-    }
-
-    fn print_report(&mut self, subject: Subject, cx: &mut Context<Self>) {
-        if let Some(report) = self.make_report(subject, cx) {
-            let folder = cx.global::<Places>().prints.clone();
-            self.write_report(report, Target::Print(folder), cx);
-        }
-    }
-
-    fn write_report(&mut self, report: Report, target: Target, cx: &mut Context<Self>) {
-        let paper = cx.global::<Preferences>().paper;
-        let is_print = matches!(target, Target::Print(_));
-        let work = cx.background_spawn(async move { reports::write(&report, paper, target) });
-        // An earlier one goes on, as its file was asked for too.
-        let earlier = self.report.take();
-        self.report = Some(cx.spawn(async move |this, cx| {
-            if let Some(earlier) = earlier {
-                earlier.await;
-            }
-            let written = work.await;
-            let _ = this.update(cx, |this, cx| {
-                this.report = None;
-                match written {
-                    // GPUI can't print, but whatever shows PDF files can.
-                    Ok(file) if is_print => cx.open_with_system(&file),
-                    Ok(_) => {}
-                    Err(error) => this.report_failed(&error, cx),
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
-    fn report_failed(&mut self, error: &str, cx: &mut Context<Self>) {
-        self.notice = Some(format!("The report couldn't be made: {error}").into());
-        cx.notify();
     }
 
     /// The open model's name, with the card's other models to choose from.
@@ -3548,6 +3516,7 @@ pub fn sentence(error: &impl std::fmt::Display) -> SharedString {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::report_window::ReportWindow;
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point};
     use tx_workshop_model::{
         Amount, Limit, MixEdit, ModelOrder, OutputEdit, PageChoice, ScreenEdit, ScreenLayout,
@@ -4232,35 +4201,72 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    async fn saves_and_prints_reports(cx: &mut TestAppContext) {
+    async fn shows_saves_and_prints_reports(cx: &mut TestAppContext) {
+        let place = crate::session::tests::own_folder();
+        cx.update(|cx| cx.set_global(Places::in_folder(&place)));
         let card = TestCard::new();
         let (main, cx) = open(&card, cx);
         set_first_weight(&main, 35, cx);
-        let chosen = card.folder.join("My model");
-        main.update(cx, |main, cx| main.save_report(Subject::Model, cx));
-        cx.simulate_new_path_selection(|_| Some(chosen.clone()));
+        main.update(cx, |main, cx| main.show_report(Subject::Model, cx));
         cx.run_until_parked();
+        let window = |cx: &mut VisualTestContext| {
+            let window = cx.update(|_, cx| crate::app::window_with::<ReportWindow>(cx));
+            window.expect("a window with the report")
+        };
+        let window = window(cx);
+        let mut own = VisualTestContext::from_window(window.into(), cx);
+        let own = &mut own;
+        let root = window.root(own).unwrap();
+        let view = root.read_with(own, |root, _| root.view().clone());
+        let view = view.downcast::<ReportWindow>().unwrap();
+        let pages = view.read_with(own, |view, _| view.pages_shown());
+        assert!(pages.0 > 0 && pages.1 > 0, "{pages:?}");
+        assert!(own.debug_bounds("report-page-0").is_some());
+        assert!(view.read_with(own, |view, _| view.says("35%")));
+
+        // The choices make other pages, and are kept.
+        click("report-colour-Green", own);
+        click("report-section-Mixes", own);
+        own.run_until_parked();
+        let look = own.update(|_, cx| cx.global::<report_window::Look>().clone());
+        assert_eq!(look.choices.colour, tx_workshop_report::Colour::NAMED[1].1);
+        assert!(look.choices.left_out.contains("Mixes"));
+        let kept = std::fs::read_to_string(place.join("report.txt")).unwrap();
+        assert!(kept.contains("leave-out Mixes"), "{kept}");
+
+        let chosen = card.folder.join("My model");
+        click("save-pdf", own);
+        own.simulate_new_path_selection(|_| Some(chosen.clone()));
+        own.run_until_parked();
         let is_pdf = |file: &Path| std::fs::read(file).unwrap().starts_with(b"%PDF");
         assert!(is_pdf(&chosen.with_extension("pdf")));
 
-        cx.update(|_, cx| cx.global_mut::<Places>().prints = card.folder.join("print"));
-        main.update(cx, |main, cx| main.print_report(Subject::Radio, cx));
-        cx.run_until_parked();
-        assert!(main.read_with(cx, |main, _| main.report.is_none() && main.notice.is_none()));
-        let printed = std::fs::read_dir(card.folder.join("print/1")).unwrap();
-        assert!(is_pdf(&printed.flatten().next().unwrap().path()));
+        let style = card.folder.join("own.css");
+        std::fs::write(&style, "h1 { color: teal; }").unwrap();
+        own.update(|_, cx| cx.global_mut::<report_window::Look>().style = Some(style.clone()));
+        click("save-web-page", own);
+        own.simulate_new_path_selection(|_| Some(chosen.clone()));
+        own.run_until_parked();
+        let page = std::fs::read_to_string(chosen.with_extension("html")).unwrap();
+        assert!(page.contains("color: teal") && page.contains("Glider"));
+        std::fs::remove_file(style).unwrap();
+        click("save-web-page", own);
+        own.simulate_new_path_selection(|_| Some(card.folder.join("other")));
+        own.run_until_parked();
+        let error = view.read_with(own, |view, _| view.error_text()).unwrap();
+        assert!(error.contains("the style sheet can't be read"), "{error}");
+        assert!(!card.folder.join("other.html").exists());
 
-        let missing = card.folder.join("not there/report.pdf");
-        main.update(cx, |main, cx| {
-            let report = main.make_report(Subject::Radio, cx).unwrap();
-            main.write_report(report, Target::File(missing), cx);
-        });
-        cx.run_until_parked();
-        let notice = main.read_with(cx, |main, _| main.notice.clone()).unwrap();
-        assert!(
-            notice.starts_with("The report couldn't be made"),
-            "{notice}"
-        );
+        // The same window shows another report.
+        main.update(own, |main, cx| main.show_report(Subject::Radio, cx));
+        own.run_until_parked();
+        assert_eq!(view.read_with(own, |view, _| view.error_text()), None);
+        assert!(!view.read_with(own, |view, _| view.says("35%")));
+        click("print-report", own);
+        own.run_until_parked();
+        let printed = std::fs::read_dir(place.join("print/1")).unwrap();
+        assert!(is_pdf(&printed.flatten().next().unwrap().path()));
+        std::fs::remove_dir_all(place).unwrap();
     }
 
     #[gpui::test]
