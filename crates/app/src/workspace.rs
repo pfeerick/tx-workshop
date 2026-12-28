@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Mutex, PoisonError};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, IntoElement, ParentElement,
@@ -291,6 +292,8 @@ struct Open {
     models: CardModels,
     /// The model that is selected on the radio.
     selected: Option<String>,
+    /// Whether that one isn't there.
+    lacks_selected: bool,
     /// The model that the person chose, if it isn't that one.
     chosen: Option<String>,
     /// The open model, or why it couldn't be read.
@@ -319,6 +322,8 @@ struct Contents {
     radio: RadioFile,
     settings: RadioSettings,
     model: Result<Model, Error>,
+    /// Whether the model that is selected on the radio isn't there.
+    lacks_selected: bool,
 }
 
 impl Contents {
@@ -334,6 +339,8 @@ impl Contents {
             .ok_or(Error::NoSelectedModel)
             .and_then(|file| card.model_path(file))
             .and_then(Model::open);
+        let selected = selected.and_then(|file| card.model_path(file).ok());
+        let lacks_selected = !selected.is_some_and(|path| path.exists());
         let mut models = CardModels::read(&card, &settings);
         models.is_etx = is_etx;
         Ok(Contents {
@@ -348,22 +355,31 @@ impl Contents {
             radio,
             settings,
             model,
+            lacks_selected,
         })
     }
 }
 
 impl Contents {
-    /// Opens an `.etx` file, with the first model if it doesn't have the
-    /// selected one. Also says what isn't in it.
+    /// Reads the card to open it. That is with its first model if the person chose
+    /// none and the selected one isn't there.
+    fn open(folder: PathBuf, chosen: Option<String>, is_etx: bool) -> Result<Contents, Error> {
+        let is_chosen = chosen.is_some();
+        let contents = Contents::read(folder.clone(), chosen, is_etx)?;
+        match contents.models.list.models.first() {
+            Some(first) if contents.lacks_selected && !is_chosen => {
+                Contents::read(folder, Some(first.file.clone()), is_etx)
+            }
+            _ => Ok(contents),
+        }
+    }
+
+    /// Opens an `.etx` file. Also says what isn't in it.
     fn open_file(path: PathBuf, work: &Path) -> Result<(Contents, Option<Differences>), EtxError> {
         let file = EtxFile::open(path, work)?;
         let folder = file.card().folder().to_owned();
-        let mut contents = Contents::read(folder.clone(), None, true)?;
-        if contents.model.is_err()
-            && let Some(first) = contents.models.list.models.first()
-        {
-            contents = Contents::read(folder, Some(first.file.clone()), true)?;
-        }
+        hide_folder(&folder);
+        let mut contents = Contents::open(folder, None, true)?;
         let differences = Differences::of(&file)?;
         contents.file = Some(file);
         Ok((contents, differences))
@@ -1678,7 +1694,7 @@ impl MainWindow {
         };
         let before = self.edited(cx);
         let is_etx = self.is_etx(&folder);
-        let read = cx.background_spawn(async move { Contents::read(folder, model, is_etx) });
+        let read = cx.background_spawn(async move { Contents::open(folder, model, is_etx) });
         cx.spawn_in(window, async move |this, cx| {
             let contents = read.await;
             this.update_in(cx, |this, window, cx| {
@@ -1845,6 +1861,7 @@ impl MainWindow {
             board: contents.settings.board().map(str::to_owned),
             models: contents.models,
             selected: contents.settings.selected_model().map(str::to_owned),
+            lacks_selected: contents.lacks_selected,
             chosen: contents.chosen,
             settings_page: cx.new(|cx| SectionPage::of_radio(&radio, saving.clone(), window, cx)),
             list_settings: cx
@@ -1926,6 +1943,7 @@ impl MainWindow {
         let Some(open) = &mut self.open else { return };
         open.models = contents.models.clone();
         open.selected = contents.settings.selected_model().map(str::to_owned);
+        open.lacks_selected = contents.lacks_selected;
         labels::still_there(&mut self.ticked_labels, &open.models);
         let models = open.models.list.models.clone();
         (open.compare).update(cx, |compare, cx| compare.set_models(models, window, cx));
@@ -2997,6 +3015,7 @@ impl MainWindow {
         let label = match (&current, name.is_empty()) {
             (_, false) => name,
             (Some(file), true) => file.clone(),
+            (None, true) if open.models.list.models.is_empty() => "No models".into(),
             (None, true) => "Choose a model".into(),
         };
         let this = cx.entity().downgrade();
@@ -3064,7 +3083,112 @@ impl MainWindow {
         self.open_model(file, window, cx);
     }
 
-    fn banner(&self, text: SharedString, cx: &App) -> impl IntoElement {
+    /// What is open, in words.
+    fn place(open: &Open) -> &'static str {
+        match open.file.is_some() {
+            true => "this file",
+            false => "this card",
+        }
+    }
+
+    /// Stands in for a screen that needs a model.
+    fn without_model(
+        &self,
+        open: &Open,
+        error: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let place = Self::place(open);
+        let is_empty = open.models.list.models.is_empty();
+        let (title, text) = if is_empty {
+            (
+                format!("There are no models in {place}."),
+                "The radio's settings are there. You can make a model, too.".into(),
+            )
+        } else if open.file(cx).is_none() {
+            (
+                "This model isn't there any more.".to_owned(),
+                format!("There are other models in {place}.").into(),
+            )
+        } else {
+            ("This model can't be shown.".to_owned(), error.clone())
+        };
+        let button = |id: &'static str, label: &'static str| {
+            let button = Button::new(id).small().label(label);
+            button.debug_selector(move || id.into())
+        };
+        v_flex()
+            .p_6()
+            .gap_3()
+            .items_start()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .debug_selector(|| "without-model".into())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(div().text_color(cx.theme().muted_foreground).child(text)),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .when(is_empty, |line| {
+                        line.child(button("make-first-model", "New model…").primary().on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.show_screen(Screen::Models, window, cx);
+                                this.model_action(Action::New, window, cx);
+                            }),
+                        ))
+                    })
+                    .child(
+                        button("to-models", "Manage models")
+                            .outline()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_screen(Screen::Models, window, cx)
+                            })),
+                    )
+                    .child(button("to-settings", "Radio settings").outline().on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.show_screen(Screen::Settings, window, cx);
+                        }),
+                    )),
+            )
+    }
+
+    /// Says that the radio's selected model isn't there, and offers to select the
+    /// open one.
+    fn selected_is_missing(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let open = self.open.as_ref().filter(|open| open.lacks_selected)?;
+        let file = open.file(cx)?;
+        // Another one may be selected already, but not saved.
+        let next = open.radio.read(cx).settings().selected_model();
+        if next != open.selected.as_deref() {
+            return None;
+        }
+        let name = open.model.as_ref().ok()?.document.read(cx).model().name();
+        let name = if name.is_empty() { file.clone() } else { name };
+        let place = Self::place(open);
+        let text = match &open.selected {
+            Some(selected) => format!(
+                "The radio's selected model, {selected}, isn't in {place}. You see {name} instead."
+            ),
+            None => format!("No model is selected in {place}. You see {name}."),
+        };
+        let button = Button::new("select-open")
+            .small()
+            .outline()
+            .label(format!("Select {name}"))
+            .debug_selector(|| "select-open".into())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.model_action(Action::Select(file.clone()), window, cx);
+            }));
+        Some(self.banner(text.into(), cx).child(button))
+    }
+
+    fn banner(&self, text: SharedString, cx: &App) -> gpui::Div {
         h_flex()
             .flex_none()
             .gap_2()
@@ -3242,14 +3366,21 @@ impl Open {
         models
     }
 
-    /// The open model's file name, even if it can't be read.
+    /// The open model's file name, even if it can't be read. `None` if there is no
+    /// such file.
     fn file(&self, cx: &App) -> Option<String> {
         match &self.model {
             Ok(model) => {
                 let file = model.document.read(cx).model().path().file_name()?;
                 Some(file.to_string_lossy().into_owned())
             }
-            Err(_) => self.chosen.clone().or(self.selected.clone()),
+            Err(_) => {
+                let file = self.chosen.as_ref().or(self.selected.as_ref())?;
+                let mut models = self.models.list.models.iter();
+                models
+                    .any(|entry| entry.file == *file)
+                    .then(|| file.clone())
+            }
         }
     }
 }
@@ -3362,17 +3493,7 @@ impl Render for MainWindow {
                     Some(table) => table.view(),
                     None => div().into_any_element(),
                 },
-                Err(error) => v_flex()
-                    .p_6()
-                    .gap_1()
-                    .child("This model can't be shown.")
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(error.clone()),
-                    )
-                    .into_any_element(),
+                Err(error) => self.without_model(open, error, cx).into_any_element(),
             },
         };
         let is_open = self.open.is_some();
@@ -3385,6 +3506,7 @@ impl Render for MainWindow {
             .text_color(cx.theme().foreground)
             .when(is_open, |window| window.child(self.toolbar(cx)))
             .children(banners.into_iter().map(|text| self.banner(text, cx)))
+            .children(self.selected_is_missing(cx))
             .children(self.without_settings.clone().map(|folder| {
                 h_flex()
                     .flex_none()
@@ -3503,9 +3625,33 @@ fn stay_open(_: &ClickEvent, _: &mut Window, _: &mut App) -> bool {
     false
 }
 
+/// The working folders of `.etx` files. They say nothing to a person.
+static HIDDEN_FOLDERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Leaves a folder out of messages, so that they name a file as it is in the
+/// `.etx` file.
+fn hide_folder(folder: &Path) {
+    let start = format!("{}{}", folder.display(), std::path::MAIN_SEPARATOR);
+    let mut hidden = HIDDEN_FOLDERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if !hidden.contains(&start) {
+        hidden.push(start);
+    }
+}
+
+fn without_hidden_folders(text: String) -> String {
+    let hidden = HIDDEN_FOLDERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    hidden
+        .iter()
+        .fold(text, |text, folder| text.replace(folder, ""))
+}
+
 /// An error as a sentence of its own.
 pub fn sentence(error: &impl std::fmt::Display) -> SharedString {
-    let text = error.to_string();
+    let text = without_hidden_folders(error.to_string());
     let mut letters = text.chars();
     let Some(first) = letters.next() else {
         return "Something went wrong.".into();
@@ -5965,6 +6111,78 @@ pub(crate) mod tests {
         cx.run_until_parked();
         assert!(main.read_with(cx, |main, _| main.etx().is_none()));
         assert_eq!(weights(&main, cx)[0], "40%");
+    }
+
+    #[gpui::test]
+    async fn opens_an_etx_file_without_models(cx: &mut TestAppContext) {
+        let place = crate::session::tests::own_folder();
+        cx.update(|cx| cx.set_global(Places::in_folder(&place)));
+        let card = TestCard::new();
+        std::fs::write(card.folder.join("MODELS/labels.yml"), "Labels: {}\n").unwrap();
+        std::fs::remove_file(card.folder.join("MODELS/model1.yml")).unwrap();
+        card.change_radio("model1.yml", "model34.yml");
+        let path = place.join("Empty.etx");
+        let from = Card::open(&card.folder).unwrap();
+        let mut file = EtxFile::of_card(&from, &place.join("made")).unwrap();
+        file.save_as(&path).unwrap();
+
+        for is_etx in [true, false] {
+            let (main, cx) = start(cx);
+            open_path(&main, if is_etx { &path } else { &card.folder }, cx);
+            assert_eq!(main.read_with(cx, |main, _| main.error.clone()), None);
+            // Every screen can be shown, and so can the radio's report.
+            for (screen, _) in SCREENS.iter().flat_map(|(_, all)| all.iter()) {
+                let selector: &'static str = format!("screen-{screen}").leak();
+                if cx.debug_bounds(selector).is_some() {
+                    click(selector, cx);
+                }
+            }
+            main.read_with(cx, |main, cx| {
+                assert!(main.make_report(Subject::Model, cx).is_none());
+                assert!(main.make_report(Subject::Radio, cx).is_some());
+                let open = main.open.as_ref().unwrap();
+                assert_eq!(open.file(cx), None);
+                let error = open.model.as_ref().err().unwrap();
+                let place = place.display().to_string();
+                assert!(!is_etx || !error.contains(&place), "{error}");
+            });
+            show(&main, Screen::Mixes, cx);
+            assert!(cx.debug_bounds("without-model").is_some());
+            assert!(cx.debug_bounds("select-open").is_none());
+
+            click("make-first-model", cx);
+            type_in("model-name", "Jet", cx);
+            click("make-model", cx);
+            assert_eq!(open_file(&main, cx), "model1.yml");
+            assert!(cx.debug_bounds("without-model").is_none());
+            // The radio's settings still name the other one.
+            click("select-open", cx);
+            cx.simulate_prompt_answer("Change");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("select-open").is_none());
+            let next = main.read_with(cx, |main, cx| {
+                let radio = main.open.as_ref().unwrap().radio.read(cx);
+                radio.settings().selected_model().map(str::to_owned)
+            });
+            assert_eq!(next.as_deref(), Some("model1.yml"));
+        }
+        std::fs::remove_dir_all(place).unwrap();
+    }
+
+    #[gpui::test]
+    async fn shows_another_model_if_the_selected_one_is_missing(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.add_model("model2.yml", "Wing");
+        std::fs::remove_file(card.folder.join("MODELS/model1.yml")).unwrap();
+        let (main, cx) = open(&card, cx);
+        assert_eq!(open_file(&main, cx), "model2.yml");
+        assert!(cx.debug_bounds("select-open").is_some());
+        // The card gets it back.
+        card.write(&card.model_text("Glider"));
+        main.update_in(cx, |main, window, cx| main.look_for_changes(window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("select-open").is_none());
+        assert_eq!(open_file(&main, cx), "model2.yml");
     }
 
     #[gpui::test]
