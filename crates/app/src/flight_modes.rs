@@ -128,6 +128,7 @@ fn form(document: &Document, number: u8) -> Layout {
     let mut rows = vec![first];
     rows.extend(form::side_by_side(trims, 2));
     Layout {
+        picture: None,
         conflict: None,
         rows,
         notes: vec![
