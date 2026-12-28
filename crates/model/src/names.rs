@@ -352,10 +352,11 @@ impl Source {
     }
 
     fn label_with(&self, radio: &RadioType, renumber: impl Fn(Numbered, u32) -> u32) -> String {
-        let place = |what, number: u8| renumber(what, u32::from(number));
+        // Damaged files can have the highest number that there is.
+        let after = |number: &u8| u32::from(*number) + 1;
         let name = match &self.kind {
             SourceKind::None => "---".to_owned(),
-            SourceKind::Input(n) => format!("I{:02}", place(Numbered::Input, n + 1)),
+            SourceKind::Input(n) => format!("I{:02}", renumber(Numbered::Input, after(n))),
             SourceKind::Stick(stick) => stick.code().to_owned(),
             SourceKind::Knob(knob) => {
                 let label = (radio.knob(*knob)).map_or(knob.code(), |place| place.label);
@@ -367,27 +368,29 @@ impl Source {
                     false => label.to_owned(),
                 }
             }
-            SourceKind::Trainer(n) => format!("TR{}", n + 1),
+            SourceKind::Trainer(n) => format!("TR{}", after(n)),
             SourceKind::ButtonGroup => "GR1".to_owned(),
             SourceKind::Trim(n) => match trimmed_stick(radio.sticks, *n) {
                 Some(stick) => format!("Trim {}", stick.code()),
                 None => format!("Trim T{n}"),
             },
-            SourceKind::Channel(n) => format!("CH{}", n + 1),
+            SourceKind::Channel(n) => format!("CH{}", after(n)),
             SourceKind::GlobalVariable(n) => {
-                format!("GV{}", place(Numbered::GlobalVariable, n + 1))
+                format!("GV{}", renumber(Numbered::GlobalVariable, after(n)))
             }
-            SourceKind::LogicalSwitch(n) => format!("L{:02}", place(Numbered::LogicalSwitch, *n)),
-            SourceKind::Timer(n) => format!("Tmr{}", place(Numbered::Timer, *n)),
+            SourceKind::LogicalSwitch(n) => {
+                format!("L{:02}", renumber(Numbered::LogicalSwitch, (*n).into()))
+            }
+            SourceKind::Timer(n) => format!("Tmr{}", renumber(Numbered::Timer, (*n).into())),
             SourceKind::Battery => "Batt".to_owned(),
             SourceKind::Clock => "Time".to_owned(),
             SourceKind::Telemetry { sensor, reading } => {
-                let sensor = place(Numbered::Sensor, sensor + 1);
+                let sensor = renumber(Numbered::Sensor, after(sensor));
                 format!("Sensor {sensor}{}", reading.sign())
             }
             // As on radios without colour, for a script that isn't there.
             SourceKind::ScriptOutput { script, output } => {
-                let script = place(Numbered::Script, script + 1);
+                let script = renumber(Numbered::Script, after(script));
                 format!("LUA{script}{}", char::from(b'a' + output))
             }
             SourceKind::Min
@@ -1064,6 +1067,22 @@ fn is_writable_name(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::radios::{Hardware, OtherSettings};
+
+    #[test]
+    fn numbers_of_damaged_files_have_a_label() {
+        let radio = RadioType::for_board("tx16smk3").unwrap();
+        let sensor = SourceKind::Telemetry {
+            sensor: u8::MAX,
+            reading: Reading::Now,
+        };
+        let label = |kind: SourceKind| {
+            let inverted = false;
+            Source { kind, inverted }.label(radio)
+        };
+        assert_eq!(label(SourceKind::Input(u8::MAX)), "I256");
+        assert_eq!(label(SourceKind::Channel(u8::MAX)), "CH256");
+        assert_eq!(label(sensor), "Sensor 256");
+    }
 
     #[test]
     fn source_names_survive_a_round_trip() {
