@@ -130,14 +130,11 @@ fn compare(
         {
             continue;
         }
-        let (before, after) = match setting.is_private() {
-            true => ("(private)", "(another)"),
-            false => (&*setting.value, after.unwrap_or_default()),
-        };
         differences.push(RadioDifference {
             label: setting.label.clone(),
-            before: before.to_owned(),
-            after: after.to_owned(),
+            before: setting.value.clone(),
+            after: after.unwrap_or_default().to_owned(),
+            is_private: setting.is_private(),
         });
     }
     if !differences.is_empty() {

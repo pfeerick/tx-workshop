@@ -74,22 +74,25 @@ pub struct Setting {
 impl Setting {
     /// Whether the value can identify a person. Keep it out of logs.
     pub fn is_private(&self) -> bool {
-        PRIVATE.contains(&self.key.as_str())
+        is_private(&self.path)
     }
 }
 
-/// Leaves out values that can identify a person. They can't be changed, so they
-/// have no control.
+pub(crate) fn is_private(path: &[String]) -> bool {
+    path.first()
+        .is_some_and(|key| PRIVATE.contains(&key.as_str()))
+}
+
+/// Leaves out values that can identify a person.
 impl fmt::Debug for Setting {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let value = if self.is_private() {
-            "(private)"
-        } else {
-            &self.value
-        };
-        f.debug_struct("Setting")
-            .field("key", &self.key)
-            .field("value", &value)
+        let mut debug = f.debug_struct("Setting");
+        debug.field("key", &self.key);
+        if self.is_private() {
+            return debug.finish_non_exhaustive();
+        }
+        debug
+            .field("value", &self.value)
             .field("control", &self.control)
             .field("children", &self.children)
             .finish()

@@ -18,6 +18,7 @@ use crate::text::{Line, Node, find};
 
 /// Longest name of a switch, knob or stick.
 pub(crate) const CONTROL_NAME_BYTES: usize = 3;
+pub(crate) const OWNER_ID: &str = "ownerRegistrationID";
 /// The settings that say which model a radio starts with. It has one of them.
 pub(crate) const SELECTED_MODEL: [&str; 2] = ["currModelFilename", MODEL_NUMBER];
 /// How many favourites the quick menu has room for.
@@ -353,11 +354,7 @@ const LIGHT_SENSOR: &str = "LIGHT";
 
 /// Whether the settings say that this switch or knob isn't there.
 fn is_none(file: &File, list: &str, entry: &str) -> bool {
-    let kind = match file.text(&[list, entry, "type"]) {
-        Some(kind) => kind,
-        None => usual(file, list, entry, "type"),
-    };
-    kind.eq_ignore_ascii_case("none")
+    text_or_usual(file, [list, entry, "type"]).eq_ignore_ascii_case("none")
 }
 
 const THEME: Kind = Listed(|file, path| {
@@ -597,7 +594,11 @@ const GROUPS: &[(&str, &str, Contents)] = &[
                     Screen::Colour(..) => Scale::plain(0, 255, RadioUnit::None),
                 }),
             ),
-            ("backlightColor", "Color", AS_WRITTEN),
+            (
+                "backlightColor",
+                "Color",
+                Number(|_| Scale::plain(0, 20, RadioUnit::None)),
+            ),
             ("backlightSrc", "Control", SOURCE),
             ("keysBacklight", "Keys backlight", OnOff),
             ("alarmsFlash", "Alarm", OnOff),
@@ -742,7 +743,7 @@ const GROUPS: &[(&str, &str, Contents)] = &[
                 Number(|_| Scale::plain(0, 255, RadioUnit::Minutes)),
             ),
             ("disablePwrOnOffHaptic", "Power ON/OFF Haptic", OffOn),
-            ("ownerRegistrationID", "Owner ID", AS_WRITTEN),
+            (OWNER_ID, "Owner ID", Name(8)),
             (
                 "countryCode",
                 "Country code",
@@ -800,11 +801,6 @@ const GROUPS: &[(&str, &str, Contents)] = &[
                     ("KEYS_ONLY", "Keys only"),
                     ("SWITCHABLE", "Switchable"),
                 ]),
-            ),
-            (
-                "invertLCD",
-                "Swap black and white",
-                Shown(|_, v| on_or_off(v)),
             ),
             (
                 "templateSetup",
@@ -873,7 +869,11 @@ const GROUPS: &[(&str, &str, Contents)] = &[
                     Scale::plain(start + 1, 160, VOLTS)
                 }),
             ),
-            ("txVoltageCalibration", "Battery calibration", AS_WRITTEN),
+            (
+                "txVoltageCalibration",
+                "Battery calibration",
+                Number(|_| Scale::plain(-127, 127, RadioUnit::None)),
+            ),
             ("disableRtcWarning", "Check RTC voltage", OffOn),
             ("noJitterFilter", "ADC filter", OffOn),
             ("audioMuteEnable", "Mute if no sound", OnOff),
@@ -948,7 +948,7 @@ const GROUPS: &[(&str, &str, Contents)] = &[
                     modes
                 }),
             ),
-            ("bluetoothName", "Name", AS_WRITTEN),
+            ("bluetoothName", "Name", Name(10)),
         ]),
     ),
     (HARDWARE, "Serial port", Inside(&["serialPort"], any)),
@@ -1000,6 +1000,11 @@ const GROUPS: &[(&str, &str, Contents)] = &[
         Inside(&["switchConfig"], is_button),
     ),
     (
+        HARDWARE,
+        "Screen",
+        Settings(&[("invertLCD", "Invert", OnOff)]),
+    ),
+    (
         "Other",
         "Other",
         Settings(&[
@@ -1015,14 +1020,6 @@ const GROUPS: &[(&str, &str, Contents)] = &[
     // The radio measures these itself.
     (NOT_SHOWN, "Calibration", Inside(&["calib"], any)),
 ];
-
-fn on_or_off(text: &str) -> Option<String> {
-    match text {
-        "0" => Some("Off".to_owned()),
-        "1" => Some("On".to_owned()),
-        _ => None,
-    }
-}
 
 fn duration(text: &str) -> Option<String> {
     let seconds = text
@@ -1047,7 +1044,9 @@ fn is_offered(file: &File, key: &str) -> bool {
         }
         "trainerTipOnly" => radio.has_trainer_lead(),
         "keysBacklight" => radio.has_key_lights(),
-        "contrast" => !radio.has_colour_screen,
+        "contrast" | "invertLCD" => !radio.has_colour_screen,
+        "backlightColor" => radio.has_backlight_colours(),
+        OWNER_ID => radio.has_owner_id(),
         "selectedTheme" => radio.has_colour_screen,
         // Some have both, and go by the file's name.
         MODEL_NUMBER => !has("currModelFilename"),
@@ -1069,6 +1068,21 @@ fn is_offered(file: &File, key: &str) -> bool {
     }
 }
 
+/// The same for a setting of an entry in a list, which can depend on the others.
+fn is_offered_inside(file: &File, list: &str, entry: &str, key: &str) -> bool {
+    let kind = || text_or_usual(file, [list, entry, "type"]);
+    match (list, key) {
+        ("serialPort", "power") => file.radio.switches_port_power() && entry != "VCP",
+        ("potsConfig", "inv") => kind() != KnobType::SixPositions.code(),
+        // The radio leaves this out for a button that is turned off or has to be held.
+        ("switchConfig", "start") => {
+            let without = [SwitchType::None, SwitchType::Toggle].map(SwitchType::code);
+            !without.contains(&&*kind())
+        }
+        _ => true,
+    }
+}
+
 /// What to tell a person before they change a setting.
 fn caution(path: &[&str]) -> Option<&'static str> {
     Some(match path {
@@ -1084,6 +1098,14 @@ fn caution(path: &[&str]) -> Option<&'static str> {
              the module."
         }
         ["countryCode"] => "It must match where you fly.",
+        [OWNER_ID] => {
+            "FrSky ACCESS receivers are registered with this ID. Write the old one down before you \
+             change it: receivers that are registered already may need it."
+        }
+        ["txVoltageCalibration"] => {
+            "Set it on the radio if you can, because that shows the voltage. With a wrong value, \
+             the radio warns of a low battery too early or too late."
+        }
         ["currModelFilename" | MODEL_NUMBER] => {
             "The radio starts with this model. Check that it is the one you want before you fly."
         }
@@ -1335,10 +1357,11 @@ fn port_modes(file: &File, path: &[&str]) -> Vec<RadioChoice> {
 }
 
 /// The entries that the radio itself has in a list, by their names in the file.
-fn entries(radio: &RadioType, list: &[&str]) -> Vec<String> {
+/// `None` for anything else than such a list.
+fn known_entries(radio: &RadioType, list: &[&str]) -> Option<Vec<String>> {
     let numbers = |count: usize| (0..count).map(|number| number.to_string()).collect();
     let flex = (1..=radio.flex_switches).map(|number| format!("FL{number}"));
-    match list {
+    Some(match list {
         ["switchConfig"] => {
             let switches = SwitchLetter::ALL.into_iter();
             let switches = switches.filter(|letter| radio.has_switch(*letter));
@@ -1358,9 +1381,14 @@ fn entries(radio: &RadioType, list: &[&str]) -> Vec<String> {
             .map(|(number, _)| (*number).to_owned())
             .collect(),
         ["qmFavorites"] if radio.has_colour_screen => numbers(FAVOURITES),
+        ["qmFavorites"] => Vec::new(),
         ["sticksConfig"] | ["trainer", "mix"] => numbers(radio.sticks.len()),
-        _ => Vec::new(),
-    }
+        _ => return None,
+    })
+}
+
+fn entries(radio: &RadioType, list: &[&str]) -> Vec<String> {
+    known_entries(radio, list).unwrap_or_default()
 }
 
 /// The settings of an entry in a list, in the order of the file.
@@ -1574,7 +1602,7 @@ impl Fields<'_> {
                 }
             }
         }
-        let known = entries(self.file.radio, path);
+        let known = known_entries(self.file.radio, path);
         let settings = keys.into_iter().map(|(key, node)| {
             let below: Vec<_> = path.iter().copied().chain([key.as_str()]).collect();
             let field = own.iter().find(|(own, ..)| *own == key);
@@ -1592,7 +1620,7 @@ impl Fields<'_> {
                     path: below.iter().map(|key| (*key).to_owned()).collect(),
                     control: None,
                     caution: None,
-                    is_on_radio: known.is_empty() || known.contains(&key),
+                    is_on_radio: known.as_ref().is_none_or(|known| known.contains(&key)),
                     key,
                 },
             }
@@ -1609,17 +1637,11 @@ impl Fields<'_> {
             Some(node) => node.text(file.lines),
             None => usual(file, list, entry, key),
         };
-        let is_there = !is_none(file, list, entry);
+        let is_on_radio = is_offered_inside(file, list, entry, key);
         let is_offered = (self.can_edit)(list)
-            && match (*list, *key) {
-                ("serialPort", "power") => file.radio.switches_port_power() && *entry != "VCP",
-                ("potsConfig", "inv") => {
-                    let kind = file.text(&[list, entry, "type"]);
-                    is_there && kind.as_deref() != Some("multipos_switch")
-                }
-                ("switchConfig" | "potsConfig", "name" | "start") => is_there,
-                _ => true,
-            }
+            && is_on_radio
+            // The radio leaves out a knob without a type, with its name.
+            && (*list != "potsConfig" || *key == "type" || !is_none(file, list, entry))
             && match self.which {
                 Which::InFile => true,
                 Which::All => entries(file.radio, &path[..path.len() - 2])
@@ -1635,7 +1657,7 @@ impl Fields<'_> {
             path: path.iter().map(|key| (*key).to_owned()).collect(),
             caution: control.as_ref().and_then(|_| caution(path)),
             control,
-            is_on_radio: true,
+            is_on_radio,
         }
     }
 }

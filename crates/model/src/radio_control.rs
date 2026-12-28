@@ -65,7 +65,8 @@ impl RadioControl {
                 "the radio doesn't offer this number",
             ),
             (RadioControl::Text { max_bytes, .. }, RadioValue::Text(text)) => {
-                let error = "a name can have up to 3 unaccented letters, digits and symbols";
+                let error = "this can only have unaccented letters, digits and symbols, and no more \
+                             than the radio has room for";
                 return check_name(text, *max_bytes, error);
             }
             _ => (false, "not a value for this setting"),
