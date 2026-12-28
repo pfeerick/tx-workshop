@@ -84,7 +84,7 @@ impl fmt::Debug for Part {
 /// The radio has to start again before the parts that follow. After that, other
 /// memory can be written.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Restart {
+pub(crate) struct Restart {
     /// Where these bytes go in the working memory first. They tell the program
     /// that starts then what to do.
     pub address: u32,
@@ -95,7 +95,7 @@ pub struct Restart {
 
 /// What writing a file consists of, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step<'a> {
+pub(crate) enum Step<'a> {
     Write(&'a Part),
     Restart(&'a Restart),
 }
@@ -127,8 +127,8 @@ impl fmt::Debug for FirmwareFile {
 }
 
 impl FirmwareFile {
-    /// Reads a `.bin` or `.uf2` file, whatever its name is. This doesn't say
-    /// whether it suits a radio.
+    /// Reads a `.bin` or `.uf2` file, whatever its name is.
+    /// [`Firmware::check`](crate::Firmware::check) says whether it suits a radio.
     pub fn open(file: Vec<u8>) -> Result<FirmwareFile, BadFile> {
         if file.is_empty() {
             return Err(BadFile::Empty);
@@ -152,7 +152,7 @@ impl FirmwareFile {
     }
 
     /// Firmware that was read from one place in a radio's memory.
-    pub fn from_radio(address: u32, bytes: Vec<u8>) -> FirmwareFile {
+    pub(crate) fn from_radio(address: u32, bytes: Vec<u8>) -> FirmwareFile {
         FirmwareFile::from_memory(Some(address), bytes)
     }
 
@@ -275,7 +275,7 @@ impl FirmwareFile {
     }
 
     /// The parts, and the restarts between them.
-    pub fn steps(&self) -> impl Iterator<Item = Step<'_>> {
+    pub(crate) fn steps(&self) -> impl Iterator<Item = Step<'_>> {
         let mut restarts = self.restarts.iter().peekable();
         let mut parts = self.parts.iter().enumerate().peekable();
         std::iter::from_fn(move || {

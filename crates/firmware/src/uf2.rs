@@ -144,3 +144,45 @@ fn tags(mut bytes: &[u8]) -> Result<Vec<(u32, &[u8])>, &'static str> {
     }
     Ok(tags)
 }
+
+/// How many bytes for the memory EdgeTX's files have in each block.
+const PIECE: usize = 256;
+
+/// Makes a file in the way that EdgeTX's are made. Each part has its address, its
+/// bytes, and for a restart where the radio starts then. The last block of a part
+/// is filled up like erased memory.
+pub(crate) fn write(parts: &[(u32, &[u8], Option<u32>)], device: &str, version: &str) -> Vec<u8> {
+    let total: usize = parts.iter().map(|part| part.1.len().div_ceil(PIECE)).sum();
+    let mut file = Vec::with_capacity(total * BLOCK);
+    let mut index = 0u32;
+    for (start, bytes, restart) in parts {
+        for (piece, bytes) in bytes.chunks(PIECE).enumerate() {
+            let length = match restart {
+                Some(_) => bytes.len(),
+                None => PIECE,
+            };
+            let flags = HAS_TAGS | restart.map_or(0, |_| NOT_MAIN_MEMORY);
+            let address = start + (piece * PIECE) as u32;
+            let first = [FIRST_MAGIC, SECOND_MAGIC, flags, address];
+            let second = [length as u32, index, total as u32, 0];
+            let block = file.len();
+            file.extend(first.into_iter().chain(second).flat_map(u32::to_le_bytes));
+            file.extend_from_slice(bytes);
+            file.resize(block + HEADER + length, 0xff);
+            let mut tag = |kind: u32, content: &[u8]| {
+                file.extend((kind << 8 | (content.len() + 4) as u32).to_le_bytes());
+                file.extend_from_slice(content);
+                file.resize(file.len().next_multiple_of(4), 0);
+            };
+            tag(DEVICE, device.as_bytes());
+            tag(VERSION, version.as_bytes());
+            if let Some(start) = restart {
+                tag(RESTART, &start.to_le_bytes());
+            }
+            file.resize(block + DATA_END, 0);
+            file.extend(LAST_MAGIC.to_le_bytes());
+            index += 1;
+        }
+    }
+    file
+}
