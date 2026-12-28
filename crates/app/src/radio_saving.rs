@@ -3,11 +3,11 @@
 //! Saves the radio's settings to the card, and puts a copy of the file back. The
 //! view is the line above the settings that says what can be done.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Window, div, prelude::*, px,
+    App, ClickEvent, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Sizable, WindowExt,
@@ -19,8 +19,8 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{
-    Error, Overwrite, RadioBackup, RadioBackups, RadioChange, RadioFile, RadioSaveOutcome,
-    RadioType,
+    Card, Error, ModelEntry, ModelsOwnerId, Overwrite, RadioBackup, RadioBackups, RadioChange,
+    RadioFile, RadioSaveOutcome, RadioType,
 };
 use tx_workshop_simulator::WorkingCard;
 
@@ -41,7 +41,28 @@ pub enum SavingEvent {
     Written { leaving: bool },
 }
 
+/// Models that the person has seen, and the owner's ID that they chose for them.
+type ChosenId = (Vec<ModelEntry>, ModelsOwnerId);
+
+/// Why the card's file is still the same.
+enum NotSaved {
+    AsksAboutModels(Vec<ModelEntry>),
+    Failed(SharedString),
+}
+
+impl From<Error> for NotSaved {
+    fn from(error: Error) -> NotSaved {
+        match error {
+            Error::AsksAboutModels(models) => NotSaved::AsksAboutModels(models),
+            // It says itself that nothing changed.
+            Error::NotTried(_) => NotSaved::Failed(sentence(&error)),
+            error => NotSaved::Failed(format!("{} Nothing was saved.", sentence(&error)).into()),
+        }
+    }
+}
+
 pub struct RadioSaving {
+    card: PathBuf,
     radio: Entity<RadioDocument>,
     /// New settings are tried in the radio's simulator before they are saved.
     simulators: Entity<Simulators>,
@@ -179,18 +200,8 @@ pub fn choose_copy(
                             .accessibility_label(format!("Put back the copy of {}", copy.made))
                             .on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
-                                let (mut file, backups) = (file.clone(), backups.clone());
-                                let (backup, then) = (backup.clone(), then.clone());
-                                let work = cx.background_spawn(async move {
-                                    file.restore(&backup, &backups)?;
-                                    RadioFile::open(file.path())
-                                });
-                                let handle = window.window_handle();
-                                cx.spawn(async move |cx| {
-                                    let result = work.await;
-                                    handle.update(cx, |_, window, cx| then(result, window, cx))
-                                })
-                                .detach_and_log_err(cx);
+                                let (file, backups) = (file.clone(), backups.clone());
+                                put_back(file, backup.clone(), backups, then.clone(), window, cx);
                             }),
                     )
             });
@@ -223,6 +234,116 @@ pub fn choose_copy(
                         .label("Cancel")
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 ),
+            )
+    });
+}
+
+/// Puts a copy in place of the file, perhaps after a question about the models.
+fn put_back(
+    file: RadioFile,
+    backup: RadioBackup,
+    backups: RadioBackups,
+    then: impl Fn(Result<RadioFile, Error>, &mut Window, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let work = cx.background_spawn({
+        let (mut file, backup, backups) = (file.clone(), backup.clone(), backups.clone());
+        async move { file.restore(&backup, &backups).map(|()| file) }
+    });
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        let result = work.await;
+        handle.update(cx, |_, window, cx| match result {
+            Err(Error::AsksAboutModels(models)) => {
+                let go_on = move |(models, id): ChosenId, window: &mut Window, cx: &mut App| {
+                    let (mut file, then) = (file.clone(), then.clone());
+                    file.set_models_owner_id(models, id);
+                    put_back(file, backup.clone(), backups.clone(), then, window, cx);
+                };
+                ask_about_models(models, go_on, window, cx);
+            }
+            result => then(result, window, cx),
+        })
+    })
+    .detach_and_log_err(cx);
+}
+
+/// Asks which owner's ID these models get, and goes on if the person chooses one.
+fn ask_about_models(
+    models: Vec<ModelEntry>,
+    go_on: impl Fn(ChosenId, &mut Window, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let muted = cx.theme().muted_foreground;
+        let rows = models.iter().map(|model| {
+            h_flex()
+                .gap_3()
+                .py_1()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(match model.name.is_empty() {
+                    true => "No name".to_owned(),
+                    false => model.name.clone(),
+                })
+                .child(div().text_color(muted).child(model.file.clone()))
+        });
+        let rows: Vec<_> = rows.collect();
+        let choose = |id: ModelsOwnerId| {
+            let (models, go_on) = (models.clone(), go_on.clone());
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                window.close_dialog(cx);
+                go_on((models.clone(), id), window, cx);
+            }
+        };
+        dialog
+            .title("Which owner ID are these models for?")
+            .w(px(640.))
+            .overlay_closable(false)
+            .child(
+                v_flex()
+                    .gap_3()
+                    .text_sm()
+                    .child(
+                        "These models use FrSky ACCESS and have no owner ID of their own yet, so \
+                         the radio would give them its new one. A receiver that was registered \
+                         with the old one would then stop responding until you register it again.",
+                    )
+                    .child(
+                        "If you keep the old one, the app writes it into these model files. It \
+                         first makes a copy of each on this computer. Nothing has been saved yet.",
+                    )
+                    .child(
+                        v_flex()
+                            .max_h(px(320.))
+                            .overflow_y_scrollbar()
+                            .children(rows),
+                    ),
+            )
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("no-owner-id")
+                            .label("Cancel")
+                            .debug_selector(|| "no-owner-id".into())
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("new-owner-id")
+                            .outline()
+                            .label("Use the new ID")
+                            .debug_selector(|| "new-owner-id".into())
+                            .on_click(choose(ModelsOwnerId::New)),
+                    )
+                    .child(
+                        Button::new("old-owner-id")
+                            .primary()
+                            .label("Keep the old ID")
+                            .debug_selector(|| "old-owner-id".into())
+                            .on_click(choose(ModelsOwnerId::Old)),
+                    ),
             )
     });
 }
@@ -318,6 +439,7 @@ impl RadioSaving {
         };
         let mut this = RadioSaving {
             is_etx,
+            card: card.to_owned(),
             has_backups: false,
             busy: false,
             done: None,
@@ -365,12 +487,13 @@ impl RadioSaving {
 
     /// `leaving` says that the person wants to do something else afterwards.
     pub fn save(&mut self, leaving: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.write(Overwrite::Ask, leaving, window, cx);
+        self.write(Overwrite::Ask, None, leaving, window, cx);
     }
 
     fn write(
         &mut self,
         overwrite: Overwrite,
+        models: Option<ChosenId>,
         leaving: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -390,6 +513,10 @@ impl RadioSaving {
         cx.notify();
         let sent = self.radio.read(cx).file().clone();
         let (mut file, backups) = (sent.clone(), self.backups.clone());
+        if let Some((models, id)) = models {
+            file.set_models_owner_id(models, id);
+        }
+        let card = self.card.clone();
         let write = cx.background_spawn(async move {
             let firmware = match has_simulator {
                 true => firmware.map_or_else(|| places.load(radio), Ok).map(Some),
@@ -398,29 +525,23 @@ impl RadioSaving {
             let (firmware, outcome) = match firmware {
                 Ok(None) => {
                     let outcome = file.save(overwrite, &backups, None);
-                    let failed = |error| format!("{} Nothing was saved.", sentence(&error)).into();
-                    (None, outcome.map_err(failed))
+                    (None, outcome.map_err(NotSaved::from))
                 }
                 Ok(Some(firmware)) => {
                     let trial = |file: &[u8]| Ok(WorkingCard::try_settings(&firmware, file)?);
                     let outcome = file.save(overwrite, &backups, Some(&trial));
-                    (
-                        Some(firmware),
-                        outcome.map_err(|error| match error {
-                            // It says itself that nothing changed.
-                            Error::NotTried(_) => sentence(&error),
-                            error => format!("{} Nothing was saved.", sentence(&error)).into(),
-                        }),
-                    )
+                    (Some(firmware), outcome.map_err(NotSaved::from))
                 }
                 Err(error) => {
                     let text = format!("{} Nothing was saved.", sentence(&error));
-                    (None, Err(text.into()))
+                    (None, Err(NotSaved::Failed(text.into())))
                 }
             };
             // For a question about what is there.
             let on_card = match &outcome {
-                Ok(RadioSaveOutcome::ChangedOnDisk(_)) => RadioFile::open(file.path()).ok(),
+                Ok(RadioSaveOutcome::ChangedOnDisk(_)) => {
+                    Card::open(card).and_then(|card| card.radio_file()).ok()
+                }
                 _ => None,
             };
             (file, firmware, outcome, on_card)
@@ -461,7 +582,16 @@ impl RadioSaving {
                         window.push_notification(Notification::error(text).autohide(false), cx);
                     }
                     Ok(RadioSaveOutcome::NotKept(changes)) => say_not_kept(changes, window, cx),
-                    Err(error) => {
+                    Err(NotSaved::AsksAboutModels(models)) => {
+                        let this = cx.entity().downgrade();
+                        let go_on = move |chosen, window: &mut Window, cx: &mut App| {
+                            let _ = this.update(cx, |this, cx| {
+                                this.write(overwrite, Some(chosen), leaving, window, cx);
+                            });
+                        };
+                        ask_about_models(models, go_on, window, cx);
+                    }
+                    Err(NotSaved::Failed(error)) => {
                         let error = Notification::error(error).autohide(false);
                         window.push_notification(error, cx);
                     }
@@ -528,7 +658,13 @@ impl RadioSaving {
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     let _ = mine.update(cx, |this, cx| {
-                                        this.write(Overwrite::ChangedParts, leaving, window, cx);
+                                        this.write(
+                                            Overwrite::ChangedParts,
+                                            None,
+                                            leaving,
+                                            window,
+                                            cx,
+                                        );
                                     });
                                 }),
                         ),
