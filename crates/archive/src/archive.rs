@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{Cursor, Read, Write};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -11,7 +11,7 @@ use jiff::tz::TimeZone;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::error::{Result, bad};
+use crate::error::{BadArchive, Result, bad};
 use crate::path::{CardPath, key};
 
 /// The most that a zip can have, to stop at if it is rubbish or a trap. It should
@@ -41,6 +41,9 @@ pub struct Archive {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArchiveFile {
     pub path: CardPath,
+    /// Its name in the zip. It differs from the path only if
+    /// [`Archive::read_with_names`] gave it another one.
+    pub name: String,
     pub size: u64,
     pub crc: u32,
     /// The date that the zip gives it.
@@ -53,14 +56,34 @@ pub struct ArchiveFile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewFile {
     pub path: CardPath,
+    /// Its name in the zip, if a card can't have that one.
+    pub name: Option<String>,
     pub contents: Vec<u8>,
     pub changed: SystemTime,
+}
+
+impl NewFile {
+    pub fn name_in_zip(&self) -> &str {
+        self.name.as_deref().unwrap_or(self.path.as_str())
+    }
 }
 
 impl Archive {
     /// Looks through a zip. Refuses all of it if any name could lead out of the
     /// card or can't be stored on one.
     pub fn read(bytes: impl Into<Arc<[u8]>>, limits: &Limits) -> Result<Archive> {
+        Archive::read_with_names(bytes, limits, |_, _| None)
+    }
+
+    /// The same, but asks `other_name` for a place for each file that can't have
+    /// its own name. Either a card can't store that name, or another file has it
+    /// with other capitals and other contents. `other_name` also gets a function
+    /// that says whether a place is free. The zip is refused if it returns `None`.
+    pub fn read_with_names(
+        bytes: impl Into<Arc<[u8]>>,
+        limits: &Limits,
+        other_name: impl Fn(&str, &dyn Fn(&CardPath) -> bool) -> Option<CardPath>,
+    ) -> Result<Archive> {
         let mut zip = ZipArchive::new(Cursor::new(bytes.into())).map_err(bad)?;
         if zip.len() > limits.files {
             return Err(bad("it has too many files"));
@@ -69,48 +92,80 @@ impl Archive {
             // Programs disagree on which one counts.
             return Err(bad("it has two files with the same name"));
         }
-        let mut files = Vec::new();
+        let mut files: Vec<ArchiveFile> = Vec::new();
+        // The place in `files` of each key.
+        let mut taken = HashMap::new();
+        let mut others = Vec::new();
         let mut total = 0_u64;
-        let mut taken = HashSet::new();
-        let mut folders = HashMap::new();
         for index in 0..zip.len() {
             let entry = zip.by_index(index).map_err(bad)?;
-            let name = entry.name().map_err(bad)?;
+            let name = entry.name().map_err(bad)?.into_owned();
             if is_left_by_a_system(&name) {
                 continue;
             }
-            let without_slash = name.strip_suffix('/').filter(|_| entry.is_dir());
-            let path = CardPath::parse(without_slash.unwrap_or(&name))
-                .ok_or_else(|| bad(format!("a card can't have a file named {name:?}")))?;
-            if path.names().count() > DEEPEST {
-                return Err(bad("it has too many folders inside each other"));
-            }
             if entry.is_dir() {
+                let path = CardPath::parse(name.strip_suffix('/').unwrap_or(&name));
+                check_depth(&path.ok_or_else(|| bad_name(&name))?)?;
                 continue;
             }
             if !entry.is_file() {
-                return Err(bad(format!("{path} isn't an ordinary file")));
+                return Err(bad(format!("{name:?} isn't an ordinary file")));
             }
             let size = entry.size();
             total = total.saturating_add(size);
             if size > limits.file || total > limits.total {
                 return Err(bad("it is too large"));
             }
-            if !taken.insert(path.key()) {
-                return Err(bad(format!("it has two files named {path}")));
+            let crc = entry.crc32();
+            let changed = entry.last_modified().and_then(local_time);
+            let Some(path) = CardPath::parse(&name) else {
+                others.push((name, size, crc, changed, index));
+                continue;
+            };
+            match taken.get(&path.key()).map(|old: &usize| &files[*old]) {
+                None => {
+                    taken.insert(path.key(), files.len());
+                    files.push(ArchiveFile {
+                        path,
+                        name,
+                        size,
+                        crc,
+                        changed,
+                        index,
+                    });
+                }
+                // The same file twice does no harm.
+                Some(old) if (old.size, old.crc) == (size, crc) => {}
+                Some(_) => others.push((name, size, crc, changed, index)),
             }
-            for (end, _) in path.as_str().match_indices('/') {
-                folders.insert(key(&path.as_str()[..end]), path.clone());
-            }
+        }
+        // Only now, so that none of these takes the name of another file.
+        for (name, size, crc, changed, index) in others {
+            let is_free = |path: &CardPath| !taken.contains_key(&path.key());
+            let path = other_name(&name, &is_free).filter(is_free);
+            let path = path.ok_or_else(|| match CardPath::parse(&name) {
+                Some(path) => bad(format!("it has two files named {path}")),
+                None => bad_name(&name),
+            })?;
+            taken.insert(path.key(), files.len());
             files.push(ArchiveFile {
-                size,
-                crc: entry.crc32(),
-                changed: entry.last_modified().and_then(local_time),
-                index,
                 path,
+                name,
+                size,
+                crc,
+                changed,
+                index,
             });
         }
-        if let Some((_, inside)) = folders.iter().find(|(folder, _)| taken.contains(*folder)) {
+        files.sort_by_key(|file| file.index);
+        let mut folders = HashMap::new();
+        for ArchiveFile { path, .. } in &files {
+            check_depth(path)?;
+            for (end, _) in path.as_str().match_indices('/') {
+                folders.insert(key(&path.as_str()[..end]), path);
+            }
+        }
+        if let Some((_, inside)) = folders.iter().find(|(name, _)| taken.contains_key(*name)) {
             return Err(bad(format!("{inside} is inside another file")));
         }
         if files.is_empty() {
@@ -150,11 +205,22 @@ impl Archive {
                 .last_modified_time(zip_time(file.changed).unwrap_or_default())
                 .unix_permissions(0o644);
             writer
-                .start_file(file.path.as_str(), options)
+                .start_file(file.name_in_zip(), options)
                 .map_err(bad)?;
             writer.write_all(&file.contents).map_err(bad)?;
         }
         Ok(writer.finish().map_err(bad)?.into_inner())
+    }
+}
+
+fn bad_name(name: &str) -> BadArchive {
+    bad(format!("a card can't have a file named {name:?}"))
+}
+
+fn check_depth(path: &CardPath) -> Result<()> {
+    match path.names().count() > DEEPEST {
+        true => Err(bad("it has too many folders inside each other")),
+        false => Ok(()),
     }
 }
 
@@ -273,6 +339,7 @@ mod tests {
         let changed = SystemTime::try_from(changed).unwrap();
         let file = |path: &str, contents: &[u8]| NewFile {
             path: CardPath::parse(path).unwrap(),
+            name: None,
             contents: contents.into(),
             changed,
         };
@@ -304,13 +371,45 @@ mod tests {
 
     #[test]
     fn refuses_files_that_are_in_each_others_way() {
-        let twice = zip(&[("Themes/a.yml", ""), ("THEMES/A.YML", "")]);
+        let twice = zip(&[("Themes/a.yml", "one"), ("THEMES/A.YML", "two")]);
         assert!(problem(twice).contains("two files"));
+        let same = zip(&[("Themes/a.yml", "one"), ("THEMES/A.YML", "one")]);
+        assert_eq!(read(same).unwrap().files().len(), 1);
         let mut twice = zip(&[("model1.yml", "one"), ("model2.yml", "two")]);
         replace_everywhere(&mut twice, b"model2.yml", b"model1.yml");
         assert!(problem(twice).contains("two files"));
         let inside = zip(&[("sounds", "a file"), ("SOUNDS/en/a.wav", "")]);
         assert!(problem(inside).contains("inside another file"));
+    }
+
+    #[test]
+    fn gives_files_another_name_if_asked() {
+        let bytes = zip(&[
+            ("a.txt", "one"),
+            ("what?", "two"),
+            ("A.TXT", "three"),
+            ("other", "four"),
+        ]);
+        let archive = Archive::read_with_names(bytes.clone(), &LIMITS, |name, is_free| {
+            let path = CardPath::parse(&format!("new {}", &name[..1]))?;
+            is_free(&path).then_some(path)
+        });
+        let archive = archive.unwrap();
+        archive.check().unwrap();
+        let files = archive.files().iter();
+        let names: Vec<_> = files
+            .map(|file| (&*file.name, file.path.as_str()))
+            .collect();
+        let expected = [
+            ("a.txt", "a.txt"),
+            ("what?", "new w"),
+            ("A.TXT", "new A"),
+            ("other", "other"),
+        ];
+        assert_eq!(names, expected);
+
+        let taken = |_: &str, _: &dyn Fn(&CardPath) -> bool| CardPath::parse("other");
+        assert!(Archive::read_with_names(bytes, &LIMITS, taken).is_err());
     }
 
     #[test]

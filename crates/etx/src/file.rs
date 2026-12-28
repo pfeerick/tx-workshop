@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -7,10 +8,10 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use tx_workshop_archive::{Archive, BadArchive, CardPath, Limits, NewFile};
-use tx_workshop_model::Card;
+use tx_workshop_model::{Card, is_blank};
 
-use crate::checklists::{name_by_file, name_by_model};
-use crate::contents::{Contents, Files, are_same, is_blank, put};
+use crate::checklists::{beside, from_zip, name_by_file, name_by_model, safe_path};
+use crate::contents::{Contents, Files, are_same, number_models, path_in, put, rename_pictures};
 use crate::error::{AtPath, Error, Result};
 use crate::work_folder::WorkFolder;
 
@@ -32,7 +33,7 @@ const ALL_YML: u64 = 8 * MEGABYTE;
 
 /// The folders of an `.etx` file.
 const FOLDERS: [&str; 3] = ["RADIO", "MODELS", "IMAGES"];
-const SETTINGS: &str = "radio/radio.yml";
+pub(crate) const SETTINGS: &str = "radio/radio.yml";
 
 /// The most bytes that a file can have to go into an `.etx` file.
 pub(crate) fn limit(path: &Path) -> u64 {
@@ -63,6 +64,7 @@ pub struct EtxFile {
     /// file.
     others: Arc<[CardPath]>,
     left_out: Vec<String>,
+    renamed_pictures: Vec<(String, String)>,
     card: Card,
     folder: Arc<WorkFolder>,
 }
@@ -85,23 +87,42 @@ impl EtxFile {
         let bytes: Arc<[u8]> = read_file(&path)?.into();
         let archive = read_zip(&path, bytes.clone())?;
         let mut files = Vec::new();
+        let mut left_out = Vec::new();
+        let mut renamed_pictures = HashMap::new();
         for file in archive.files() {
             let contents = archive.contents(file).map_err(unusable(&path))?;
+            let new_path = usual_path(&file.path);
+            let name_in_card = new_path.names().last().unwrap_or_default();
+            if is_blank(&contents) && is_model(&new_path) {
+                left_out.push(name_in_card.to_owned());
+                continue;
+            }
+            // Companion writes these for models without a checklist.
+            if is_blank(&contents) && from_zip(&file.name).is_some() {
+                continue;
+            }
+            let has_new_name = file.name != file.path.as_str();
+            if has_new_name && let Some(picture) = picture_name(&file.name) {
+                renamed_pictures.insert(picture.to_owned(), name_in_card.to_owned());
+            }
             files.push(NewFile {
-                path: usual_path(&file.path),
+                path: new_path,
+                name: has_new_name.then(|| file.name.clone()),
                 contents,
                 changed: file.changed.unwrap_or_else(SystemTime::now),
             });
         }
-        let mut left_out = Vec::new();
-        files.retain(|file| {
-            let is_empty = is_model(&file.path) && is_blank(&file.contents);
-            if is_empty {
-                left_out.extend(file.path.names().last().map(str::to_owned));
-            }
-            !is_empty
-        });
-        EtxFile::unpack(files, Some((path, bytes)), left_out, work)
+        number_models(&mut files);
+        if !renamed_pictures.is_empty() {
+            let bad = |name| BadArchive(format!("it has two pictures named {name}"));
+            rename_pictures(&mut files, &renamed_pictures)
+                .map_err(bad)
+                .map_err(unusable(&path))?;
+        }
+        let mut file = EtxFile::unpack(files, Some((path, bytes)), left_out, work)?;
+        file.renamed_pictures = renamed_pictures.into_iter().collect();
+        file.renamed_pictures.sort();
+        Ok(file)
     }
 
     /// Makes one from a card, with its models, settings and labels, and the
@@ -133,7 +154,7 @@ impl EtxFile {
         // In case someone made the file from a working folder.
         card.set_checklists_by_file(false)?;
         let mut contents =
-            Contents::of_folder(&card, &[]).map_err(|error| match (error, &on_disk) {
+            Contents::of_new_folder(&card, &files).map_err(|error| match (error, &on_disk) {
                 (Error::NoSettings(_), Some((path, _))) => Error::NoSettings(path.clone()),
                 (error, _) => error,
             })?;
@@ -156,6 +177,7 @@ impl EtxFile {
             }),
             others: others.into(),
             left_out,
+            renamed_pictures: Vec::new(),
             card,
             folder: Arc::new(folder),
         })
@@ -184,7 +206,16 @@ impl EtxFile {
         &self.left_out
     }
 
-    /// The names of pictures that models have, but this file doesn't.
+    /// The old and new names of pictures that got another name, because the file has
+    /// two with names that differ only in capitals. A card can't have both. The
+    /// models have the new names too.
+    pub fn renamed_pictures(&self) -> &[(String, String)] {
+        &self.renamed_pictures
+    }
+
+    /// The names of pictures that models have, but this file doesn't. That is
+    /// normal, because most versions of Companion leave them out. They may still be
+    /// on the radio's card.
     pub fn missing_pictures(&self) -> Result<Vec<String>> {
         let contents = Contents::of_folder(&self.card, &self.others)?;
         Ok(contents.missing_pictures.into_iter().collect())
@@ -265,7 +296,8 @@ impl EtxFile {
         let is_same = written.files().len() == files.len()
             && (written.files().iter().zip(files.values())).all(|(written_file, file)| {
                 let contents = written.contents(written_file);
-                written_file.path == file.path && contents.is_ok_and(|now| now == file.contents)
+                written_file.name == file.name_in_zip()
+                    && contents.is_ok_and(|now| now == file.contents)
             });
         if !is_same {
             return Err(Error::NotAsWritten(path));
@@ -305,7 +337,7 @@ fn read_file(path: &Path) -> Result<Vec<u8>> {
 
 /// Looks through a zip that says to be an `.etx` file.
 fn read_zip(path: &Path, bytes: Arc<[u8]>) -> Result<Archive> {
-    let archive = Archive::read(bytes, &LIMITS).map_err(unusable(path))?;
+    let archive = Archive::read_with_names(bytes, &LIMITS, other_name).map_err(unusable(path))?;
     let files = archive.files();
     let has = |test: &dyn Fn(&str) -> bool| files.iter().any(|file| test(&file.path.key()));
     if !has(&|key| key == SETTINGS) {
@@ -356,8 +388,43 @@ fn usual_path(path: &CardPath) -> CardPath {
     usual().unwrap_or_else(|| path.clone())
 }
 
+/// The name of a picture from its whole name in a zip. `None` for other files.
+fn picture_name(name: &str) -> Option<&str> {
+    let (folder, name) = name.split_once('/')?;
+    (folder.eq_ignore_ascii_case("IMAGES") && !name.contains('/')).then_some(name)
+}
+
+/// The place for a file that can't have its own name, because a card can't store
+/// that, or because another file has it with other capitals.
+fn other_name(name: &str, is_free: &dyn Fn(&CardPath) -> bool) -> Option<CardPath> {
+    let Some(path) = CardPath::parse(name) else {
+        return safe_path(from_zip(name)?, is_free);
+    };
+    if let Some(picture) = picture_name(name) {
+        let mut names = pictures_beside(picture);
+        return names.find_map(|name| path_in("IMAGES", &name).filter(is_free));
+    }
+    // Nothing tells which of two models or settings is the right one.
+    if is_yml(name) {
+        return None;
+    }
+    let mut paths = beside(path.as_str()).map_while(|name| CardPath::parse(&name));
+    paths.find(is_free)
+}
+
+/// Other names like that of a picture, that a radio's models have room for.
+fn pictures_beside(name: &str) -> impl Iterator<Item = String> {
+    let (stem, ending) = name.rsplit_once('.').unwrap_or((name, "bmp"));
+    (2..1000).filter_map(move |number| {
+        let ending = format!("-{number}.{ending}");
+        let room = 14_usize.checked_sub(ending.len())?;
+        let stem = stem.chars().filter(char::is_ascii).take(room);
+        Some(stem.collect::<String>() + &ending)
+    })
+}
+
 /// Whether a file from [`usual_path`] is a model for the radio.
-fn is_model(path: &CardPath) -> bool {
+pub(crate) fn is_model(path: &CardPath) -> bool {
     let number = path.as_str().strip_prefix("MODELS/model");
     let number = number.and_then(|rest| rest.strip_suffix(".yml"));
     number.is_some_and(|number| {

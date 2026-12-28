@@ -2,18 +2,20 @@
 
 //! What of a card belongs in an `.etx` file, and under which name.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::time::SystemTime;
 
 use tx_workshop_archive::{CardPath, NewFile, key};
-use tx_workshop_model::{Card, Model, RadioSettings, RadioType, read_all_settled};
+use tx_workshop_model::{
+    Card, Model, RadioSettings, RadioType, SetupEdit, is_blank, read_all_settled,
+};
 
-use crate::checklists::{self, Checklist, beside, new_file};
+use crate::checklists::{self, Checklist, Renamed, beside, from_zip, new_file, usual};
 use crate::error::{AtPath, Error, Result};
-use crate::file::limit;
+use crate::file::{SETTINGS, is_model, limit};
 
 /// The files, by [`CardPath::key`].
 pub type Files = BTreeMap<String, NewFile>;
@@ -52,18 +54,32 @@ impl Contents {
     /// Collects the files of a working folder. `others` are the ones to keep that
     /// belong to no model.
     pub fn of_folder(card: &Card, others: &[CardPath]) -> Result<Contents> {
-        let mut contents = Contents::collect(card, false)?;
+        let mut contents = Contents::collect(card, false, &Renamed::new())?;
         contents.add_others(card, others)?;
         Ok(contents)
+    }
+
+    /// Collects the models of a new working folder with what belongs to them.
+    /// `files` is what was put there.
+    pub fn of_new_folder(card: &Card, files: &[NewFile]) -> Result<Contents> {
+        let mut renamed = Renamed::new();
+        for file in files {
+            if let Some(name) = file.name.as_deref().and_then(from_zip)
+                && let Some(now) = file.path.names().last()
+            {
+                renamed.entry(usual(name)).or_insert(now.to_owned());
+            }
+        }
+        Contents::collect(card, false, &renamed)
     }
 
     /// Collects the files of a card that a radio may be writing. Leaves out models
     /// that have nothing in them.
     pub fn of_card(card: &Card) -> Result<Contents> {
-        Contents::collect(card, true)
+        Contents::collect(card, true, &Renamed::new())
     }
 
-    fn collect(card: &Card, is_card: bool) -> Result<Contents> {
+    fn collect(card: &Card, is_card: bool, renamed: &Renamed) -> Result<Contents> {
         let models = card.numbered_model_files()?;
         let mut paths = vec!["RADIO/radio.yml".to_owned()];
         paths.extend(models.iter().map(|file| format!("MODELS/{file}")));
@@ -108,7 +124,7 @@ impl Contents {
                 contents.add_from(&place, "MODELS/labels.yml", labels);
             }
         }
-        contents.add_checklists(card)?;
+        contents.add_checklists(card, renamed)?;
         contents.add_pictures(card)?;
         Ok(contents)
     }
@@ -118,6 +134,7 @@ impl Contents {
             self.places.insert(key(place));
             self.add(NewFile {
                 path,
+                name: None,
                 contents: file.contents,
                 changed: file.changed,
             });
@@ -132,16 +149,31 @@ impl Contents {
         }
     }
 
-    fn add_checklists(&mut self, card: &Card) -> Result<()> {
+    fn add_checklists(&mut self, card: &Card, renamed: &Renamed) -> Result<()> {
         let mut models = std::mem::take(&mut self.models);
-        checklists::find_all(card, &mut models)?;
-        for (model, name) in models.iter().zip(checklists::names(&models)) {
+        checklists::find_all(card, &mut models, renamed)?;
+        let names = checklists::names(&models, checklists::is_good_in_zip);
+        let mut only_in_zip = BTreeMap::new();
+        for (model, name) in models.iter().zip(names) {
             if let Some(checklist) = &model.checklist
-                && let Some(path) = name.and_then(|name| path_in("MODELS", &name))
+                && let Some(name) = name
             {
                 self.places
                     .insert(key(&format!("MODELS/{}", checklist.name)));
-                self.add(new_file(path, checklist));
+                match path_in("MODELS", &name) {
+                    Some(path) => _ = self.add(new_file(path, checklist)),
+                    None => _ = only_in_zip.insert(name, checklist),
+                }
+            }
+        }
+        // Only now, so that none of these takes the name of another file.
+        for (name, checklist) in only_in_zip {
+            let is_free = |path: &CardPath| !self.files.contains_key(&path.key());
+            if let Some(path) = checklists::safe_path(&name, is_free) {
+                self.add(NewFile {
+                    name: Some(format!("MODELS/{name}")),
+                    ..new_file(path, checklist)
+                });
             }
         }
         self.models = models;
@@ -191,6 +223,7 @@ impl Contents {
             if let Some(path) = path {
                 self.add(NewFile {
                     path,
+                    name: None,
                     contents: file.contents,
                     changed: file.changed,
                 });
@@ -200,16 +233,60 @@ impl Contents {
     }
 }
 
-/// Whether two sets have the same files, whatever their dates.
-pub fn are_same(a: &Files, b: &Files) -> bool {
-    a.len() == b.len()
-        && (a.values().zip(b.values())).all(|(a, b)| a.path == b.path && a.contents == b.contents)
+/// Names the models of a radio without colour as that radio does, such as
+/// `model01.yml`. Companion also reads `model1.yml`, but the radio doesn't.
+pub fn number_models(files: &mut [NewFile]) {
+    if settings(files).radio().is_none_or(|r| r.has_colour_screen) {
+        return;
+    }
+    let mut taken: HashSet<_> = files.iter().map(|file| file.path.key()).collect();
+    for file in files.iter_mut().filter(|file| is_model(&file.path)) {
+        let number: String = file.path.as_str().matches(char::is_numeric).collect();
+        let new = number.parse::<u32>().ok().filter(|number| *number < 100);
+        let new = new.and_then(|number| path_in("MODELS", &format!("model{number:02}.yml")));
+        if let Some(new) = new.filter(|new| taken.insert(new.key())) {
+            file.path = new;
+        }
+    }
 }
 
-/// Whether a file has nothing in it. A radio that loses power can leave one that
-/// is empty or full of zeros.
-pub fn is_blank(contents: &[u8]) -> bool {
-    (contents.iter()).all(|byte| *byte == 0 || byte.is_ascii_whitespace())
+fn settings(files: &[NewFile]) -> RadioSettings {
+    let settings = files.iter().find(|file| file.path.key() == SETTINGS);
+    RadioSettings::from_bytes(settings.map_or(&[], |file| &file.contents))
+}
+
+/// Gives models the new names of their pictures. Fails with the name of a picture
+/// that the model can't have.
+pub fn rename_pictures(
+    files: &mut [NewFile],
+    renamed: &HashMap<String, String>,
+) -> std::result::Result<(), String> {
+    let settings = settings(files);
+    let radio = settings.hardware().radio;
+    for file in files.iter_mut().filter(|file| is_model(&file.path)) {
+        let mut model = Model::from_bytes(file.path.as_str(), file.contents.clone());
+        let picture = model.setup(radio).picture;
+        let places = picture_files(picture.clone(), settings.radio());
+        let new = places.iter().find_map(|name| renamed.get(name));
+        if let Some(new) = new {
+            let new = match places.contains(&picture) {
+                true => new,
+                false => new.trim_end_matches(".bmp"),
+            };
+            let edit = SetupEdit::Picture(new.to_owned());
+            model.edit_setup(edit, radio).map_err(|_| picture)?;
+            file.contents = model.to_bytes();
+        }
+    }
+    Ok(())
+}
+
+/// Whether two sets have the same files, whatever their dates.
+pub fn are_same(a: &Files, b: &Files) -> bool {
+    let is_same = |(a, b): (&NewFile, &NewFile)| {
+        a.name_in_zip() == b.name_in_zip() && a.contents == b.contents
+    };
+    a.len() == b.len() && a.values().zip(b.values()).all(is_same)
 }
 
 /// Where a picture can be in `IMAGES`. Two places if the radio isn't known.
