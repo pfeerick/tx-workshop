@@ -24,10 +24,18 @@ pub struct Checklist {
     pub file: Read,
 }
 
+/// The checklists that couldn't keep their name from a zip, by that name as from
+/// [`usual`].
+pub type Renamed = HashMap<String, String>;
+
 /// Finds the checklist of each model.
-pub fn find_all(card: &Card, models: &mut [Entry]) -> Result<()> {
+pub fn find_all(card: &Card, models: &mut [Entry], renamed: &Renamed) -> Result<()> {
     let mut all = Vec::new();
     for model in &*models {
+        if let Some(name) = renamed.get(&usual_file(model)) {
+            all.push((Some(name.clone()), true));
+            continue;
+        }
         let shown = card.checklist(&model.file)?;
         let shown = shown.and_then(|path| Some(path.file_name()?.to_str()?.to_owned()));
         let is_by_name = |shown: &String| usual(shown) == usual_file(model);
@@ -51,11 +59,11 @@ pub fn find_all(card: &Card, models: &mut [Entry]) -> Result<()> {
     Ok(())
 }
 
-/// The name for each model's checklist in an `.etx` file. That is the model's name
-/// where possible, because other programs find no other one. If models with the
-/// same name have different checklists, theirs are named after their files, or
-/// a radio would show one of them for all.
-pub fn names(models: &[Entry]) -> Vec<Option<String>> {
+/// The name for each model's checklist in an `.etx` file or on a card. That is the
+/// model's name if it is good, because other programs find no other one. If models
+/// with the same name have different checklists, theirs are named after their
+/// files, or a radio would show one of them for all.
+pub fn names(models: &[Entry], is_good: impl Fn(&str) -> bool) -> Vec<Option<String>> {
     let texts = models.iter().map(|model| model.checklist.as_ref());
     let texts: Vec<_> = texts
         .map(|checklist| Some(&*checklist?.file.contents))
@@ -68,7 +76,7 @@ pub fn names(models: &[Entry]) -> Vec<Option<String>> {
     let mut can_take = |name: &str, text| *taken.entry(key(name)).or_insert(text) == text;
     let own = |model: &Entry| {
         let own = (!model.name.is_empty()).then(|| usual_file(model));
-        own.filter(|own| path_in("MODELS", own).is_some())
+        own.filter(|own| is_good(own))
     };
     let mut names = vec![None; models.len()];
     for ((name, model), text) in names.iter_mut().zip(models).zip(&texts) {
@@ -86,6 +94,39 @@ pub fn names(models: &[Entry]) -> Vec<Option<String>> {
         }
     }
     names
+}
+
+/// The most bytes in a checklist's name that a card can't have. Far above what a
+/// radio's model has, and far below what [`CardPath`] has room for.
+const LONGEST: usize = 100;
+
+/// Whether a zip can have a checklist with this name. A card can't have all of
+/// these, such as `trainer:_master.txt`, but Companion writes them and looks for
+/// them.
+pub fn is_good_in_zip(name: &str) -> bool {
+    !name.contains(|c: char| c.is_control() || r"/\".contains(c))
+        && !name.starts_with("._")
+        && name.len() <= LONGEST
+}
+
+/// The name of a file in `MODELS` that can be a checklist, from its whole name in a
+/// zip.
+pub fn from_zip(name: &str) -> Option<&str> {
+    let (folder, name) = name.split_once('/')?;
+    let is_checklist = folder.eq_ignore_ascii_case("MODELS")
+        && !name.contains('/')
+        && name.to_ascii_lowercase().ends_with(".txt");
+    is_checklist.then_some(name)
+}
+
+/// The place for a checklist whose name a card can't have. It doesn't end in
+/// `.txt`, or it could be the checklist of another model.
+pub fn safe_path(name: &str, is_free: impl Fn(&CardPath) -> bool) -> Option<CardPath> {
+    let is_bad = |c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c);
+    // With `_` in front, it isn't the name of a device either.
+    let name = format!("_{}.renamed", name.replace(is_bad, "_"));
+    let mut paths = beside(&name).map_while(|name| path_in("MODELS", &name));
+    paths.find(is_free)
 }
 
 /// Whether a radio would show this file in `MODELS` for one of the models because
@@ -123,7 +164,8 @@ pub fn name_by_file(card: &Card, models: &[Entry], others: &mut [CardPath]) -> R
 /// The opposite, for a radio.
 pub fn name_by_model(card: &Card, models: &[Entry]) -> Result<()> {
     remove_all(card, models)?;
-    for (model, name) in models.iter().zip(names(models)) {
+    let is_good = |name: &str| path_in("MODELS", name).is_some();
+    for (model, name) in models.iter().zip(names(models, is_good)) {
         if let Some(checklist) = &model.checklist
             && let Some(path) = name.and_then(|name| path_in("MODELS", &name))
             && !card.folder().join(path.as_str()).exists()
@@ -147,6 +189,7 @@ fn remove_all(card: &Card, models: &[Entry]) -> Result<()> {
 pub fn new_file(path: CardPath, checklist: &Checklist) -> NewFile {
     NewFile {
         path,
+        name: None,
         contents: checklist.file.contents.clone(),
         changed: checklist.file.changed,
     }
@@ -173,6 +216,6 @@ fn usual_file(model: &Entry) -> String {
 
 /// How other programs write a model's name for a checklist. Capitals make no
 /// difference to a radio, but only those without accents.
-fn usual(name: &str) -> String {
+pub fn usual(name: &str) -> String {
     name.to_ascii_lowercase().replace(' ', "_")
 }

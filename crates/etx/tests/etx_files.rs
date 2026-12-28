@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use tx_workshop_etx::{DiskState, Error, EtxFile};
 use tx_workshop_model::{Card, ModelCopy, ModelOrder, NewModel};
 use zip::write::SimpleFileOptions;
-use zip::{ZipArchive, ZipWriter};
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const RADIO: &str = "semver: 3.1.0\nboard: t15\ncurrModelFilename: \"model1.yml\"\n";
 const LABELS: &str = "Labels:\n  Wings:\nSort: 1\n";
@@ -109,6 +109,21 @@ impl Desk {
             fs::write(path, text).unwrap();
         }
         Card::open(folder).unwrap()
+    }
+
+    /// A copy of a working folder, as for a simulated radio.
+    fn copy_of(&self, file: &EtxFile) -> Card {
+        let folder = file.card().folder();
+        let mut copy = Vec::new();
+        for name in ["RADIO", "MODELS", "IMAGES"] {
+            for entry in fs::read_dir(folder.join(name)).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.strip_prefix(folder).unwrap().to_str().unwrap();
+                copy.push((name.to_owned(), fs::read_to_string(&path).unwrap()));
+            }
+        }
+        let copy = copy.iter().map(|(name, text)| (&**name, text.clone()));
+        self.card(&copy.collect::<Vec<_>>())
     }
 
     /// The working folders that are there.
@@ -435,7 +450,7 @@ fn keeps_models_and_checklists_together_whatever_happens() {
 }
 
 fn do_many_things(seed: u64) {
-    const NAMES: [&str; 8] = [
+    const NAMES: [&str; 11] = [
         "My Plane",
         "my_plane",
         "Boat",
@@ -444,7 +459,15 @@ fn do_many_things(seed: u64) {
         "A.B",
         "MODEL01",
         "Two  Spaces",
+        "_A__B",
+        "A: B",
+        "A? B",
     ];
+    // Windows can't have a radio's card with the last two.
+    let (names, last_text) = match cfg!(windows) {
+        true => (&NAMES[..9], "MODELS/_a__b.txt"),
+        false => (&NAMES[..], "MODELS/a:_b.txt"),
+    };
     let desk = Desk::new();
     let mut dice = Dice(seed);
     let mut files = vec![("RADIO/radio.yml", RADIO.replace("model1", "model9"))];
@@ -457,7 +480,7 @@ fn do_many_things(seed: u64) {
     ] {
         files.push((
             name,
-            model(dice.pick(&NAMES), dice.pick(&["", "a.png", "B.PNG"])),
+            model(dice.pick(names), dice.pick(&["", "a.png", "B.PNG"])),
         ));
     }
     let texts = [
@@ -467,6 +490,7 @@ fn do_many_things(seed: u64) {
         "MODELS/model1.txt",
         "MODELS/model2.txt",
         "MODELS/A.B.txt",
+        last_text,
     ];
     for name in texts {
         if dice.roll(2) == 0 && !files.iter().any(|(other, _)| other == &name) {
@@ -495,7 +519,7 @@ fn do_many_things(seed: u64) {
         let card = file.card().clone();
         let models = card.numbered_model_files().unwrap();
         let one = dice.pick(&models).clone();
-        let name = *dice.pick(&NAMES);
+        let name = *dice.pick(names);
         match dice.roll(6) {
             0 if one != "model9.yml" => {
                 card.delete_model(&one).unwrap();
@@ -569,6 +593,16 @@ fn knows_radios_without_colour() {
         names
     });
 
+    // Companion reads names with one digit, but the radio doesn't.
+    let mut one_digit = files.clone();
+    one_digit[0].1 += "currModelFilename: model02.yml\n";
+    one_digit[2].0 = "MODELS/model1.yml";
+    one_digit.push(("MODELS/model0.yml", model("Second", "")));
+    let file = desk.open(&one_digit);
+    assert_eq!(file.card().open_selected_model().unwrap().name(), "MODEL02");
+    let models = ["model0.yml", "model00.yml", "model01.yml"];
+    assert_eq!(file.card().model_files().unwrap(), models);
+
     // These show pictures, and don't write the ending.
     files[0].1 = radio("x9e");
     files[2].1 = model("MODEL02", "boat");
@@ -586,6 +620,140 @@ fn knows_radios_without_colour() {
         file.card().delete_model(name).unwrap();
     }
     assert!(!desk.saved(&mut file).contains_key("IMAGES/plane.bmp"));
+}
+
+/// Written like the files that Companion writes, with made-up contents.
+fn like_companions(files: &[(&str, &str)]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    // This writes the sizes after each file, like Companion.
+    let mut zip = ZipWriter::new_stream(&mut bytes);
+    for (name, text) in files {
+        let options = SimpleFileOptions::default();
+        let options = options.compression_method(match text.len() {
+            1 => CompressionMethod::Stored,
+            _ => CompressionMethod::Deflated,
+        });
+        match name.strip_suffix('/') {
+            Some(folder) => zip.add_directory(folder, options).unwrap(),
+            None => zip.start_file(*name, options).unwrap(),
+        }
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    bytes
+}
+
+const TRAINER: &str =
+    "semver: 3.0.0\nheader:\n  name: \"Trainer: Master\"\n  bitmap: Wing.png\n  labels: Plane\n";
+
+#[test]
+fn opens_files_like_companions() {
+    let desk = Desk::new();
+    let glider = TRAINER.replace("\"Trainer: Master\"", "My Glider");
+    let twin = TRAINER.replace("Wing", "WING");
+    let con = TRAINER.replace("Trainer: Master", "Con");
+    let bytes = like_companions(&[
+        // Without a line ending after the last line.
+        (
+            "RADIO/radio.yml",
+            "board: t15\nsemver: 3.0.0\ncurrModelFilename: model9.yml",
+        ),
+        ("MODELS/", ""),
+        ("MODELS/model1.yml", TRAINER),
+        ("MODELS/trainer:_master.txt", "=Check\n"),
+        ("MODELS/model2.yml", &glider),
+        ("MODELS/my_glider.txt", "\0"),
+        ("MODELS/model3.yml", &twin),
+        ("MODELS/model4.yml", &con),
+        ("MODELS/con.txt", "=Con\n"),
+        ("IMAGES/Wing.png", "a picture"),
+        (
+            "MODELS/labels.yml",
+            "Labels:\n  Plane: ~\n  Jet: ~\nSort: 0\n",
+        ),
+        ("__MACOSX/MODELS/._model1.yml", "a Mac's"),
+    ]);
+    let mut file = desk.open_bytes(&bytes).unwrap();
+    assert!(!file.has_changes().unwrap());
+    let there = pairs(&[
+        ("model1.yml", "=Check\n"),
+        ("model3.yml", "=Check\n"),
+        ("model4.yml", "=Con\n"),
+    ]);
+    assert_eq!(checklists(file.card()), there);
+    assert!(file.missing_pictures().unwrap().is_empty());
+    let list = file.card().model_list().unwrap();
+    assert_eq!(list.labels, ["Plane", "Jet"]);
+    assert!(list.models.iter().all(|model| model.labels == ["Plane"]));
+
+    // Companion finds them again, and so does this app. A radio needs other names.
+    edit(&file, "MODELS/model5.yml", &model("Ship", ""));
+    let saved = desk.saved(&mut file);
+    let expected = [
+        "IMAGES/Wing.png",
+        "MODELS/con.txt",
+        "MODELS/labels.yml",
+        "MODELS/model1.yml",
+        "MODELS/model2.yml",
+        "MODELS/model3.yml",
+        "MODELS/model4.yml",
+        "MODELS/model5.yml",
+        "MODELS/trainer:_master.txt",
+        "RADIO/radio.yml",
+    ];
+    assert_eq!(names(&saved), expected);
+    let again = EtxFile::open(desk.path("a.etx"), desk.work.path()).unwrap();
+    assert_eq!(checklists(again.card()), there);
+    let copy = desk.copy_of(&again);
+    again.name_checklists_for_radio(copy.folder()).unwrap();
+    assert_eq!(checklists(&copy), there);
+
+    // One with different checklists for models that a card names the same.
+    let other = "header:\n  name: \"Trainer/ Master\"\n";
+    edit(&file, "MODELS/model3.yml", other);
+    edit(&file, "MODELS/model3.txt", "=Other\n");
+    let saved = desk.saved(&mut file);
+    assert_eq!(saved["MODELS/trainer:_master.txt"], "=Check\n");
+    assert_eq!(saved["MODELS/model3.txt"], "=Other\n");
+
+    let empty = [("RADIO/radio.yml", "board: t15"), ("MODELS/labels.yml", "")];
+    let file = desk.open_bytes(&like_companions(&empty)).unwrap();
+    assert!(file.card().model_list().unwrap().models.is_empty());
+}
+
+#[test]
+fn gives_pictures_other_names_that_a_card_can_not_tell_apart() {
+    let desk = Desk::new();
+    let pictures = |second: &str| {
+        let mut files = usual();
+        files.push(("MODELS/model7.yml", model("Upper", "PLANE.png")));
+        files.push(("MODELS/model8.yml", model("None", "Plane.png")));
+        files.push(("IMAGES/PLANE.png", second.to_owned()));
+        files
+    };
+    let first = usual()
+        .into_iter()
+        .find(|file| file.0 == "IMAGES/plane.png");
+    let file = desk.open(&pictures(&first.unwrap().1));
+    assert!(file.renamed_pictures().is_empty());
+    assert!(file.missing_pictures().unwrap().is_empty());
+
+    let mut file = desk.open(&pictures("another"));
+    let renamed = [("PLANE.png".to_owned(), "PLANE-2.png".to_owned())];
+    assert_eq!(file.renamed_pictures(), renamed);
+    assert!(file.missing_pictures().unwrap().is_empty());
+    for (name, picture) in [
+        ("model1.yml", "\"plane.png"),
+        ("model7.yml", "\"PLANE-2.png"),
+        ("model8.yml", "\"Plane.png"),
+    ] {
+        let text = fs::read_to_string(file.card().folder().join("MODELS").join(name));
+        assert!(text.unwrap().contains(picture), "{name}");
+    }
+    edit(&file, "MODELS/model4.yml", &model("Ship", ""));
+    let saved = desk.saved(&mut file);
+    assert_eq!(saved["IMAGES/PLANE-2.png"], "another");
+    assert_eq!(saved.len(), pictures("").len());
 }
 
 #[test]
@@ -713,21 +881,7 @@ fn a_simulated_radio_finds_the_right_checklists() {
     let mut file = desk.open(&files);
     let expected = pairs(&[("model01.yml", "=Bilge\n")]);
     assert_eq!(checklists(file.card()), expected);
-    let folder = file.card().folder();
-    let copy: BTreeMap<_, _> = ["RADIO", "MODELS"]
-        .iter()
-        .flat_map(|name| fs::read_dir(folder.join(name)).unwrap())
-        .map(|entry| entry.unwrap().path())
-        .map(|path| {
-            let name = path.strip_prefix(folder).unwrap().to_str().unwrap();
-            (name.to_owned(), fs::read_to_string(&path).unwrap())
-        })
-        .collect();
-    let copy: Vec<_> = copy
-        .iter()
-        .map(|(name, text)| (&**name, text.clone()))
-        .collect();
-    let copy = desk.card(&copy);
+    let copy = desk.copy_of(&file);
     file.name_checklists_for_radio(copy.folder()).unwrap();
     assert_eq!(checklists(&copy), expected);
     assert!(copy.folder().join("MODELS/boat.txt").exists());
