@@ -653,7 +653,7 @@ impl MainWindow {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(_) => this.open_card(folder.clone(), window, cx),
                 Err(error) => {
-                    let text = format!("The copy wasn't put back. {}", sentence(&error));
+                    let text = radio_saving::explain(&error, "The copy wasn't put back.");
                     window.push_notification(Notification::error(text).autohide(false), cx);
                 }
             });

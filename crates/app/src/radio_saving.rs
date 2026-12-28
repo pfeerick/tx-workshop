@@ -19,7 +19,7 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{
-    Card, Error, ModelEntry, ModelsOwnerId, Overwrite, RadioBackup, RadioBackups, RadioChange,
+    Card, Error, ModelsOwnerId, ModelsWithoutId, Overwrite, RadioBackup, RadioBackups, RadioChange,
     RadioFile, RadioSaveOutcome, RadioType,
 };
 use tx_workshop_simulator::WorkingCard;
@@ -42,11 +42,11 @@ pub enum SavingEvent {
 }
 
 /// Models that the person has seen, and the owner's ID that they chose for them.
-type ChosenId = (Vec<ModelEntry>, ModelsOwnerId);
+type ChosenId = (ModelsWithoutId, ModelsOwnerId);
 
-/// Why the card's file is still the same.
+/// Why the settings aren't saved.
 enum NotSaved {
-    AsksAboutModels(Vec<ModelEntry>),
+    AsksAboutModels(ModelsWithoutId),
     Failed(SharedString),
 }
 
@@ -224,6 +224,19 @@ pub fn choose_copy(
     });
 }
 
+/// What to say about an error, with `unchanged` if the card is still as it was.
+pub fn explain(error: &Error, unchanged: &str) -> SharedString {
+    let text = sentence(error);
+    match error {
+        // It says itself that nothing changed.
+        Error::NotTried(_) => text,
+        Error::NotAsWritten(_) | Error::PartlyChanged { .. } => {
+            format!("{text} Copies of the old files are on this computer.").into()
+        }
+        _ => format!("{text} {unchanged}").into(),
+    }
+}
+
 /// Puts a copy in place of the file, perhaps after a question about the models.
 fn put_back(
     file: RadioFile,
@@ -242,9 +255,9 @@ fn put_back(
         let result = work.await;
         handle.update(cx, |_, window, cx| match result {
             Err(Error::AsksAboutModels(models)) => {
-                let go_on = move |(models, id): ChosenId, window: &mut Window, cx: &mut App| {
+                let go_on = move |(seen, id): ChosenId, window: &mut Window, cx: &mut App| {
                     let (mut file, then) = (file.clone(), then.clone());
-                    file.set_models_owner_id(models, id);
+                    file.set_models_owner_id(seen, id);
                     put_back(file, backup.clone(), backups.clone(), then, window, cx);
                 };
                 ask_about_models(models, go_on, window, cx);
@@ -257,14 +270,14 @@ fn put_back(
 
 /// Asks which owner's ID these models get, and goes on if the person chooses one.
 fn ask_about_models(
-    models: Vec<ModelEntry>,
+    question: ModelsWithoutId,
     go_on: impl Fn(ChosenId, &mut Window, &mut App) + Clone + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
     window.open_dialog(cx, move |dialog, _, cx| {
         let muted = cx.theme().muted_foreground;
-        let rows = models.iter().map(|model| {
+        let rows = question.models.iter().map(|model| {
             h_flex()
                 .gap_3()
                 .py_1()
@@ -278,11 +291,19 @@ fn ask_about_models(
         });
         let rows: Vec<_> = rows.collect();
         let choose = |id: ModelsOwnerId| {
-            let (models, go_on) = (models.clone(), go_on.clone());
+            let (question, go_on) = (question.clone(), go_on.clone());
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
-                go_on((models.clone(), id), window, cx);
+                go_on((question.clone(), id), window, cx);
             }
+        };
+        let old = &question.old;
+        let (new, use_new) = match question.new.is_empty() {
+            true => (
+                "one that the radio makes up".into(),
+                "Use the new one".into(),
+            ),
+            false => (question.new.clone(), format!("Use {}", question.new)),
         };
         dialog
             .title("Which owner ID are these models for?")
@@ -292,15 +313,17 @@ fn ask_about_models(
                 v_flex()
                     .gap_3()
                     .text_sm()
-                    .child(
-                        "These models use FrSky ACCESS and have no owner ID of their own yet, so \
-                         the radio would give them its new one. A receiver that was registered \
-                         with the old one would then stop responding until you register it again.",
-                    )
-                    .child(
-                        "If you keep the old one, the app writes it into these model files. It \
-                         first makes a copy of each on this computer. Nothing has been saved yet.",
-                    )
+                    .child(format!(
+                        "The radio's owner ID changes from {old} to {new}. These models use FrSky \
+                         ACCESS and have no ID of their own yet. Choose the ID that their \
+                         receivers were registered with. With another one, you may have to \
+                         register them again before you can bind them again."
+                    ))
+                    .child(format!(
+                        "If you keep {old}, the app writes it into these model files. It first \
+                         makes a copy of each on this computer. Otherwise the radio gives them \
+                         the new ID. Nothing has been saved yet."
+                    ))
                     .child(
                         v_flex()
                             .max_h(px(320.))
@@ -319,14 +342,14 @@ fn ask_about_models(
                     .child(
                         Button::new("new-owner-id")
                             .outline()
-                            .label("Use the new ID")
+                            .label(use_new)
                             .debug_selector(|| "new-owner-id".into())
                             .on_click(choose(ModelsOwnerId::New)),
                     )
                     .child(
                         Button::new("old-owner-id")
                             .primary()
-                            .label("Keep the old ID")
+                            .label(format!("Keep {old}"))
                             .debug_selector(|| "old-owner-id".into())
                             .on_click(choose(ModelsOwnerId::Old)),
                     ),
@@ -473,7 +496,7 @@ impl RadioSaving {
     fn write(
         &mut self,
         overwrite: Overwrite,
-        models: Option<ChosenId>,
+        chosen: Option<ChosenId>,
         leaving: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -491,8 +514,8 @@ impl RadioSaving {
         cx.notify();
         let sent = self.radio.read(cx).file().clone();
         let (mut file, backups) = (sent.clone(), self.backups.clone());
-        if let Some((models, id)) = models {
-            file.set_models_owner_id(models, id);
+        if let Some((seen, id)) = chosen {
+            file.set_models_owner_id(seen, id);
         }
         let card = self.card.clone();
         let write = cx.background_spawn(async move {
@@ -505,11 +528,7 @@ impl RadioSaving {
                         Some(firmware),
                         outcome.map_err(|error| match error {
                             Error::AsksAboutModels(models) => NotSaved::AsksAboutModels(models),
-                            // It says itself that nothing changed.
-                            Error::NotTried(_) => NotSaved::Failed(sentence(&error)),
-                            error => NotSaved::Failed(
-                                format!("{} Nothing was saved.", sentence(&error)).into(),
-                            ),
+                            error => NotSaved::Failed(explain(&error, "Nothing was saved.")),
                         }),
                     )
                 }
@@ -708,7 +727,7 @@ impl RadioSaving {
                 cx.emit(SavingEvent::Written { leaving: false });
             }
             Err(error) => {
-                let text = format!("The copy wasn't put back. {}", sentence(&error));
+                let text = explain(&error, "The copy wasn't put back.");
                 window.push_notification(Notification::error(text).autohide(false), cx);
             }
         }

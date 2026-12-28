@@ -150,7 +150,8 @@ pub use radio::{RadioSettings, STICK_MODES, Setting, SettingGroup};
 pub use radio_backup::{RadioBackup, RadioBackups};
 pub use radio_control::{RadioChoice, RadioControl, RadioNumber, RadioUnit, RadioValue};
 pub use radio_file::{
-    ModelsOwnerId, RadioChange, RadioDifference, RadioDiskState, RadioFile, RadioSaveOutcome,
+    ModelsOwnerId, ModelsWithoutId, RadioChange, RadioDifference, RadioDiskState, RadioFile,
+    RadioSaveOutcome,
 };
 pub use radio_trial::RadioTrial;
 pub use radios::{GX12, Hardware, KnobPlace, KnobType, RadioType, SwitchType, T15, TX16S_MK3};
