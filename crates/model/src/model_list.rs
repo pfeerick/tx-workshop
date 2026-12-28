@@ -373,6 +373,13 @@ fn in_model(model: &Model, source: Error) -> Error {
     }
 }
 
+/// Whether two files `labels.yml` have the same labels in the same order, and list
+/// the models in the same order. `language` is that of the radio.
+pub fn have_same_labels(a: &[u8], b: &[u8], language: &LabelLanguage) -> bool {
+    let (a, b) = (Index::new(a), Index::new(b));
+    a.order() == b.order() && a.labels(language) == b.labels(language)
+}
+
 /// The radio's own index of the models, `labels.yml`. Only what is changed here
 /// changes in the file. The radio itself reads a model's name and labels again
 /// when the model's file has changed.

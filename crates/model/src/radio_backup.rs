@@ -86,8 +86,8 @@ impl RadioBackups {
     }
 
     /// Keeps a copy, unless the latest one is the same. Returns the one that has
-    /// it.
-    pub(crate) fn keep(&self, bytes: &[u8], now: SystemTime) -> Result<PathBuf, Error> {
+    /// it. [`RadioFile`](crate::RadioFile) does this by itself.
+    pub fn keep(&self, bytes: &[u8], now: SystemTime) -> Result<PathBuf, Error> {
         fs::create_dir_all(&self.folder).map_err(|e| Error::io(&self.folder, e))?;
         if let Some(latest) = self.all()?.into_iter().next()
             && fs::read(&latest.path).is_ok_and(|other| other == bytes)
@@ -139,7 +139,7 @@ impl RadioBackups {
     /// Removes the oldest ones. Do this only once the card has its new file, as
     /// that can come from one of them. `kept` was made last, so those with a later
     /// time are from before the computer's clock was set back.
-    pub(crate) fn remove_oldest(&self, kept: &Path) {
+    pub fn remove_oldest(&self, kept: &Path) {
         let mut all = self.all().unwrap_or_default();
         let Some(place) = all.iter().position(|backup| backup.path == kept) else {
             return;
