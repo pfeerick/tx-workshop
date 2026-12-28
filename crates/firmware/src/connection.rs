@@ -80,6 +80,8 @@ pub(crate) struct Connection {
     dfu: Dfu,
     /// Whether something in the radio's lasting memory was changed.
     pub is_changed: bool,
+    /// Whether to write everything without reading first what is there.
+    pub writes_blindly: bool,
 }
 
 impl Connection {
@@ -89,8 +91,7 @@ impl Connection {
         }
         let memory = device.memory.clone().ok_or(Error::NotARadio)?;
         let half = half(&memory).ok_or(Error::NotARadio)?;
-        let mut dfu = Dfu::new(bus.open(&device)?, device.piece);
-        dfu.select(device.setting)?;
+        let dfu = Dfu::connect(bus.open(&device)?, device.setting, device.piece)?;
         Ok(Connection {
             bus,
             device,
@@ -98,6 +99,7 @@ impl Connection {
             half,
             dfu,
             is_changed: false,
+            writes_blindly: false,
         })
     }
 
@@ -121,6 +123,41 @@ impl Connection {
         self.dfu.read(place, step)
     }
 
+    /// Calls `step` with each piece and where it starts in the place. It can get the
+    /// same piece twice, because this tries again if the device refuses.
+    ///
+    /// `false` if it refuses again. Some memory can't be read any more after it lost
+    /// power while it was written. Erasing it repairs that.
+    fn read_if_sound(
+        &mut self,
+        place: Range<u32>,
+        step: &mut dyn FnMut(usize, &[u8]) -> Result<()>,
+    ) -> Result<bool> {
+        for _ in 0..2 {
+            let mut start = 0;
+            let result = self.read_pieces(place.clone(), &mut |piece| {
+                step(start, piece)?;
+                start += piece.len();
+                Ok(())
+            });
+            match result {
+                Err(Error::Refused(_)) => (),
+                result => return result.map(|()| true),
+            }
+        }
+        Ok(false)
+    }
+
+    /// Reads a small place. `None` if the memory there is damaged.
+    pub fn read_sound(&mut self, place: Range<u32>) -> Result<Option<Vec<u8>>> {
+        let mut bytes = vec![0; place.len()];
+        let is_sound = self.read_if_sound(place, &mut |start, piece| {
+            bytes[start..start + piece.len()].copy_from_slice(piece);
+            Ok(())
+        })?;
+        Ok(is_sound.then_some(bytes))
+    }
+
     pub fn read(&mut self, place: Range<u32>, progress: OnProgress) -> Result<Vec<u8>> {
         let mut bytes = Vec::with_capacity(place.len());
         let mut report = Report::new(Stage::Reading, place.len(), true, progress)?;
@@ -135,8 +172,22 @@ impl Connection {
     /// back. Leaves out the blocks that already have them, such as an unchanged
     /// bootloader.
     ///
+    /// `start` is where the firmware begins, without a bootloader before it. As long
+    /// as anything is unfinished, nothing is there, so the radio doesn't run a part
+    /// of its firmware, and a copy of that can't be mistaken for a complete one.
+    ///
+    /// Memory after the bytes stays as it is up to `end`, or is erased if
+    /// [`writes_blindly`](Self::writes_blindly).
+    ///
     /// This is only safe with firmware for this radio.
-    pub fn write(&mut self, address: u32, bytes: &[u8], progress: OnProgress) -> Result<()> {
+    pub fn write(
+        &mut self,
+        address: u32,
+        bytes: &[u8],
+        start: Option<u32>,
+        end: u32,
+        progress: OnProgress,
+    ) -> Result<()> {
         let place = address..address + bytes.len() as u32;
         let blocks = self.memory.to_erase(&place).ok_or(Error::CannotWrite)?;
         if !self.device.can_write || blocks.first().is_none_or(|first| first.start != address) {
@@ -154,41 +205,74 @@ impl Connection {
 
         let mut report = Report::new(Stage::Comparing, bytes.len(), can_stop, progress)?;
         let mut to_write = Vec::new();
+        let mut unchanged_start = None;
+        let after = blocks.last().map_or(end, |last| last.end)..end;
         for block in blocks {
             let new = bytes_for(&block);
             let place = block.start..block.start + new.len() as u32;
-            let mut rest = new;
             let mut is_same = true;
-            self.read_pieces(place, &mut |piece| {
-                let (expected, after) = rest.split_at(piece.len());
-                is_same &= piece == expected;
-                rest = after;
-                report.add(piece.len())
-            })?;
-            if !is_same {
+            let mut reported = 0;
+            let is_sound = !self.writes_blindly
+                && self.read_if_sound(place, &mut |start, piece| {
+                    let end = start + piece.len();
+                    is_same &= piece == &new[start..end];
+                    let more = end.saturating_sub(reported);
+                    reported += more;
+                    report.add(more)
+                })?;
+            report.add(new.len() - reported)?;
+            if !(is_sound && is_same) {
                 to_write.push((block, new));
+            } else if Some(block.start) == start {
+                unchanged_start = Some((block, new));
             }
         }
         if to_write.is_empty() {
             return Ok(());
         }
+        to_write.extend(unchanged_start);
+        // The start goes first, and comes back last.
+        to_write.sort_by_key(|(block, _)| Some(block.start) != start);
+        let mut to_erase: Vec<_> = to_write.iter().map(|(block, _)| block.clone()).collect();
+        if self.writes_blindly && !after.is_empty() {
+            to_erase.extend(self.memory.to_erase(&after).unwrap_or_default());
+        }
 
-        let total = to_write.iter().map(|(block, _)| block.len()).sum();
+        let total = to_erase.iter().map(|block| block.len()).sum();
         let mut report = Report::new(Stage::Erasing, total, can_stop, progress)?;
         // From here on, stopping would leave the radio without working firmware.
         report.can_stop = false;
-        for (block, _) in &to_write {
+        let was_changed = self.is_changed;
+        for (index, block) in to_erase.iter().enumerate() {
             self.is_changed = true;
-            self.dfu.erase(block.start)?;
+            if let Err(error) = self.dfu.erase(block.start) {
+                // Then it never erases anything.
+                if index == 0 && error == Error::Locked {
+                    self.is_changed = was_changed;
+                }
+                return Err(error);
+            }
             report.add(block.len())?;
         }
 
         let total = to_write.iter().map(|(_, new)| new.len()).sum();
         let mut report = Report::new(Stage::Writing, total, false, progress)?;
+        let mut last = None;
         for (block, new) in &to_write {
-            self.dfu.write(block.start, new, block.end, &mut |length| {
-                report.add(length)
-            })?;
+            let is_start = Some(block.start) == start;
+            let later = if is_start {
+                self.dfu.piece().min(new.len())
+            } else {
+                0
+            };
+            let (first, rest) = new.split_at(later);
+            last = last.or(is_start.then_some((block, first)));
+            let step = &mut |length| report.add(length);
+            (self.dfu).write(block.start + later as u32, rest, block.end, step)?;
+        }
+        if let Some((block, first)) = last {
+            let step = &mut |length| report.add(length);
+            self.dfu.write(block.start, first, block.end, step)?;
         }
 
         let mut report = Report::new(Stage::Checking, bytes.len(), false, progress)?;
@@ -205,6 +289,8 @@ impl Connection {
 
     /// Leaves a message in the radio's working memory and starts its bootloader,
     /// which then lets the other half of the memory be used. Connects to that.
+    ///
+    /// How long this can take is limited, but nobody can stop it.
     pub fn go_to_other_half(
         &mut self,
         message: &[u8],
@@ -219,9 +305,13 @@ impl Connection {
         self.dfu.write_message(place, message)?;
         self.dfu.start(start)?;
         let mut problem = Error::DidNotReturn;
-        for _ in 0..RETURN_LIMIT.as_millis() / LOOK_AGAIN.as_millis() {
+        let begin = self.bus.now();
+        let mut reported = Duration::ZERO;
+        while reported < RETURN_LIMIT {
             self.bus.pause(LOOK_AGAIN);
-            report.add(LOOK_AGAIN.as_millis() as usize)?;
+            let waited = (self.bus.now() - begin).min(RETURN_LIMIT);
+            report.add((waited - reported).as_millis() as usize)?;
+            reported = waited;
             let mut devices = match self.bus.devices() {
                 Ok(devices) => devices,
                 Err(error) => {
@@ -236,13 +326,15 @@ impl Connection {
                 half == Some(Half::External) || (half.is_none() && device.problem.is_some())
             });
             match devices.pop() {
-                None => (),
+                None => problem = Error::DidNotReturn,
                 Some(_) if !devices.is_empty() => problem = Error::SeveralDevices,
                 Some(device) => match Connection::open(self.bus.clone(), device) {
                     Ok(connection) => {
-                        let is_changed = self.is_changed;
-                        *self = connection;
-                        self.is_changed = is_changed;
+                        *self = Connection {
+                            is_changed: self.is_changed,
+                            writes_blindly: self.writes_blindly,
+                            ..connection
+                        };
                         return Ok(());
                     }
                     Err(error) => problem = error,

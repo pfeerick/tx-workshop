@@ -2,8 +2,8 @@
 
 use std::ops::Range;
 
-use crate::file::{FirmwareFile, Format, Step};
-use crate::names::{Name, find_all, marked, names, start_of};
+use crate::file::{FirmwareFile, Format, Part, Step};
+use crate::names::{Name, find_all, has_start_picture, marked, names, start_of};
 use crate::radio::{EXTERNAL, INTERNAL, Radio};
 use crate::uf2;
 
@@ -37,6 +37,10 @@ pub enum Unsuitable {
     /// the radio without a bootloader.
     #[error("the file has no bootloader")]
     NoBootloader,
+    /// Such as a copy of a radio's memory from while it had only a part of its
+    /// firmware, with the rest of older firmware behind it.
+    #[error("the firmware in it is incomplete, like after an update that was interrupted")]
+    Incomplete,
     #[error("the file is damaged or incomplete: {0}")]
     Damaged(&'static str),
 }
@@ -52,6 +56,10 @@ pub struct Firmware {
 impl Firmware {
     /// Finds out which radio a file is for. Refuses files with anything that a
     /// release of EdgeTX wouldn't have.
+    ///
+    /// A `.bin` has no length or checksum, so this can't always tell when its end is
+    /// missing. Files from a [`FirmwareStore`](crate::FirmwareStore) are complete.
+    /// For others, show how large they are.
     pub fn check(file: FirmwareFile) -> Result<Firmware, Unsuitable> {
         let mut found = Vec::new();
         if let Some(device) = file.device() {
@@ -74,6 +82,10 @@ impl Firmware {
                 found: file.format(),
             });
         }
+        // A radio's UF2 drive can write blocks that this library would leave out.
+        if !file.has_only_usual_blocks() {
+            return Err(Unsuitable::Damaged("it has other blocks than it should"));
+        }
         let (bootloader, program) = split(&file, radio)?;
         if find_all(start_of(bootloader, 0..bootloader.len()), b"BOOT")
             .next()
@@ -81,30 +93,13 @@ impl Firmware {
         {
             return Err(Unsuitable::NoBootloader);
         }
-        for part in [bootloader, program] {
-            let names = names(start_of(part, 0..part.len()));
-            if names.is_empty() {
-                return Err(Unsuitable::NoName);
-            }
-            found.extend(names.into_iter().map(|name| name.board));
+        let names = names(start_of(bootloader, 0..bootloader.len()));
+        if names.is_empty() {
+            return Err(Unsuitable::NoName);
         }
-        // This one is near the end, so it shows that the file isn't cut off.
-        let mut ends: Vec<_> = marked(program, "FW").collect();
-        if ends.is_empty() {
-            return Err(Unsuitable::Damaged("its end is missing"));
-        }
-        // A copy of the whole memory can have the end of older firmware after it.
-        if is_whole(&file, radio) {
-            ends.truncate(1);
-        }
-        found.extend(
-            ends.iter()
-                .map(|text| text.trim_start_matches("edgetx-").to_owned()),
-        );
-        if let Some(other) = found.iter().find(|board| *board != radio.board) {
-            return Err(Unsuitable::Mixed(radio.board.to_owned(), other.clone()));
-        }
-        let version = version(program).ok_or(Unsuitable::NoName)?;
+        found.extend(names.into_iter().map(|name| name.board));
+        only_for(radio, found.iter().map(String::as_str))?;
+        let version = check_program(program, radio, is_whole(&file, radio))?;
         Ok(Firmware {
             file,
             radio,
@@ -115,22 +110,28 @@ impl Firmware {
     /// Checks a copy that was read from a radio of this kind. That can also be
     /// firmware that isn't EdgeTX's, so it doesn't need to have EdgeTX's names. If
     /// it has some, they have to be this radio's.
+    ///
+    /// This refuses copies from after a write by this library that wasn't finished.
+    /// After one by another program, or by the radio itself, it can miss that a part
+    /// is missing or from another build with the same number.
     pub fn check_copy(file: FirmwareFile, radio: &'static Radio) -> Result<Firmware, Unsuitable> {
-        let start = first_numbers(file.parts()[0].bytes());
-        let whole = INTERNAL..radio.firmware().end;
-        let starts = |[_, start, ..]: [u32; 4]| start & 1 != 0 && whole.contains(&start);
-        let could_run = is_whole(&file, radio) && start.is_some_and(starts);
+        if file.format() == Format::Bin && !is_whole(&file, radio) {
+            return Err(Unsuitable::Damaged("it isn't the radio's whole memory"));
+        }
         match Firmware::check(file.clone()) {
-            Ok(firmware) if firmware.radio != radio => {
-                let found = firmware.radio.board.to_owned();
-                Err(Unsuitable::Mixed(radio.board.to_owned(), found))
+            Ok(firmware) => {
+                only_for(radio, [firmware.radio.board])?;
+                Ok(firmware)
             }
-            Err(Unsuitable::NoName) if could_run => Ok(Firmware {
-                file,
-                radio,
-                version: String::new(),
-            }),
-            result => result,
+            Err(Unsuitable::NoName | Unsuitable::NoBootloader) if is_whole(&file, radio) => {
+                let version = check_other_firmware(&file, radio)?;
+                Ok(Firmware {
+                    file,
+                    radio,
+                    version,
+                })
+            }
+            error => error,
         }
     }
 
@@ -173,9 +174,20 @@ impl Firmware {
         place.unwrap_or(MESSAGE_PLACE)
     }
 
-    /// Whether another file puts the same in the radio's memory.
-    pub fn is_same_as(&self, other: &FirmwareFile) -> bool {
-        self.file.steps().eq(other.steps())
+    /// Whether the radio that a copy was read from had this firmware. What the copy
+    /// has after the end of the firmware doesn't matter.
+    pub fn is_in(&self, copy: &FirmwareFile) -> bool {
+        let mut copied = copy.steps();
+        let is_in = self.file.steps().all(|step| match (step, copied.next()) {
+            (Step::Write(part), Some(Step::Write(copy))) => {
+                // A `.bin` doesn't say where it goes.
+                let place = |part: &Part| part.address.unwrap_or(INTERNAL);
+                place(part) == place(copy) && copy.bytes().starts_with(part.bytes())
+            }
+            (Step::Restart(restart), Some(Step::Restart(copy))) => restart == copy,
+            _ => false,
+        });
+        is_in && copied.next().is_none()
     }
 
     /// Puts together what was read from an STM32H7 radio, as in EdgeTX's own files.
@@ -212,6 +224,85 @@ fn version(program: &[u8]) -> Option<String> {
     let full = full.and_then(|text| text.split([' ', '"']).next());
     let (number, commit) = name.version.split_once(' ')?;
     Some(format!("{} {commit}", full.unwrap_or(number)))
+}
+
+/// Refuses names of other radios.
+fn only_for<'a>(
+    radio: &Radio,
+    boards: impl IntoIterator<Item = &'a str>,
+) -> Result<(), Unsuitable> {
+    match boards.into_iter().find(|board| *board != radio.board) {
+        Some(other) => Err(Unsuitable::Mixed(radio.board.to_owned(), other.to_owned())),
+        None => Ok(()),
+    }
+}
+
+/// Checks EdgeTX's firmware without its bootloader, and gives the version.
+/// `is_copy` if older firmware can be behind it.
+fn check_program(program: &[u8], radio: &Radio, is_copy: bool) -> Result<String, Unsuitable> {
+    let names = names(start_of(program, 0..program.len()));
+    if names.is_empty() {
+        return Err(Unsuitable::NoName);
+    }
+    only_for(radio, names.iter().map(|name| &name.board[..]))?;
+    // These are in the last part of the firmware.
+    let mut ends: Vec<_> = marked(program, "FW").collect();
+    if ends.is_empty() {
+        return Err(Unsuitable::Damaged("its end is missing"));
+    }
+    if is_copy {
+        ends.truncate(1);
+    }
+    only_for(
+        radio,
+        ends.iter().map(|text| text.trim_start_matches("edgetx-")),
+    )?;
+    if radio.has_start_picture() && !has_start_picture(program) {
+        return Err(Unsuitable::Damaged("its start-up picture is missing"));
+    }
+    if !is_of_one_version(program) {
+        return Err(Unsuitable::Incomplete);
+    }
+    version(program).ok_or(Unsuitable::NoName)
+}
+
+/// Checks firmware that isn't EdgeTX's, or only in part. Gives the version if the
+/// firmware after the bootloader is EdgeTX's.
+fn check_other_firmware(file: &FirmwareFile, radio: &Radio) -> Result<String, Unsuitable> {
+    let (bootloader, program) = split(file, radio)?;
+    let whole = INTERNAL..radio.firmware().end;
+    let starts_in = |bytes: &[u8], place: &Range<u32>| {
+        first_numbers(bytes).is_some_and(|[_, start, ..]| start & 1 != 0 && place.contains(&start))
+    };
+    if !starts_in(bootloader, &whole) {
+        return Err(Unsuitable::Incomplete);
+    }
+    let name = first_name(bootloader);
+    only_for(radio, name.iter().map(|name| &name.board[..]))?;
+    if first_name(program).is_some() {
+        return check_program(program, radio, true);
+    }
+    // EdgeTX's bootloader has to find something to start.
+    if name.is_some() && !starts_in(program, &radio.firmware()) {
+        return Err(Unsuitable::Incomplete);
+    }
+    Ok(String::new())
+}
+
+/// Whether the name at the start of firmware and the version near its end belong
+/// together.
+fn is_of_one_version(program: &[u8]) -> bool {
+    let name = first_name(program);
+    let number = name
+        .as_ref()
+        .and_then(|name| name.version.split(' ').next());
+    let full = marked(program, "VERS").next();
+    // The one at the start can leave out what follows the numbers.
+    let number = number.map(|number| number.trim_start_matches('v').trim_end_matches('-'));
+    match (number, full) {
+        (Some(number), Some(full)) => full.trim_start_matches('v').starts_with(number),
+        _ => false,
+    }
 }
 
 fn is_whole(file: &FirmwareFile, radio: &Radio) -> bool {

@@ -72,6 +72,15 @@ impl Radio {
         self.processor == Processor::H7
     }
 
+    /// Whether its firmware has a start-up picture inside, as for all radios
+    /// without colour.
+    pub(crate) fn has_start_picture(&self) -> bool {
+        matches!(
+            self.processor,
+            Processor::F4Small | Processor::F4 | Processor::H5
+        )
+    }
+
     pub(crate) fn bootloader(&self) -> Range<u32> {
         let size = match self.processor {
             Processor::F4Small | Processor::F4 => 32 * KB,
@@ -129,6 +138,10 @@ mod tests {
         assert_eq!(Radio::ALL.len(), all.len());
         let with_drive = Radio::ALL.iter().filter(|radio| radio.has_uf2_drive());
         assert_eq!(with_drive.count(), 14);
+        for radio in RadioType::ALL {
+            let has_picture = Radio::for_board(radio.board).unwrap().has_start_picture();
+            assert_eq!(has_picture, !radio.has_colour_screen, "{}", radio.board);
+        }
     }
 
     #[test]

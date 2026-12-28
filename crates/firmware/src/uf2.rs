@@ -55,6 +55,9 @@ pub(crate) struct Block<'a> {
     pub version: Option<&'a str>,
     /// Whether it has a checksum over more than itself.
     pub has_checksum: bool,
+    /// Whether it is like the blocks in EdgeTX's own files: with a note of what it
+    /// is for, and with bytes for the memory or a restart, but nothing else.
+    pub is_usual: bool,
 }
 
 fn number(bytes: &[u8], at: usize) -> u32 {
@@ -97,6 +100,7 @@ impl<'a> Block<'a> {
             device: None,
             version: None,
             has_checksum: flags & HAS_MD5 != 0,
+            is_usual: false,
         };
         let mut restart = None;
         if flags & HAS_TAGS != 0 {
@@ -121,6 +125,12 @@ impl<'a> Block<'a> {
             None if is_memory => Purpose::Memory,
             None => Purpose::Other,
         };
+        let has_usual_form = match read.purpose {
+            Purpose::Memory => flags == HAS_TAGS && length == PIECE,
+            Purpose::Restart(_) => flags == HAS_TAGS | NOT_MAIN_MEMORY,
+            Purpose::Other => false,
+        };
+        read.is_usual = has_usual_form && read.device.is_some() && !read.has_checksum;
         Ok(read)
     }
 }

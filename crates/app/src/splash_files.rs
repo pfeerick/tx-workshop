@@ -228,7 +228,7 @@ pub(crate) mod tests {
         };
         assert!(error(&made_up("t15", 1)).contains("colour screen"));
         assert!(error(&made_up("gx12", 2)).contains("more than one start-up picture"));
-        assert!(error(&made_up("gx12", 0)).contains("no start-up picture"));
+        assert!(error(&made_up("gx12", 0)).contains("start-up picture is missing"));
         assert!(error(b"text").len() > 10);
         assert!(Opened::read(folder.clone()).is_err());
         fs::remove_dir_all(folder).unwrap();

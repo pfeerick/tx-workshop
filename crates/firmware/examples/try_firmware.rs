@@ -51,8 +51,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             println!();
             let backup = Backups::new(folder).keep(radio, &file, jiff::Timestamp::now())?;
-            let version = backup.open()?.version().to_owned();
-            println!("{}: {} {version}", backup.path.display(), radio.board);
+            println!("Saved as {}", backup.path.display());
+            match backup.open() {
+                Ok(firmware) => println!("{} {}", radio.board, firmware.version()),
+                Err(error) => println!("TX Workshop couldn't write it back: {error}"),
+            }
         }
         ["download", board, folder, ref tag @ ..] => {
             let radio = Radio::for_board(board).ok_or("This radio isn't known.")?;

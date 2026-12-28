@@ -139,7 +139,7 @@ cargo run --release -p tx-workshop-firmware --example try_firmware -- read targe
   SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="df11", TAG+="uaccess"
   ```
 
-- **Windows** needs the WinUSB driver for the device `STM32 BOOTLOADER`. [Zadig](https://zadig.akeo.ie/) can install it while the radio is in DFU mode.
+- **Windows** needs the WinUSB driver for the device `STM32 BOOTLOADER`. [Zadig](https://zadig.akeo.ie/) can install it while the radio is in DFU mode. A radio with an STM32H7 restarts in the middle, and Windows can show it as another device then, which may need the driver too.
 
 If you change what `crates/firmware` accepts, also check it with the files of an [EdgeTX release](https://github.com/EdgeTX/edgetx/releases). Unpack the release's firmware zip outside this repository, and never add a file from it. Each line should name the same radio as the file does:
 

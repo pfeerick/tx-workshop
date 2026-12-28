@@ -4,6 +4,7 @@ use std::ops::ControlFlow;
 
 use super::*;
 use crate::connection::Stage;
+use crate::dfu::RequestError;
 use crate::test_device::{F4, F4_LARGE, H7, Mode, TestBus};
 use crate::test_files::TestFirmware;
 
@@ -35,7 +36,12 @@ fn tx15() -> (TestBus, Firmware) {
 }
 
 fn connect(bus: &TestBus) -> Result<ConnectedRadio> {
-    ConnectedRadio::find_on(Arc::new(bus.clone())).map(Option::unwrap)
+    ConnectedRadio::find_on(Arc::new(bus.clone()), false).map(Option::unwrap)
+}
+
+fn repair(bus: &TestBus) -> ConnectedRadio {
+    let radio = ConnectedRadio::find_on(Arc::new(bus.clone()), true);
+    radio.unwrap().unwrap()
 }
 
 /// Whether the radio has the firmware now.
@@ -66,7 +72,7 @@ fn only_one_device_can_be_there() {
     assert_eq!(connect(&bus).err(), Some(Error::SeveralDevices));
     bus.radio().others = 0;
     bus.radio().mode = Mode::Runs;
-    let found = ConnectedRadio::find_on(Arc::new(bus.clone()));
+    let found = ConnectedRadio::find_on(Arc::new(bus.clone()), false);
     assert!(found.unwrap().is_none());
 }
 
@@ -165,9 +171,10 @@ fn writes_a_radio_with_one_memory() {
     assert!(has(&bus, &new));
     // The firmware ends in the sixth block.
     let erased = bus.radio().erased.clone();
+    // The start of the firmware goes first.
     assert_eq!(
         erased,
-        [0, 0x4000, 0x8000, 0xc000, 0x1_0000, 0x2_0000].map(|a| INTERNAL + a)
+        [0x8000, 0, 0x4000, 0xc000, 0x1_0000, 0x2_0000].map(|a| INTERNAL + a)
     );
     assert_eq!(bus.radio().mode, Mode::Processor);
 }
@@ -185,7 +192,7 @@ fn writes_only_blocks_that_differ() {
     file.replace(0, 0x2_4000..0x2_4004, &[1, 2, 3, 4]).unwrap();
     let changed = Firmware::check(file).unwrap();
     write(&bus, &changed).unwrap();
-    assert_eq!(bus.radio().erased, [INTERNAL + 0x2_0000]);
+    assert_eq!(bus.radio().erased, [INTERNAL + 0x8000, INTERNAL + 0x2_0000]);
     assert!(has(&bus, &changed));
 }
 
@@ -238,7 +245,7 @@ fn an_unchanged_bootloader_is_left_alone() {
     bus.radio().external[blocks / 3] ^= 1;
     write(&bus, &new).unwrap();
     let erased = bus.radio().erased.clone();
-    assert_eq!(erased, [EXTERNAL + 0x1_0000]);
+    assert_eq!(erased, [EXTERNAL, EXTERNAL + 0x1_0000]);
     assert!(has(&bus, &new));
 }
 
@@ -252,6 +259,16 @@ fn a_radio_that_does_not_come_back_is_reported() {
     bus.start_dfu_again();
     write(&bus, &new).unwrap();
     assert!(has(&bus, &new));
+}
+
+#[test]
+fn waiting_for_a_radio_ends() {
+    let (bus, new) = tx15();
+    bus.radio().never_ready = true;
+    let error = write(&bus, &new).unwrap_err();
+    assert_eq!((error.error, error.is_changed), (Error::NoAnswer, true));
+    let waited = bus.radio().clock.as_secs();
+    assert!((30..60).contains(&waited), "{waited}");
 }
 
 #[test]
@@ -309,6 +326,156 @@ fn broken_firmware_is_not_kept_as_a_copy() {
     let read = connect(&bus).unwrap().read(&mut quietly);
     assert_eq!(read, Err(Error::NoFirmware));
     assert_eq!(bus.radio().mode, Mode::Runs);
+}
+
+#[test]
+fn a_radio_without_edgetx_bootloader_can_be_written_but_not_copied() {
+    let (bus, new) = tx15();
+    bus.radio().internal[0x1a0..0x1a6].copy_from_slice(b"other-");
+    let mut radio = connect(&bus).unwrap();
+    assert_eq!((radio.name(), radio.radio()), (None, None));
+    radio.say_which(new.radio()).unwrap();
+    assert_eq!(radio.read(&mut quietly), Err(Error::CannotCopy));
+    radio.write(&new, &mut quietly).unwrap();
+    assert!(has(&bus, &new));
+}
+
+#[test]
+fn what_is_behind_the_bootloader_stays() {
+    let (bus, new) = tx15();
+    bus.radio().internal[0x1_8000..0x1_8004].copy_from_slice(b"mine");
+    write(&bus, &new).unwrap();
+    assert!(has(&bus, &new));
+    assert_eq!(bus.radio().erased[0], INTERNAL);
+    assert_eq!(&bus.radio().internal[0x1_8000..0x1_8004], b"mine");
+}
+
+#[test]
+fn what_is_behind_the_bootloader_survives_a_second_try() {
+    let (bus, new) = tx15();
+    bus.radio().internal[0x1_8000..0x1_8004].copy_from_slice(b"mine");
+    bus.radio().bad_cell = Some(INTERNAL + 0x5000);
+    let mut radio = connect(&bus).unwrap();
+    let error = radio.write(&new, &mut quietly).unwrap_err();
+    assert_eq!(error.error, Error::Differs(INTERNAL + 0x5000));
+    bus.radio().bad_cell = None;
+    radio.write(&new, &mut quietly).unwrap();
+    assert_eq!(&bus.radio().internal[0x1_8000..0x1_8004], b"mine");
+}
+
+#[test]
+fn a_request_that_fails_once_does_not_look_like_damaged_memory() {
+    for (bus, new) in [gx12(), tx15()] {
+        write(&bus, &new).unwrap();
+        bus.start_dfu_again();
+        write(&bus, &new).unwrap();
+        let requests = bus.radio().requests;
+        for request in (0..requests).step_by(3) {
+            bus.start_dfu_again();
+            bus.radio().refuse_at = Some(request);
+            if let Ok(mut radio) = connect(&bus) {
+                // One in a name can leave it unread, but then nothing is written.
+                match radio.write(&new, &mut quietly) {
+                    Ok(()) => (),
+                    Err(error) => assert!(!error.is_changed, "{request}: {error:?}"),
+                }
+            }
+            assert!(bus.radio().erased.is_empty(), "{request}");
+        }
+    }
+}
+
+#[test]
+fn a_locked_radio_is_not_changed_by_a_repair() {
+    let (bus, new) = gx12();
+    bus.radio().is_locked = true;
+    let mut radio = repair(&bus);
+    radio.say_which(new.radio()).unwrap();
+    let error = radio.write(&new, &mut quietly).unwrap_err();
+    assert_eq!((error.error, error.is_changed), (Error::Locked, false));
+}
+
+/// It is behind the end of the firmware that is written next.
+#[test]
+fn a_repair_reaches_memory_behind_the_firmware() {
+    let (bus, new) = gx12();
+    let large = TestFirmware {
+        length: 800_000,
+        ..older("gx12")
+    };
+    bus.radio().loses_power_badly = true;
+    let mut radio = connect(&bus).unwrap();
+    bus.radio().unplug_while = Some((Stage::Writing, INTERNAL + 0x9_0000));
+    let result = radio.write(&firmware(large.bin(SMALL)), &mut quietly);
+    assert!(result.unwrap_err().is_changed && bus.radio().is_unreadable());
+    bus.start_dfu_again();
+    write(&bus, &new).unwrap();
+    let mut radio = connect(&bus).unwrap();
+    assert!(matches!(radio.read(&mut quietly), Err(Error::Refused(_))));
+    drop(radio);
+
+    bus.start_dfu_again();
+    let mut radio = repair(&bus);
+    radio.say_which(new.radio()).unwrap();
+    radio.write(&new, &mut quietly).unwrap();
+    assert!(new.is_in(&connect(&bus).unwrap().read(&mut quietly).unwrap()));
+}
+
+#[test]
+fn only_an_unfinished_change_prevents_a_copy() {
+    let (bus, new) = gx12();
+    let mut radio = connect(&bus).unwrap();
+    radio.write(&new, &mut quietly).unwrap();
+    let copy = radio.read(&mut quietly).unwrap();
+    assert!(new.is_in(&copy));
+    let place = new.internal().len() - 1;
+    let old = firmware(older("gx12").bin(SMALL));
+    bus.radio().bad_cell = Some(INTERNAL + place as u32);
+    let error = radio.write(&old, &mut quietly).unwrap_err();
+    assert!(error.is_changed);
+    assert_eq!(radio.read(&mut quietly), Err(Error::NoFirmware));
+}
+
+#[test]
+fn memory_that_can_no_longer_be_read_can_be_written_again() {
+    for (bus, new) in [gx12(), tx15()] {
+        for hangs in [None, Some(RequestError::Gone), Some(RequestError::NoAnswer)] {
+            for stage in [Stage::Erasing, Stage::Writing] {
+                bus.start_dfu_again();
+                {
+                    let mut radio = bus.radio();
+                    radio.loses_power_badly = true;
+                    radio.hangs = hangs.clone();
+                    radio.unplug_while = Some((stage, INTERNAL));
+                    // Something in that block differs again.
+                    radio.internal[0x21] ^= 0xff;
+                }
+                let mut radio = connect(&bus).unwrap();
+                radio.say_which(new.radio()).unwrap();
+                let error = radio.write(&new, &mut quietly).unwrap_err();
+                assert_eq!((error.error, error.is_changed), (Error::Gone, true));
+                assert!(bus.radio().is_unreadable());
+
+                bus.start_dfu_again();
+                let begin = bus.radio().clock;
+                let found = connect(&bus);
+                assert!((bus.radio().clock - begin).as_secs() < 20);
+                let mut radio = if let Some(hangs) = &hangs {
+                    assert_eq!(found.err(), Some(hangs.clone().into()));
+                    bus.start_dfu_again();
+                    repair(&bus)
+                } else {
+                    let found = found.unwrap();
+                    assert_eq!(found.name(), None);
+                    found
+                };
+                assert_eq!(radio.radio(), None);
+                radio.say_which(new.radio()).unwrap();
+                radio.write(&new, &mut quietly).unwrap();
+                assert!(has(&bus, &new) && !bus.radio().is_unreadable());
+            }
+        }
+    }
 }
 
 #[test]
@@ -373,14 +540,18 @@ fn pull_out_everywhere(
     bus: impl Fn(&TestFirmware) -> TestBus,
     new_file: Vec<u8>,
 ) {
+    // The end of this is behind the new one in a block of its own. The version is
+    // the same, so that doesn't show in a copy with parts of both.
     let old = TestFirmware {
         length: 20_000,
+        version: new.version,
         ..older(new.board)
     };
     let new = firmware(new_file);
     let new_radio = || {
         let bus = bus(&old);
         bus.radio().piece = 4096;
+        bus.radio().loses_power_badly = true;
         bus
     };
     let bus = new_radio();
@@ -410,6 +581,14 @@ fn pull_out_everywhere(
                 let radio = bus.radio();
                 let is_same = radio.internal == before.0 && radio.external == before.1;
                 assert!(error.is_changed || is_same, "{request}");
+                if new.external().is_none() {
+                    let copy = FirmwareFile::from_radio(INTERNAL, radio.internal.clone());
+                    let copy = Firmware::check_copy(copy, new.radio());
+                    let is_complete = copy.is_ok_and(|copy| is_same || new.is_in(copy.file()));
+                    let is_refused = !is_complete;
+                    let has_new = radio.internal.starts_with(new.internal());
+                    assert!(is_refused != (is_same || has_new), "{request}");
+                }
                 match error.is_changed {
                     true => changed += 1,
                     false => unchanged += 1,

@@ -4,11 +4,11 @@
 
 //! Finds devices in DFU mode on this computer's USB ports.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nusb::descriptors::language_id::US_ENGLISH;
 use nusb::transfer::{ControlIn, ControlOut, ControlType, Recipient, TransferError};
-use nusb::{ErrorKind, MaybeFuture};
+use nusb::{ErrorKind, GetDescriptorError, MaybeFuture};
 
 use crate::dfu::{ANSWER_LIMIT, Port, RequestError};
 use crate::error::{Error, Result};
@@ -43,10 +43,22 @@ pub(crate) trait Bus: Send + Sync {
     fn devices(&self) -> Result<Vec<Device>>;
     fn open(&self, device: &Device) -> Result<Box<dyn Port>>;
     fn pause(&self, time: Duration);
+    /// The time since some moment in the past.
+    fn now(&self) -> Duration;
 }
 
 /// This computer's USB ports.
-pub(crate) struct Usb;
+pub(crate) struct Usb {
+    start: Instant,
+}
+
+impl Usb {
+    pub fn new() -> Usb {
+        Usb {
+            start: Instant::now(),
+        }
+    }
+}
 
 impl Bus for Usb {
     fn devices(&self) -> Result<Vec<Device>> {
@@ -65,6 +77,10 @@ impl Bus for Usb {
     fn pause(&self, time: Duration) {
         std::thread::sleep(time);
     }
+
+    fn now(&self) -> Duration {
+        self.start.elapsed()
+    }
 }
 
 fn id(info: &nusb::DeviceInfo) -> String {
@@ -82,72 +98,73 @@ fn describe(info: &nusb::DeviceInfo) -> Option<Device> {
     if (info.vendor_id(), info.product_id()) != NUMBERS {
         return None;
     }
-    let mut interfaces = info.interfaces();
-    let interface =
-        interfaces.find(|other| is_dfu_mode(other.class(), other.subclass(), other.protocol()))?;
     let mut device = Device {
         problem: None,
         memory: None,
         can_read: false,
         can_write: false,
         id: id(info),
-        interface: interface.interface_number(),
+        interface: 0,
         setting: 0,
         piece: 0,
     };
-    match info.open().wait() {
-        Ok(opened) => read_details(&mut device, &opened),
-        Err(error) => device.problem = Some(from_usb(error)),
-    }
-    // Windows shows a device without a driver, but can't talk to it.
+    // Windows shows a device without a driver, but can't use it. Then it doesn't
+    // even list the interfaces with the device.
     #[cfg(windows)]
-    if device.problem.is_none()
-        && !(info.driver()).is_some_and(|driver| {
-            ["winusb", "usbccgp"].contains(&driver.to_ascii_lowercase().as_str())
-        })
+    if !(info.driver())
+        .is_some_and(|driver| ["winusb", "usbccgp"].contains(&driver.to_ascii_lowercase().as_str()))
     {
         device.problem = Some(Error::NoDriver);
+    }
+    match info.open().wait() {
+        Ok(opened) => read_details(&mut device, &opened)?,
+        Err(error) => device.problem = device.problem.or(Some(from_usb(error))),
     }
     Some(device)
 }
 
-fn read_details(device: &mut Device, opened: &nusb::Device) {
-    let mut languages = opened
-        .get_string_descriptor_supported_languages(ANSWER_LIMIT)
-        .wait()
-        .into_iter()
-        .flatten();
-    let language = languages.next().unwrap_or(US_ENGLISH);
-    let text = |index| {
-        let text = opened.get_string_descriptor(index, language, ANSWER_LIMIT);
-        text.wait().ok()
-    };
+/// `None` if it has nothing for DFU mode.
+fn read_details(device: &mut Device, opened: &nusb::Device) -> Option<()> {
+    if opened.configurations().next().is_none() {
+        let problem = || Error::Usb("the device in DFU mode doesn't say what it is".into());
+        device.problem.get_or_insert_with(problem);
+        return Some(());
+    }
     let settings = (opened.configurations())
         .flat_map(|configuration| configuration.interface_alt_settings().collect::<Vec<_>>());
-    let first = settings
-        .filter(|setting| setting.interface_number() == device.interface)
+    let settings: Vec<_> = settings
         .filter(|setting| is_dfu_mode(setting.class(), setting.subclass(), setting.protocol()))
-        .min_by_key(|setting| setting.alternate_setting());
-    let Some(first) = first else {
-        return;
-    };
+        .collect();
+    let first = (settings.iter())
+        .min_by_key(|setting| (setting.interface_number(), setting.alternate_setting()))?;
+    device.interface = first.interface_number();
     device.setting = first.alternate_setting();
-    let description = first.string_index().and_then(text);
-    device.memory = description.and_then(|text| Memory::parse(&text));
     // Some devices have this only after their last memory.
-    for configuration in opened.configurations() {
-        for setting in configuration.interface_alt_settings() {
-            for descriptor in setting.descriptors() {
-                if let &[9, 0x21, attributes, _, _, low, high, ..] = &descriptor[..]
-                    && setting.interface_number() == device.interface
-                {
-                    device.can_write = attributes & 1 != 0;
-                    device.can_read = attributes & 2 != 0;
-                    device.piece = u16::from_le_bytes([low, high]);
-                }
-            }
+    let same = (settings.iter()).filter(|setting| setting.interface_number() == device.interface);
+    for descriptor in same.flat_map(|setting| setting.descriptors()) {
+        if let &[9, 0x21, attributes, _, _, low, high, ..] = &descriptor[..] {
+            device.can_write = attributes & 1 != 0;
+            device.can_read = attributes & 2 != 0;
+            device.piece = u16::from_le_bytes([low, high]);
         }
     }
+    if let Some(index) = first.string_index() {
+        let languages = opened.get_string_descriptor_supported_languages(ANSWER_LIMIT);
+        let language = (languages.wait().into_iter().flatten().next()).unwrap_or(US_ENGLISH);
+        let text = opened.get_string_descriptor(index, language, ANSWER_LIMIT);
+        match text.wait() {
+            Ok(text) => device.memory = Memory::parse(&text),
+            // It could be a radio, so don't let this look like another device.
+            Err(error) if device.problem.is_none() => {
+                device.problem = Some(match error {
+                    GetDescriptorError::Transfer(error) => from_transfer(error).into(),
+                    error => Error::Usb(error.to_string()),
+                });
+            }
+            Err(_) => (),
+        }
+    }
+    Some(())
 }
 
 struct UsbPort(nusb::Interface);
@@ -202,6 +219,11 @@ fn from_usb(error: nusb::Error) -> Error {
         ErrorKind::Disconnected => Error::Gone,
         ErrorKind::Busy => Error::InUse,
         ErrorKind::PermissionDenied => Error::NoPermission,
+        // WinUSB lets only one program use a device, and calls this no access or a
+        // sharing violation.
+        ErrorKind::Other if cfg!(windows) && matches!(error.os_error(), Some(5 | 32)) => {
+            Error::InUse
+        }
         // Only Windows has drivers to install, and only for claiming an interface.
         ErrorKind::Unsupported if cfg!(windows) => Error::NoDriver,
         _ => Error::Usb(error.to_string()),

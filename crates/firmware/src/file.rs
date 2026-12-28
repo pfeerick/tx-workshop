@@ -112,6 +112,8 @@ pub struct FirmwareFile {
     device: Option<String>,
     version: Option<String>,
     has_checksum: bool,
+    /// Whether every block is like those in EdgeTX's own files.
+    has_only_usual_blocks: bool,
 }
 
 impl fmt::Debug for FirmwareFile {
@@ -170,6 +172,7 @@ impl FirmwareFile {
             device: None,
             version: None,
             has_checksum: false,
+            has_only_usual_blocks: true,
         }
     }
 
@@ -183,6 +186,7 @@ impl FirmwareFile {
         let mut device = None;
         let mut version = None;
         let mut has_checksum = false;
+        let mut has_only_usual_blocks = true;
         for (index, bytes) in blocks.iter().enumerate() {
             let wrong = |why: &str| BadFile::Damaged(format!("block {}: {why}", index + 1));
             let block = Block::read(bytes).map_err(wrong)?;
@@ -205,6 +209,7 @@ impl FirmwareFile {
                 *known = known.take().or(new);
             }
             has_checksum |= block.has_checksum;
+            has_only_usual_blocks &= block.is_usual;
             let data = &bytes[block.data.clone()];
             let place = index * BLOCK + block.data.start..index * BLOCK + block.data.end;
             match block.purpose {
@@ -243,6 +248,7 @@ impl FirmwareFile {
             device,
             version,
             has_checksum,
+            has_only_usual_blocks,
         };
         if file.parts.is_empty() {
             return Err(BadFile::Damaged("it has nothing for the memory".into()));
@@ -267,6 +273,10 @@ impl FirmwareFile {
     /// The version, as the file says it. A `.bin` says nothing here.
     pub fn version(&self) -> Option<&str> {
         self.version.as_deref()
+    }
+
+    pub(crate) fn has_only_usual_blocks(&self) -> bool {
+        self.has_only_usual_blocks
     }
 
     /// Never empty. A `.bin` has one part.

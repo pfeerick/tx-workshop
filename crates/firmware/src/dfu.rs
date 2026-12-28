@@ -91,22 +91,30 @@ pub(crate) struct Dfu {
     port: Box<dyn Port>,
     /// How many bytes it takes at once.
     piece: u16,
+    /// How long to wait for work that the device is doing.
+    limit: Duration,
 }
 
 impl Dfu {
-    /// `piece` is the number of bytes that the device says it takes at once.
-    pub fn new(port: Box<dyn Port>, piece: u16) -> Dfu {
-        Dfu {
+    /// Chooses a memory, and ends whatever the device was doing. `piece` is the
+    /// number of bytes that it says it takes at once.
+    pub fn connect(port: Box<dyn Port>, setting: u8, piece: u16) -> Result<Dfu> {
+        let mut dfu = Dfu {
             port,
             // Not every device says it. This is what AN3156 has as the most.
             piece: if piece == 0 { 2048 } else { piece },
-        }
+            // It has nothing to do yet, so it should answer at once.
+            limit: ANSWER_LIMIT,
+        };
+        dfu.port.select(setting)?;
+        dfu.make_idle()?;
+        dfu.limit = WORK_LIMIT;
+        Ok(dfu)
     }
 
-    /// Chooses a memory, and ends whatever the device was doing.
-    pub fn select(&mut self, setting: u8) -> Result<()> {
-        self.port.select(setting)?;
-        self.make_idle()
+    /// How many bytes it takes at once.
+    pub fn piece(&self) -> usize {
+        self.piece.into()
     }
 
     fn status(&mut self) -> Result<Status, RequestError> {
@@ -130,10 +138,10 @@ impl Dfu {
     /// Waits until the device has done what it was asked to do.
     fn finish(&mut self) -> Result<Status> {
         let mut waited = Duration::ZERO;
-        while waited < WORK_LIMIT {
+        while waited < self.limit {
             let pause = match self.status() {
                 Ok(status) if matches!(status.state, State::Busy | State::Waiting) => {
-                    status.pause.clamp(SHORT_PAUSE, ANSWER_LIMIT)
+                    status.pause.clamp(SHORT_PAUSE, self.limit)
                 }
                 Ok(status) => return Ok(status),
                 // Some devices don't answer while they erase.
@@ -246,6 +254,10 @@ impl Dfu {
         step: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> Result<()> {
         let result = self.read_pieces(place, step);
+        // Reading is no long work, so it won't answer any more.
+        if let Err(Error::NoAnswer) = result {
+            return result;
+        }
         // The device waits for the next piece otherwise.
         let idle = self.make_idle();
         result.and(idle)
@@ -287,7 +299,7 @@ impl Dfu {
     }
 
     /// Leaves DFU mode and starts the program at this address. The device goes
-    /// away while it does this, so this can only tell whether it refused.
+    /// away while it does this, so this fails only if its status says why.
     pub fn start(&mut self, address: u32) -> Result<()> {
         self.command(SET_ADDRESS, address)?;
         if self.port.send(DOWNLOAD, 0, &[]).is_ok()

@@ -37,14 +37,17 @@ impl Backups {
         }
     }
 
-    /// Keeps what was read from a radio, and makes sure that it can be written back.
+    /// Keeps what was read from a radio, whatever it is. [`Backup::open`] then says
+    /// whether this library can write it back, or why not.
     pub fn keep(
         &self,
         radio: &'static Radio,
         file: &FirmwareFile,
         now: Timestamp,
     ) -> Result<Backup> {
-        Firmware::check_copy(file.clone(), radio).map_err(|_| Error::NoFirmware)?;
+        if file.to_bytes().iter().all(|byte| *byte == 0xff) {
+            return Err(Error::NoFirmware);
+        }
         fs::create_dir_all(&self.folder).map_err(problem)?;
         let mut copy = tempfile::NamedTempFile::new_in(&self.folder).map_err(problem)?;
         copy.write_all(file.to_bytes()).map_err(problem)?;
@@ -57,6 +60,10 @@ impl Backups {
             let path = self.folder.join(file_name(radio, made_at));
             match copy.persist_noclobber(&path) {
                 Ok(_) => {
+                    // Without this, some systems can lose the name of a new file when
+                    // the computer loses power. Not all file systems can do it.
+                    #[cfg(unix)]
+                    let _ = fs::File::open(&self.folder).and_then(|folder| folder.sync_all());
                     let made_at = parse(&file_name(radio, made_at)).map_or(now, |(_, time)| time);
                     return Ok(Backup {
                         path,
@@ -100,7 +107,9 @@ impl Backups {
 }
 
 impl Backup {
-    /// Reads it again, to write it to the radio that it is from.
+    /// Reads it again and checks it, to write it to the radio that it is from. Fails
+    /// if the radio had firmware for another radio, or only a part of its firmware as
+    /// far as that shows: see [`Firmware::check_copy`].
     pub fn open(&self) -> Result<Firmware> {
         let bytes = fs::read(&self.path).map_err(problem)?;
         let file = FirmwareFile::open(bytes).map_err(|error| Error::File(error.to_string()))?;
@@ -164,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_nothing_that_could_not_be_written_back() {
+    fn says_what_could_not_be_written_back() {
         let folder = tempfile::tempdir().unwrap();
         let backups = Backups::new(folder.path());
         let gx12 = Radio::for_board("gx12").unwrap();
@@ -173,10 +182,21 @@ mod tests {
         assert_eq!(kept, Err(Error::NoFirmware));
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
 
-        // A damaged copy is noticed when it is opened.
-        let file = FirmwareFile::open(TestFirmware::new("gx12").bin(32 * 1024)).unwrap();
-        let backup = backups.keep(gx12, &file, Timestamp::UNIX_EPOCH).unwrap();
-        fs::write(&backup.path, &file.to_bytes()[..50_000]).unwrap();
+        let whole = |board| {
+            let mut bytes = TestFirmware::new(board).bin(32 * 1024);
+            bytes.resize(1024 * 1024, 0xff);
+            FirmwareFile::from_radio(0x0800_0000, bytes)
+        };
+        let keep = |file: &FirmwareFile| backups.keep(gx12, file, Timestamp::UNIX_EPOCH).unwrap();
+        // It had firmware for another radio by mistake. Perhaps that is still of use.
+        let other = keep(&whole("boxer"));
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+        assert!(matches!(other.open(), Err(Error::File(_))));
+        // A copy that lost its end later.
+        let good = whole("gx12");
+        let backup = keep(&good);
+        assert!(backup.open().is_ok());
+        fs::write(&backup.path, &good.to_bytes()[..1024 * 1024 - 4096]).unwrap();
         assert!(matches!(backup.open(), Err(Error::File(_))));
     }
 }

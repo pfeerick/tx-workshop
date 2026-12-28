@@ -58,6 +58,20 @@ pub(crate) fn marked<'a>(bytes: &'a [u8], marker: &str) -> impl Iterator<Item = 
     })
 }
 
+/// Whether there is a start-up picture with both ends, as in the firmware of all
+/// radios without colour.
+pub(crate) fn has_start_picture(program: &[u8]) -> bool {
+    find_all(program, b"SPS\0").any(|start| {
+        let rest = &program[start + 4..];
+        let length = match rest {
+            [128, 64, ..] => 1024,
+            [212, 64, ..] => 3070,
+            _ => return false,
+        };
+        rest[2..].get(length..length + 4) == Some(b"SPE\0")
+    })
+}
+
 pub(crate) fn find_all<'a>(bytes: &'a [u8], what: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
     let windows = bytes.windows(what.len()).enumerate();
     windows.filter_map(move |(index, window)| (window == what).then_some(index))

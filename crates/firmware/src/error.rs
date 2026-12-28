@@ -43,9 +43,15 @@ pub enum Error {
         firmware: &'static str,
         radio: &'static str,
     },
-    /// There is nothing in it that would be of use later.
-    #[error("the radio has no complete EdgeTX firmware to read")]
+    /// There is nothing to go back to later.
+    #[error("the radio has no complete firmware that could be written back")]
     NoFirmware,
+    /// This needs EdgeTX's own bootloader. Writing works without it, and what the
+    /// radio has now is lost then.
+    #[error(
+        "this radio's firmware can't be copied, because its bootloader isn't EdgeTX's or is damaged"
+    )]
+    CannotCopy,
     #[error("the radio doesn't let its memory be read")]
     CannotRead,
     #[error("the radio doesn't let its memory be written")]
@@ -75,6 +81,6 @@ pub struct WriteError {
     #[source]
     pub error: Error,
     /// Whether the radio's memory had already changed. If so, the radio needs to
-    /// be written again before it works. Its DFU mode is still there.
+    /// be written again before it works. The processor's DFU mode is still there.
     pub is_changed: bool,
 }
