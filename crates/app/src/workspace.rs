@@ -134,7 +134,6 @@ const SCREENS: [(&str, &[(&str, Screen)]); 4] = [
         "Model",
         &[
             ("Manage models", Screen::Models),
-            ("Compare models", Screen::Compare),
             ("Model setup", Screen::Setup),
         ],
     ),
@@ -165,10 +164,20 @@ const SCREENS: [(&str, &[(&str, Screen)]); 4] = [
         &[
             ("Radio settings", Screen::Settings),
             ("SD card", Screen::Card),
-            ("Write to a card", Screen::ToCard),
         ],
     ),
 ];
+
+/// The screens for jobs that one does now and then, which open from a menu.
+const TOOLS: [(&str, Screen); 2] = [
+    ("Compare models", Screen::Compare),
+    ("Write to a card", Screen::ToCard),
+];
+
+fn tool(screen: Screen) -> Option<&'static str> {
+    let tool = TOOLS.iter().find(|(_, other)| *other == screen)?;
+    Some(tool.0)
+}
 
 /// Whether a radio has what a screen is for.
 fn has_screen(radio: &RadioType, screen: Screen) -> bool {
@@ -390,6 +399,8 @@ impl Contents {
 pub struct MainWindow {
     open: Option<Open>,
     screen: Screen,
+    /// What to go back to from a tool.
+    before_tool: Screen,
     /// Where the list of screens at the side is scrolled to.
     side_scroll: ScrollHandle,
     simulator: Entity<SimulatorPanel>,
@@ -492,6 +503,7 @@ impl MainWindow {
         let mut this = MainWindow {
             open: None,
             screen: Screen::Mixes,
+            before_tool: Screen::Mixes,
             side_scroll: ScrollHandle::new(),
             simulator,
             simulator_shown: false,
@@ -1810,8 +1822,13 @@ impl MainWindow {
         labels::still_there(&mut self.ticked_labels, &contents.models);
         let card_labels = contents.models.list.labels.clone();
         let files = contents.files;
-        if !has_screen(contents.settings.hardware().radio, self.screen) {
+        let radio_type = contents.settings.hardware().radio;
+        if !has_screen(radio_type, self.screen) {
             self.screen = Screen::Setup;
+        }
+        if (is_etx && self.before_tool == Screen::Card) || !has_screen(radio_type, self.before_tool)
+        {
+            self.before_tool = Screen::Setup;
         }
         radio.update(cx, |radio, cx| {
             radio.set_files(files.clone());
@@ -2527,6 +2544,9 @@ impl MainWindow {
         if screen != self.screen {
             Previews::stop_all(cx);
         }
+        if tool(screen).is_some() && tool(self.screen).is_none() {
+            self.before_tool = self.screen;
+        }
         self.screen = screen;
         if screen == Screen::ToCard {
             self.look_for_transmitters(cx);
@@ -2657,11 +2677,7 @@ impl MainWindow {
                     continue;
                 }
                 // The packs are for a real card.
-                let other = match self.etx().is_some() {
-                    true => Screen::Card,
-                    false => Screen::ToCard,
-                };
-                if *screen == other {
+                if *screen == Screen::Card && self.etx().is_some() {
                     continue;
                 }
                 let (label, screen) = (*label, *screen);
@@ -2745,6 +2761,7 @@ impl MainWindow {
             .children(folder)
             .child(div().flex_1())
             .children(self.report_menu(cx))
+            .children(self.tools_menu(cx))
             .child(
                 Button::new("simulator")
                     .small()
@@ -2799,6 +2816,91 @@ impl MainWindow {
                         this.save(Next::Stay, window, cx);
                     })),
             )
+    }
+
+    /// The jobs that aren't about one part of the model. Those that can't be done
+    /// now are there too, and say what they need.
+    fn tools_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let open = self.open.as_ref()?;
+        let is_etx = open.file.is_some();
+        let has_copies = open.saving.read(cx).has_model_copies();
+        let this = cx.entity().downgrade();
+        let button = Button::new("tools")
+            .small()
+            .outline()
+            .debug_selector(|| "tools".into())
+            .label("Tools")
+            .dropdown_caret(true)
+            .selected(tool(self.screen).is_some())
+            // Without this, a screen reader can't press the button.
+            .on_click(|_, _, _| {});
+        let menu = button.dropdown_menu(move |menu, _, _| {
+            type Job = fn(&mut MainWindow, &mut Window, &mut Context<MainWindow>);
+            let item = |label: &'static str, can: bool, job: Job| {
+                let this = this.clone();
+                let item = PopupMenuItem::new(label).disabled(!can);
+                item.on_click(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| job(this, window, cx));
+                })
+            };
+            let write = match is_etx {
+                true => "Write this file to a card…",
+                false => "Write an .etx file to a card (open the file first)",
+            };
+            let export = match is_etx {
+                true => "Copy a card to an .etx file (open the card first)",
+                false => "Copy this card to a new .etx file…",
+            };
+            let put_back = match (is_etx, has_copies) {
+                (true, _) => "Put back copies of models (open a card first)",
+                (_, false) => "Put back copies of models (there are none yet)",
+                _ => "Put back copies of models…",
+            };
+            menu.max_w(px(420.))
+                .item(item("Compare models", true, |this, window, cx| {
+                    this.show_screen(Screen::Compare, window, cx);
+                }))
+                .item(item(put_back, has_copies, |this, window, cx| {
+                    this.show_model_copies(window, cx);
+                }))
+                .separator()
+                .item(item(write, is_etx, |this, window, cx| {
+                    this.show_screen(Screen::ToCard, window, cx);
+                }))
+                .item(item(export, !is_etx, |this, window, cx| {
+                    this.ask_for_place(window, cx, |this, path, window, cx| {
+                        this.export_card(path, window, cx);
+                    });
+                }))
+        });
+        Some(menu)
+    }
+
+    /// Above a tool, as it isn't in the list of screens.
+    fn tool_title(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.open.as_ref()?;
+        let title = tool(self.screen)?;
+        let line = h_flex()
+            .flex_none()
+            .justify_between()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .child(
+                Button::new("close-tool")
+                    .small()
+                    .ghost()
+                    .icon(IconName::Close)
+                    .debug_selector(|| "close-tool".into())
+                    .accessibility_label("Close")
+                    .tooltip("Close")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_screen(this.before_tool, window, cx);
+                    })),
+            );
+        Some(line)
     }
 
     fn card_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -3542,7 +3644,13 @@ impl Render for MainWindow {
                             .flex_1()
                             .min_w_0()
                             .overflow_x_scroll()
-                            .child(div().size_full().min_w(SMALLEST_TABLE).child(content)),
+                            .child(
+                                v_flex()
+                                    .size_full()
+                                    .min_w(SMALLEST_TABLE)
+                                    .children(self.tool_title(cx))
+                                    .child(div().flex_1().min_h_0().w_full().child(content)),
+                            ),
                     )
                     .when(is_open && self.simulator_shown && !has_own_window, |row| {
                         row.child(self.simulator.clone())
@@ -6042,7 +6150,6 @@ pub(crate) mod tests {
         let settings = read("RADIO/radio.yml");
 
         let (main, cx) = open(&card, cx);
-        assert!(cx.debug_bounds("screen-Write to a card").is_none());
         open_path(&main, &path, cx);
         assert!(cx.debug_bounds("screen-SD card").is_none());
         set_first_weight(&main, 35, cx);
@@ -6050,7 +6157,7 @@ pub(crate) mod tests {
             main.open.as_ref().unwrap().to_card.clone().unwrap()
         });
         let plan = |cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.shown_plan());
-        click("screen-Write to a card", cx);
+        show(&main, Screen::ToCard, cx);
 
         // It is about the saved file.
         click("to-card-0", cx);
@@ -6137,6 +6244,14 @@ pub(crate) mod tests {
                     click(selector, cx);
                 }
             }
+            main.update_in(cx, |main, window, cx| {
+                main.show_screen(Screen::Settings, window, cx);
+                main.show_screen(Screen::Compare, window, cx);
+            });
+            cx.run_until_parked();
+            click("close-tool", cx);
+            assert!(cx.debug_bounds("close-tool").is_none());
+            assert_eq!(main.read_with(cx, |main, _| main.screen), Screen::Settings);
             main.read_with(cx, |main, cx| {
                 assert!(main.make_report(Subject::Model, cx).is_none());
                 assert!(main.make_report(Subject::Radio, cx).is_some());

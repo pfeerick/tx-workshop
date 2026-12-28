@@ -15,7 +15,7 @@ Development has just started. The app can already:
 - look at a report of a model or of the radio's settings, choose its look and sections, and print it or save it as a PDF or a web page
 - open `.etx` files, change the models and settings in them, and make new ones from a card
 - write the models and settings of an `.etx` file to a radio's card, after showing what changes there
-- compare two models, also from two cards or different radios, and see each setting that differs
+- compare two models, also from two cards or different radios, and see each setting that differs (in the **Tools** menu)
 - create, copy and delete models, bring deleted ones back, and put back the copies that the app keeps when it changes them for another owner's ID
 - edit, add, move and delete mixes and input lines, and save them without touching any other setting in the file
 - name inputs and outputs, and set each output's limits, subtrim, direction, curve and centre
