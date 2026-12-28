@@ -135,6 +135,7 @@ fn rows(document: &Document) -> Vec<Row> {
             break;
         };
         rows.push(Row {
+            conflict: None,
             number,
             summary: format!("{label}: {text}"),
             cells: vec![label, unit_name(sensor.unit).into(), value(sensor, model)],

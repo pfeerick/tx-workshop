@@ -61,6 +61,7 @@ fn rows(document: &Document) -> Vec<Row> {
                 .any(|value| matches!(value, GlobalValue::Own(own) if !limits.contains(own)));
             let warnings = outside.then(|| "A value is outside the variable's limits.".to_owned());
             Row {
+                conflict: None,
                 number: variable.number,
                 summary: format!("{title}: {}, {}", values(variable), summary(variable)),
                 cells: vec![
@@ -154,6 +155,7 @@ fn form(document: &Document, number: u8) -> Layout {
             "The values are stored with the flight modes, which can't be edited: {problem}."
         ));
         return Layout {
+            conflict: None,
             rows,
             notes,
             drawing: None,
@@ -219,6 +221,7 @@ fn form(document: &Document, number: u8) -> Layout {
         ),
     ];
     Layout {
+        conflict: None,
         rows,
         notes,
         drawing: None,

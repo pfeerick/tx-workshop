@@ -79,6 +79,7 @@ fn rows(document: &Document) -> Vec<Row> {
             let title = format!("CV{}", curve.number);
             let warning = !used && !users.is_empty();
             Row {
+                conflict: None,
                 number: curve.number,
                 cells: vec![
                     title.clone(),
@@ -193,6 +194,7 @@ fn form(document: &Document, number: u8) -> Layout {
     }
     let shown = curve.clone();
     Layout {
+        conflict: None,
         rows,
         notes,
         buttons: vec![

@@ -58,6 +58,8 @@ pub struct Layout {
     pub rows: Vec<Vec<Control>>,
     /// Explanations under the controls.
     pub notes: Vec<String>,
+    /// What is wrong between this entry and others.
+    pub conflict: Option<String>,
     pub buttons: Vec<Action>,
     pub drawing: Option<Drawing>,
 }
@@ -1011,6 +1013,12 @@ impl Render for EntryForm {
         let controls = v_flex()
             .gap_4()
             .children(rows)
+            .children(
+                self.layout
+                    .conflict
+                    .clone()
+                    .map(|text| form::conflict(text, cx)),
+            )
             .when(!notes.is_empty(), |body| {
                 body.child(v_flex().gap_1().children(notes))
             })

@@ -73,6 +73,7 @@ fn rows(document: &Document) -> Vec<Row> {
     let row = |timer: &Timer| {
         let missing = describe::missing(&[], &[&timer.switch], model.radio);
         Row {
+            conflict: None,
             number: timer.number,
             cells: vec![
                 format!("Timer {}", timer.number),

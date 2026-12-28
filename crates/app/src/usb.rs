@@ -89,8 +89,8 @@ fn known_choices<T: Copy + PartialEq>(
     form::with_current(choices.collect(), now, || UNKNOWN.into())
 }
 
-/// Warns if another channel does the same.
-fn warnings(usb: &UsbSetup, channel: u8) -> Vec<String> {
+/// Names the other channels that do the same. The radio allows it, but warns.
+fn conflict(usb: &UsbSetup, channel: u8) -> Option<String> {
     let clashes = usb.clashes();
     let others = clashes.iter().filter_map(|(one, two)| match channel {
         channel if channel == *one => Some(*two),
@@ -98,12 +98,27 @@ fn warnings(usb: &UsbSetup, channel: u8) -> Vec<String> {
         _ => None,
     });
     let others: Vec<_> = others.map(|other| format!("CH{}", other + 1)).collect();
-    match others.is_empty() {
-        true => Vec::new(),
-        false => vec![format!(
-            "It uses the same button or axis as {}.",
-            crate::parts::joined(&others)
-        )],
+    let what = match usb.channels.get(usize::from(channel))?.role {
+        JoystickRole::Buttons { .. } => "a button",
+        _ => "the axis",
+    };
+    (!others.is_empty()).then(|| format!("Also uses {what} of {}", crate::parts::joined(&others)))
+}
+
+/// What comes of a conflict, for a channel with this role.
+fn outcome(role: &JoystickRole) -> &'static str {
+    match role {
+        JoystickRole::Buttons { .. } => {
+            "The latest change wins, so one channel can release a button that the other still \
+             holds."
+        }
+        JoystickRole::Control(ControlAxis::DirectionPad) => {
+            "Only the channel with the highest number works."
+        }
+        _ => {
+            "The radio sends both. The computer may show both or use only one, which the app \
+             can't predict."
+        }
     }
 }
 
@@ -114,7 +129,7 @@ fn rows(document: &Document) -> Vec<Row> {
         let channel = number.checked_sub(FIRST_CHANNEL);
         let own = channel.and_then(|own| model.usb.channels.get(usize::from(own)));
         Row {
-            warnings: channel.map_or_else(Vec::new, |own| warnings(&model.usb, own)),
+            conflict: channel.and_then(|own| conflict(&model.usb, own)),
             used: own.is_none_or(|own| own.role != JoystickRole::None),
             ..Row::setting(number, label, text)
         }
@@ -284,9 +299,13 @@ fn channel_form(usb: &UsbSetup, channel: u8) -> Layout {
     };
     Layout {
         rows: vec![controls],
-        notes: (note.into_iter().map(str::to_owned))
-            .chain(warnings(usb, channel))
-            .collect(),
+        notes: note.into_iter().map(str::to_owned).collect(),
+        conflict: conflict(usb, channel).map(|text| {
+            format!(
+                "{text}. {}",
+                outcome(&usb.channels[usize::from(channel)].role)
+            )
+        }),
         ..Layout::default()
     }
 }
@@ -311,11 +330,10 @@ mod tests {
         assert_eq!(rows.len(), 27);
         assert_eq!(rows[1].summary, "CH1: Btn 3 to 5, Normal, 3POS");
         assert_eq!(rows[2].summary, "CH2: Btn 5, Pulse, Push");
-        assert_eq!(
-            rows[1].warnings,
-            ["It uses the same button or axis as CH2."]
-        );
-        assert!(rows[3].warnings.is_empty() && !rows[3].used);
+        let conflict = |row: &Row| row.conflict.clone().unwrap_or_default();
+        assert_eq!(conflict(&rows[1]), "Also uses a button of CH2");
+        assert_eq!(conflict(&rows[2]), "Also uses a button of CH1");
+        assert!(rows[3].conflict.is_none() && !rows[3].used);
     }
 
     #[test]
