@@ -1,0 +1,11 @@
+[package]
+name = "tx-workshop-describe"
+description = "Puts radio models in words for TX Workshop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tx-workshop-model.workspace = true

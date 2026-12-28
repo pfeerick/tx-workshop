@@ -1821,7 +1821,7 @@ mod tests {
             shown.extend(radio.keys.iter().map(|(key, _)| format!("press-{key}")));
             let buttons = buttons
                 .iter()
-                .map(|number| crate::buttons::label(*number, radio));
+                .map(|number| describe::buttons::label(*number, radio));
             shown.extend(buttons.map(|name| format!("press-{name}")));
             for (width, panel_width) in [(1000., 380.), (1400., 512.)] {
                 cx.simulate_resize(gpui::size(px(width), px(2000.)));

@@ -21,7 +21,7 @@ use gpui_component::{
 use tx_workshop_model::{self as model, KnobType, RadioType, SwitchLetter};
 use tx_workshop_simulator::{Analog, Key, Position, fixed_position, position_of};
 
-use crate::buttons;
+use crate::describe::buttons;
 use crate::form;
 use crate::packs::language_name;
 use crate::radio_document;

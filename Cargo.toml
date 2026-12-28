@@ -23,6 +23,7 @@ tx-workshop-simulator = { version = "0.1.0", path = "crates/simulator" }
 tx-workshop-packs = { version = "0.1.0", path = "crates/packs" }
 tx-workshop-sound = { version = "0.1.0", path = "crates/sound" }
 tx-workshop-model = { version = "0.1.0", path = "crates/model" }
+tx-workshop-describe = { version = "0.1.0", path = "crates/describe" }
 tx-workshop-download = { version = "0.1.0", path = "crates/download" }
 
 [profile.dev]

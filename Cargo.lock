@@ -7472,12 +7472,20 @@ dependencies = [
  "gpui_platform",
  "image",
  "jiff 1.1.1",
+ "tx-workshop-describe",
  "tx-workshop-model",
  "tx-workshop-packs",
  "tx-workshop-simulator",
  "tx-workshop-sound",
  "wat",
  "zip",
+]
+
+[[package]]
+name = "tx-workshop-describe"
+version = "0.1.0"
+dependencies = [
+ "tx-workshop-model",
 ]
 
 [[package]]

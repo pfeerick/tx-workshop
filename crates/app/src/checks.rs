@@ -5,11 +5,10 @@
 use std::rc::Rc;
 
 use tx_workshop_model::{
-    CheckEdit, CheckedSwitch, KNOB_CHECK_STEPS, KnobChecks, Model, Part, Position, SwitchKind,
-    SwitchLetter,
+    CheckEdit, CheckedSwitch, KNOB_CHECK_STEPS, KnobChecks, Model, Part, SwitchLetter,
 };
 
-use crate::describe::Described;
+use crate::describe::checks::{CHECKLIST, KNOBS, SWITCHES, THROTTLE, percent, position, summaries};
 use crate::document::Document;
 use crate::entry_form::{Control, Layout};
 use crate::entry_table::{Page, Row};
@@ -25,10 +24,6 @@ pub static PAGE: Page = Page {
     add: None,
 };
 
-const THROTTLE: u8 = 1;
-const SWITCHES: u8 = 2;
-const KNOBS: u8 = 3;
-const CHECKLIST: u8 = 4;
 #[cfg(test)]
 pub const NUMBERS: [u8; 4] = [THROTTLE, SWITCHES, KNOBS, CHECKLIST];
 
@@ -59,23 +54,6 @@ fn title(switch: CheckedSwitch) -> Option<&'static str> {
     }
 }
 
-/// Such as `SA↓ Flaps`.
-fn position(switch: CheckedSwitch, position: Position, model: &Described) -> String {
-    let kind = match switch {
-        CheckedSwitch::Switch(letter) => SwitchKind::Position(letter, position),
-        CheckedSwitch::Button(number) => SwitchKind::Button {
-            number,
-            on: position == Position::Down,
-        },
-    };
-    model.names.switch_label(&kind.into())
-}
-
-/// Knobs are stored in 64 steps each way.
-fn percent(steps: i32) -> i32 {
-    (f64::from(steps) * 100. / f64::from(KNOB_CHECK_STEPS)).round() as i32
-}
-
 fn steps(percent: i32) -> i32 {
     (f64::from(percent) * f64::from(KNOB_CHECK_STEPS) / 100.).round() as i32
 }
@@ -85,55 +63,6 @@ fn whole_percent(text: &str) -> Result<i32, String> {
     number
         .filter(|number| (-100..=100).contains(number))
         .ok_or_else(|| "Type a whole number from -100 to 100".into())
-}
-
-/// Each kind of check with what it says now.
-pub fn summaries(model: &Described) -> Vec<(u8, &'static str, String)> {
-    let checks = &model.checks;
-    let throttle = match (checks.throttle, checks.has_throttle_place) {
-        (false, _) => "Not checked".into(),
-        (true, false) => "At idle".into(),
-        (true, true) => format!("At {}%", checks.throttle_place),
-    };
-    let switches = checks.switches.iter();
-    let switches: Vec<_> = switches
-        .filter_map(|(switch, at)| at.map(|at| position(*switch, at, model)))
-        .collect();
-    let switches = match switches.is_empty() {
-        true => "None checked".into(),
-        false => switches.join(", "),
-    };
-    let knobs = checks.knobs.iter().filter(|check| check.is_checked);
-    let knobs: Vec<_> = knobs
-        .map(|check| {
-            let name = model.names.label(&tx_workshop_model::Source::from(
-                tx_workshop_model::SourceKind::Knob(check.knob),
-            ));
-            match checks.knob_checks {
-                Some(KnobChecks::Automatic) => name,
-                _ => format!("{name} at {}%", percent(check.place)),
-            }
-        })
-        .collect();
-    let knobs = match (checks.knob_checks, knobs.is_empty()) {
-        (Some(KnobChecks::Off), _) | (Some(_), true) => "None checked".into(),
-        (Some(KnobChecks::On), false) => knobs.join(", "),
-        (Some(KnobChecks::Automatic), false) => {
-            format!("{}, where they were last", knobs.join(", "))
-        }
-        (None, _) => "Unknown".into(),
-    };
-    let checklist = match (checks.shows_checklist, checks.has_boxes) {
-        (false, _) => "Not shown",
-        (true, false) => "Shown",
-        (true, true) => "Shown, interactive",
-    };
-    vec![
-        (THROTTLE, "Throttle state", throttle),
-        (SWITCHES, "Switches", switches),
-        (KNOBS, "Pots & sliders", knobs),
-        (CHECKLIST, "Checklist", checklist.into()),
-    ]
 }
 
 fn rows(document: &Document) -> Vec<Row> {

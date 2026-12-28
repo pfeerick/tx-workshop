@@ -3,11 +3,11 @@
 //! The Curves screen.
 
 use tx_workshop_model::{
-    CURVE_SLOPES, Curve, CustomCurve, CustomCurveEdit, MAX_CURVE_NAME_BYTES, MAX_CURVE_NUMBERS,
+    CURVE_SLOPES, CustomCurve, CustomCurveEdit, MAX_CURVE_NAME_BYTES, MAX_CURVE_NUMBERS,
     MAX_CURVE_POINTS, MIN_CURVE_POINTS, Model, Part,
 };
 
-use crate::describe::{self, Described};
+use crate::describe::curves::{shape, summary, users};
 use crate::document::Document;
 use crate::entry_form::{Action, Control, Drawing, Layout};
 use crate::entry_table::{Page, Row};
@@ -49,51 +49,6 @@ const POINT_TITLES: [(&str, &str); MAX_CURVE_POINTS] = [
     ("X17", "Y17"),
 ];
 const POINTS_IN_A_ROW: usize = 9;
-
-/// The type and number of points in the radio's words.
-fn shape(curve: &CustomCurve) -> String {
-    let kind = match curve.positions {
-        Some(_) => "Custom",
-        None => "Standard",
-    };
-    let smooth = if curve.smooth { ", smooth" } else { "" };
-    format!("{kind}, {} points{smooth}", curve.heights.len())
-}
-
-pub fn summary(curve: &CustomCurve) -> String {
-    if !curve.is_used() {
-        return "Not used".into();
-    }
-    let points = curve.heights.iter().enumerate();
-    let points = points.map(|(index, height)| match &curve.positions {
-        Some(positions) => format!("({}, {height})", positions.get(index).unwrap_or(&100)),
-        None => height.to_string(),
-    });
-    let points: Vec<_> = points.collect();
-    let mut summary = format!("{}: {}", shape(curve), points.join(", "));
-    if !curve.name.is_empty() {
-        summary += &format!(", “{}”", curve.name);
-    }
-    summary
-}
-
-/// What uses a curve, such as `I01` and `CH2`.
-fn users(number: u8, model: &Described) -> Vec<String> {
-    let is_it = |other: i32| other.unsigned_abs() == u32::from(number);
-    let has_it = |curve: &Curve| matches!(curve, Curve::Custom(other) if is_it(*other));
-    let inputs = (model.inputs.iter())
-        .filter(|row| has_it(&row.line.curve))
-        .map(|row| describe::input(row.line.input, &model.names));
-    let mixes = (model.mixes.iter())
-        .filter(|line| has_it(&line.mix.curve))
-        .map(|line| format!("{} mix", describe::channel(line.mix.channel)));
-    let outputs = (model.outputs.iter())
-        .filter(|row| is_it(row.output.curve))
-        .map(|row| format!("{} output", describe::channel(Some(row.output.channel))));
-    let mut users: Vec<_> = inputs.chain(mixes).chain(outputs).collect();
-    users.dedup();
-    users
-}
 
 /// How many of the numbers that all curves share are taken.
 fn numbers_taken(curves: &[CustomCurve]) -> usize {
@@ -265,9 +220,10 @@ fn form(document: &Document, number: u8) -> Layout {
 
 #[cfg(test)]
 mod tests {
-    use tx_workshop_model::RadioSettings;
+    use tx_workshop_model::{Curve, RadioSettings};
 
     use super::*;
+    use crate::describe;
     use crate::test_card::TestCard;
 
     #[test]
