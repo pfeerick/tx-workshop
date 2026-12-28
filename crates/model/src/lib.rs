@@ -122,7 +122,9 @@ pub use mixer_script::{
     MAX_SCRIPT_LINKS, MAX_SCRIPT_NAME_BYTES, MixerScript, MixerScriptEdit, ScriptInput,
     ScriptState, ScriptValue,
 };
-pub use model::{CHANNELS, DiskState, MAX_MIXES, Model, Overwrite, SaveOutcome};
+pub use model::{
+    CHANNELS, DiskState, MAX_MIXES, MAX_REGISTRATION_ID_BYTES, Model, Overwrite, SaveOutcome,
+};
 pub use model_list::{LabelMatch, ModelList, ModelOrder};
 pub use module_setup::{
     FailsafeMode, FailsafePosition, MAX_FAILSAFE_POSITION, ModuleEdit, ModuleKind, ModuleSetting,

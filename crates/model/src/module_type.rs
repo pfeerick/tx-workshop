@@ -162,19 +162,6 @@ impl ModuleType {
         }
     }
 
-    /// Whether its receivers can be registered with the owner's ID, for FrSky's
-    /// ACCESS.
-    pub(crate) fn has_owner_id(self) -> bool {
-        matches!(
-            self,
-            ModuleType::IsrmPxx2
-                | ModuleType::XjtLitePxx2
-                | ModuleType::R9mPxx2
-                | ModuleType::R9mLitePxx2
-                | ModuleType::R9mLiteProPxx2
-        )
-    }
-
     fn needs(self) -> Option<Needs> {
         use ModuleBay::{Small, Standard};
         let (bay, access) = match self {

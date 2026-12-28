@@ -36,7 +36,7 @@ pub(crate) struct SectionKind {
     /// The settings of an entry that hold numbered entries of their own, with
     /// the settings that those have.
     pub nested: &'static [(&'static str, &'static [&'static str])],
-    /// Those that hold free text.
+    /// Those that hold free text. For a value of its own, that is `key`.
     pub texts: &'static [&'static str],
     /// Those that hold a number or a source.
     pub amounts: &'static [&'static str],
@@ -68,6 +68,17 @@ impl SectionKind {
             written_by_radio: &[],
             normal,
         }
+    }
+
+    /// Whether a setting holds free text. Its name is empty for a section with a
+    /// value of its own.
+    fn has_text(&self, setting: &str) -> bool {
+        let name = if setting.is_empty() {
+            self.key
+        } else {
+            setting
+        };
+        self.texts.contains(&name)
     }
 }
 
@@ -160,7 +171,7 @@ impl Section {
     }
 
     pub fn set_bytes(&mut self, path: &[&str], value: &[u8]) {
-        let is_text = path.last().is_some_and(|key| self.kind.texts.contains(key));
+        let is_text = self.kind.has_text(path.last().unwrap_or(&""));
         let raw = {
             let reader = self.reader();
             reader.node(path).map(|node| node.raw(&self.lines).to_vec())
@@ -448,7 +459,7 @@ fn meaning_of(kind: &SectionKind, lines: &[Line]) -> Meaning {
         if kind.written_by_radio.contains(&in_entry) {
             return None;
         }
-        if kind.texts.contains(&key) {
+        if kind.has_text(key) {
             return Some(value);
         }
         match std::str::from_utf8(&value) {

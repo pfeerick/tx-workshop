@@ -61,6 +61,20 @@ fn nothing_is_changed_in_an_empty_model() {
 }
 
 #[test]
+fn a_module_can_register_its_receivers() {
+    let id = |module: &str, id: &str| {
+        let text = format!("moduleData:\n   1:\n      type: {module}\n{id}");
+        let items = described(&text, "tx16smk3").items(Part::Transmitter);
+        let module = find(&items, ItemKind::Module, 2, 0);
+        module.get("registration").map(|own| own.value.clone())
+    };
+    let own = "modelRegistrationID: \"EXAMPLE1\"\n";
+    assert_eq!(id("TYPE_R9M_PXX2", own).as_deref(), Some("EXAMPLE1"));
+    assert_eq!(id("TYPE_R9M_PXX2", "").as_deref(), Some("None yet"));
+    assert_eq!(id("TYPE_CROSSFIRE", own), None);
+}
+
+#[test]
 fn describes_a_whole_model() {
     let items = all(&described(GLIDER, "tx16smk3"));
     let expected = [

@@ -253,7 +253,7 @@ pub fn global_functions(file: &RadioFile) -> Vec<Item> {
 impl Described {
     /// Everything in a part of the model, in the order of the radio's pages. The
     /// settings are those that the file keeps in that part, except that a
-    /// receiver's number is with its module.
+    /// receiver's number and the registration ID are with their module.
     pub fn items(&self, part: Part) -> Vec<Item> {
         match part {
             Part::Mixes => self.mix_items(),
@@ -1003,6 +1003,16 @@ impl Described {
                     "Failsafe",
                     modules::failsafe_label(setup.failsafe),
                     setup.failsafe == Some(FailsafeMode::NotSet),
+                ));
+            }
+            if setup.registers_receivers() {
+                let id = self.registration_id.as_deref();
+                let text = id.unwrap_or("None yet");
+                settings.push(setting(
+                    "registration",
+                    "Registration ID",
+                    text,
+                    id.is_none(),
                 ));
             }
             if !setup.registered_receivers.is_empty() {

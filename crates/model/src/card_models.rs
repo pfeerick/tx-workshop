@@ -17,7 +17,7 @@ use crate::error::Error;
 use crate::input::InputEdit;
 use crate::item::check_name;
 use crate::model::{Model, Overwrite};
-use crate::module_setup::{ModuleEdit, ModuleKind, ModuleSetup};
+use crate::module_setup::{ModuleEdit, ModuleSetup, REGISTRATION_ID};
 use crate::names::{Position, SourceKind, Stick};
 use crate::preflight::{CheckEdit, CheckedSwitch};
 use crate::radio::{
@@ -32,8 +32,6 @@ use crate::special_function::Module;
 use crate::storage::{Replacement, is_blank, read_all_settled, read_settled, replace};
 use crate::text::encode;
 
-/// A model's own copy of the owner's ID.
-const MODEL_OWNER_ID: &str = "modelRegistrationID";
 /// Where the radio itself puts the models that it deletes.
 const DELETED: &str = "DELETED";
 
@@ -326,14 +324,11 @@ impl Card {
         let models = read_all_settled(&paths)?;
         let models = paths.into_iter().zip(models).filter(|(path, bytes)| {
             let model = Model::from_bytes(path, bytes.clone());
-            let kinds = [Module::Internal, Module::External].map(|place| model.module(place).kind);
-            let has_owner_id =
-                |kind| matches!(kind, ModuleKind::Known(kind) if kind.has_owner_id());
-            kinds.into_iter().any(has_owner_id) && top_setting(bytes, MODEL_OWNER_ID).is_empty()
+            model.registers_receivers() && top_setting(bytes, REGISTRATION_ID.key).is_empty()
         });
         Ok(models
             .map(|(path, bytes)| Replacement {
-                bytes: with_lines(&bytes, &[(MODEL_OWNER_ID, encode(id, true))]),
+                bytes: with_lines(&bytes, &[(REGISTRATION_ID.key, encode(id, true))]),
                 expected: Some(bytes),
                 path,
             })
