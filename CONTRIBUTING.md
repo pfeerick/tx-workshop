@@ -149,6 +149,7 @@ cargo deny check licenses bans sources
 | `crates/describe` | Puts the settings of a model in words, for the screens, reports and comparisons. No user interface. |
 | `crates/archive` | Reads and writes zips, and refuses unsafe ones, for the other library crates |
 | `crates/download` | Downloads a file, for the other library crates |
+| `crates/etx` | Opens and saves `.etx` files, without a user interface |
 | `crates/packs` | Gets EdgeTX's SD card and sound packs, and puts them on a card, without a user interface |
 | `crates/simulator` | Loads and runs the simulator module, without a user interface |
 | `crates/sound` | Plays the simulated radio's sound on the computer's speakers, and tracks and the radio's own sounds without a simulator |

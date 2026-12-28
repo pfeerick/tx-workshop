@@ -7509,6 +7509,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tx-workshop-etx"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.24",
+ "tx-workshop-archive",
+ "tx-workshop-model",
+ "zip",
+]
+
+[[package]]
 name = "tx-workshop-model"
 version = "0.1.0"
 
