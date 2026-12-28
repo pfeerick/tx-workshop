@@ -17,6 +17,7 @@ use gpui_component::{
     ActiveTheme, Disableable, Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
+    color_picker::ColorPickerState,
     h_flex,
     input::{InputEvent, InputState},
     select::{Select, SelectEvent},
@@ -41,6 +42,7 @@ const NARROW: Pixels = px(56.);
 
 type Parse = Rc<dyn Fn(&str) -> Result<Change, String>>;
 type Pick = Rc<dyn Fn(usize) -> Change>;
+type Paint = Rc<dyn Fn(u32) -> Change>;
 type Toggle = Rc<dyn Fn(bool) -> Change>;
 type ToggleOne = Rc<dyn Fn(usize, bool) -> Change>;
 
@@ -144,6 +146,11 @@ enum Kind {
         check: Option<Check>,
     },
     Check(Check),
+    /// Any colour, as `0xRRGGBB`.
+    Colour {
+        colour: u32,
+        paint: Paint,
+    },
     /// Several check boxes for things that have names of their own.
     Ticks {
         ticks: Vec<Tick>,
@@ -304,6 +311,18 @@ impl Control {
             toggle: Rc::new(move |on| boxed(toggle(on))),
         });
         Control::new(title, kind)
+    }
+
+    pub fn colour<C>(
+        title: &'static str,
+        colour: u32,
+        paint: impl Fn(u32) -> C + 'static,
+    ) -> Control
+    where
+        C: FnOnce(&mut Model) -> Result<(), Error> + 'static,
+    {
+        let paint: Paint = Rc::new(move |colour| boxed(paint(colour)));
+        Control::new(title, Kind::Colour { colour, paint })
     }
 
     pub fn ticks<C>(
@@ -522,6 +541,7 @@ impl Control {
 enum State {
     Text(Entity<InputState>),
     Choose(Choices<usize>),
+    Colour(Entity<ColorPickerState>),
     Check,
 }
 
@@ -631,6 +651,18 @@ impl EntryForm {
                     self.subscriptions.push(entered);
                     State::Text(input)
                 }
+                Kind::Colour { colour, .. } => {
+                    let (state, picked) = form::colour_state(
+                        *colour,
+                        window,
+                        cx,
+                        move |this: &mut Self, to, _, cx| {
+                            this.paint(title, to, cx);
+                        },
+                    );
+                    self.subscriptions.push(picked);
+                    State::Colour(state)
+                }
                 Kind::Check(_) | Kind::Ticks { .. } => State::Check,
             };
             self.states.insert(title, state);
@@ -660,6 +692,21 @@ impl EntryForm {
         self.refused = None;
         // The other controls must start from the new value. Typing doesn't
         // change which controls there are, so they can stay.
+        self.layout = (self.page.form)(self.document.read(cx), self.number);
+        cx.notify();
+    }
+
+    /// Like typing, as the colour can follow the mouse.
+    fn paint(&mut self, title: &'static str, colour: u32, cx: &mut Context<Self>) {
+        let Some(Kind::Colour { paint, .. }) = self.kind(title) else {
+            return;
+        };
+        let typing = Typing::Entry(self.page.part, self.number, title);
+        let result = self.document.update(cx, |document, cx| {
+            cx.notify();
+            document.type_text(typing, Ok(paint(colour)))
+        });
+        self.refused = result.err().map(SharedString::from);
         self.layout = (self.page.form)(self.document.read(cx), self.number);
         cx.notify();
     }
@@ -857,6 +904,9 @@ impl EntryForm {
                 }))
                 .children(check.as_ref().map(|check| self.checkbox(title, check, cx)))
                 .into_any_element(),
+            (Kind::Colour { .. }, State::Colour(state)) => form::colour_field(state, title)
+                .debug_selector(move || format!("colour-{title}"))
+                .into_any_element(),
             (Kind::Check(check), State::Check) => h_flex()
                 .h_6()
                 .debug_selector(move || format!("check-{title}"))
@@ -1047,6 +1097,9 @@ mod tests {
                 Kind::Check(check) => {
                     changes.push((format!("{title}: on"), (check.toggle)(true)));
                     changes.push((format!("{title}: off"), (check.toggle)(false)));
+                }
+                Kind::Colour { paint, .. } => {
+                    changes.push((format!("{title}: orange"), paint(0xFF_80_00)));
                 }
                 Kind::Ticks { ticks, toggle } => {
                     for (index, tick) in ticks.iter().enumerate().filter(|(_, t)| !t.disabled) {

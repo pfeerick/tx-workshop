@@ -126,6 +126,13 @@ pub fn summaries(model: &Described) -> Vec<(u8, String, String)> {
         if matches!(button.kind, None | Some(ButtonKind::TwoPositions)) {
             parts.push(format!("at startup {}", start_text(button).to_lowercase()));
         }
+        for (when, colour, usual) in [
+            ("on", button.on_colour, 0xFF_FFFF),
+            ("off", button.off_colour, 0),
+        ] {
+            let colour = colour.filter(|colour| *colour != usual);
+            parts.extend(colour.map(|colour| format!("light when {when} #{colour:06X}")));
+        }
         if !button.name.is_empty() {
             parts.push(format!("“{}”", button.name));
         }
@@ -253,8 +260,24 @@ fn form(document: &Document, number: u8) -> Layout {
     if always_on && button.kind != Some(ButtonKind::Toggle) {
         notes.push("One of its group always stays on, so it can't be a toggle.".into());
     }
+    let mut rows = vec![first];
+    // Otherwise the radio's own settings say what they are.
+    if button.kind != Some(ButtonKind::Radio)
+        && (button.on_colour.is_some() || button.off_colour.is_some())
+    {
+        rows.push(vec![
+            Control::colour("On colour", button.on_colour.unwrap_or(0), move |colour| {
+                set(ButtonEdit::OnColour(colour))
+            }),
+            Control::colour(
+                "Off colour",
+                button.off_colour.unwrap_or(0),
+                move |colour| set(ButtonEdit::OffColour(colour)),
+            ),
+        ]);
+    }
     Layout {
-        rows: vec![first],
+        rows,
         notes,
         ..Layout::default()
     }

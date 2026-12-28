@@ -30,6 +30,14 @@ pub(crate) enum Screen {
     Oled(i32, i32),
 }
 
+impl RadioType {
+    /// Whether each of its buttons has a light with colours to choose. A file can
+    /// say so for others.
+    pub(crate) fn has_button_colours(&self) -> bool {
+        matches!(self.board, "tx16smk3" | "gx12")
+    }
+}
+
 /// The colours that a radio's status light can have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StatusLight {
