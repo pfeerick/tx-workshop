@@ -7626,6 +7626,7 @@ dependencies = [
 name = "tx-workshop-report"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "fontdb 0.24.0",
  "harfrust 0.12.0",
  "image",

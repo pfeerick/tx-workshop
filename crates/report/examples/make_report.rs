@@ -4,7 +4,7 @@
 //!
 //!     cargo run -p tx-workshop-report --example make_report -- radio.yml model.yml FOLDER [PICTURE]
 //!
-//! It writes `radio.pdf` and `model.pdf` to the folder.
+//! It writes `radio.pdf` and `model.pdf` to the folder, and both as web pages.
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -34,6 +34,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     ] {
         let path = folder.join(name);
         std::fs::write(&path, report.to_pdf(&choices)?)?;
+        std::fs::write(
+            path.with_extension("html"),
+            report.to_web_page(&choices, ""),
+        )?;
         println!("{}", path.display());
     }
     Ok(())

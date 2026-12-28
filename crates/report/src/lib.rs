@@ -4,7 +4,8 @@
 //!
 //! [`model_report`] and [`radio_report`] say what is in one, in the same words
 //! as the app's screens. [`Report::preview`] shows it on pages, and
-//! [`Report::to_pdf`] writes the same pages to a file.
+//! [`Report::to_pdf`] writes the same pages to a file. [`Report::to_web_page`] is
+//! for people who want a look of their own.
 
 mod choices;
 mod content;
@@ -15,6 +16,7 @@ mod picture;
 mod preview;
 mod radio;
 mod text;
+mod web;
 
 use crate::layout::Layout;
 use crate::pdf::NotWritten;
@@ -71,6 +73,14 @@ impl Report {
             layout = self.pages(choices, &mut fonts).0;
         }
         Preview { layout, fonts }
+    }
+
+    /// A web page with everything in one file. `own_look` is a style sheet that the
+    /// person made, or empty. It can change everything, but can't load anything
+    /// from elsewhere. `look.css` is the one of the app.
+    pub fn to_web_page(&self, choices: &Choices, own_look: &str) -> String {
+        let title = self.full_title(" - ");
+        web::write(&self.chosen(choices), choices, own_look, &title)
     }
 
     /// A name for the file, such as `Glider - Model settings.pdf` with the
