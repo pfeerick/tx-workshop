@@ -4,7 +4,8 @@
 //!
 //! - [`Card`] opens an SD card folder and finds the selected model. It also
 //!   creates, copies, deletes and restores models. [`ModelList`] has all of them
-//!   with their labels, which [`Card`] renames, deletes and sorts.
+//!   with their labels, which [`Card`] renames, deletes and sorts, and
+//!   [`ThemeList`] the themes with their screenshots.
 //! - [`Model`] reads a model's mixes, inputs, outputs, curves, flight modes,
 //!   global variables, logical switches, special functions, timers, main
 //!   settings, telemetry, transmitter modules, trainer, helicopter mix, USB
@@ -76,6 +77,7 @@ mod storage;
 mod telemetry;
 mod telemetry_screen;
 mod text;
+mod theme;
 mod timer;
 mod tone;
 mod trainer;
@@ -188,6 +190,7 @@ pub use telemetry_screen::{
     MAX_TELEMETRY_SCRIPT_BYTES, TELEMETRY_LINES, TELEMETRY_SCREENS, TelemetryBar, TelemetryScreen,
     TelemetryScreenEdit, TelemetryScreenKind,
 };
+pub use theme::{CardTheme, MAX_THEME_FOLDER_BYTES, Theme, ThemeList, ThemePictures, ThemeProblem};
 pub use timer::{
     COUNTDOWN_STARTS, CountdownSound, MAX_TIMER_START, TIMERS, Timer, TimerEdit, TimerMemory,
     TimerMode,

@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use crate::text::{as_radio_reads, find, parse, split_lines};
+use crate::text::{Line, Node, as_radio_reads, find};
 
 /// A colour as a widget has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +64,10 @@ const FIXED: [(&str, &str, u32); 20] = [
 ];
 
 impl Colour {
+    /// The theme's colour behind the main screens, if there is no picture. It is
+    /// called Secondary 3.
+    pub const BACKGROUND: Colour = Colour::Own(5);
+
     /// The theme's colours that the radio offers.
     pub fn theme_choices() -> impl Iterator<Item = Colour> {
         (0..THEME_COLOURS as u8 - 1).map(Colour::Own)
@@ -166,42 +170,75 @@ impl Default for ThemeColours {
 }
 
 impl ThemeColours {
-    /// Reads a theme's file. Gives the theme's name too, as the radio reads it.
-    /// Colours that the file doesn't have are those of the built-in theme.
-    pub(crate) fn read(bytes: &[u8]) -> (Option<Vec<u8>>, ThemeColours) {
-        let lines = split_lines(bytes);
-        let nodes = parse(&lines);
-        let name = find(&nodes, "summary").and_then(|summary| {
-            let name = summary.child("name")?;
-            let start = name.value.as_ref()?.start;
-            as_radio_reads(&lines[name.line].text[start..])
-        });
+    /// Takes them from a theme's file, as the radio does. Colours that the file
+    /// doesn't have are those of the built-in theme.
+    pub(crate) fn read(lines: &[Line], nodes: &[Node]) -> ThemeColours {
         let mut colours = ThemeColours::default();
-        if let Some(own) = find(&nodes, "colors") {
-            for ((name, ..), colour) in THEME.iter().zip(&mut colours.0) {
-                let text = own.child_text(&lines, name).unwrap_or_default();
-                if let Some(read) = mixed(&text).or_else(|| in_parts(&text)) {
-                    *colour = read;
-                }
+        let Some(own) = find(nodes, "colors") else {
+            return colours;
+        };
+        for ((name, ..), colour) in THEME.iter().zip(&mut colours.0) {
+            let node = own.child(name).filter(|_| !name.is_empty());
+            let value = node.and_then(|node| Some((node.line, node.value.as_ref()?.start)));
+            if let Some((line, start)) = value {
+                let text = as_radio_reads(&lines[line].text[start..]);
+                // The radio takes black for anything that it can't read.
+                *colour = text.and_then(|text| in_theme_file(&text)).unwrap_or(0);
             }
         }
-        (name, colours)
+        colours
     }
 }
 
-/// Reads `RGB(160,160,160)`.
-fn in_parts(text: &str) -> Option<u32> {
-    let parts = text.strip_prefix("RGB(")?.strip_suffix(')')?.split(',');
-    let parts: Option<Vec<u8>> = parts.map(|part| part.trim().parse().ok()).collect();
+/// Reads `0xA0A0A0` or `RGB(160,160,160)` as the radio does. Only the first form
+/// can have a comment behind it.
+fn in_theme_file(text: &[u8]) -> Option<u32> {
+    if let Some(digits) = text.strip_prefix(b"0x").or(text.strip_prefix(b"0X")) {
+        let digits = digits.iter().map_while(|b| char::from(*b).to_digit(16));
+        // If there are more than six, the last ones count.
+        return Some(digits.fold(0_u32, |colour, digit| (colour << 4) | digit) & 0xFF_FF_FF);
+    }
+    let parts = text.strip_prefix(b"RGB(")?.strip_suffix(b")")?;
+    let parts: Option<Vec<u8>> = parts.split(|b| *b == b',').map(part).collect();
     let [red, green, blue] = parts?[..] else {
         return None;
     };
     Some(u32::from_be_bytes([0, red, green, blue]))
 }
 
+/// Reads one of the three numbers in brackets. Like in many programming
+/// languages, `0x80` and `0200` are other ways to write 128.
+fn part(text: &[u8]) -> Option<u8> {
+    let text = str::from_utf8(text).ok()?.trim_start();
+    let (is_negative, text) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let hex = text.strip_prefix("0x").or(text.strip_prefix("0X"));
+    let (base, digits) = match (hex, text.strip_prefix('0')) {
+        (Some(digits), _) => (16, digits),
+        (None, Some(digits)) if !digits.is_empty() => (8, digits),
+        _ => (10, text),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let number = digits.chars().try_fold(0_i32, |number, digit| {
+        let digit = digit.to_digit(base)?;
+        Some(
+            number
+                .saturating_mul(base as i32)
+                .saturating_add(digit as i32),
+        )
+    })?;
+    // The radio keeps only the lowest bits of a number that is too large.
+    Some((if is_negative { -number } else { number }) as u8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::{parse, split_lines};
 
     #[test]
     fn reads_and_writes_colours() {
@@ -251,20 +288,73 @@ mod tests {
     }
 
     #[test]
-    fn reads_a_theme() {
-        let text = "---\nsummary:\n  name: Mine\n  author: Me\ncolors:\n  PRIMARY1: 0xA0A0A0\n  \
-                    PRIMARY2: RGB(1, 2,255)\n  FOCUS: blue\n  EDIT: RGB(1,2)\n";
-        let (name, theme) = ThemeColours::read(text.as_bytes());
-        assert_eq!(name.unwrap(), b"Mine");
+    fn reads_the_colours_of_a_theme() {
+        let read = |text: &str| {
+            let lines = split_lines(text.as_bytes());
+            ThemeColours::read(&lines, &parse(&lines))
+        };
+        let theme = read(
+            "---\nsummary:\n  name: Mine\ncolors:\n  PRIMARY1: 0xA0A0A0 # grey\n  \
+             PRIMARY2: RGB(1, 2,255)\n  FOCUS: blue\n  EDIT:\n  other: 0x123456\n",
+        );
         assert_eq!(Colour::Own(0).in_theme(&theme), 0xA0A0A0);
         assert_eq!(Colour::Own(1).in_theme(&theme), 0x0102FF);
+        assert_eq!(Colour::Own(6).in_theme(&theme), 0);
         let usual = ThemeColours::default();
-        for colour in [2, 6, 7, 13, 14, 33, 34, 255].map(Colour::Own) {
+        for colour in [2, 7, 13, 14, 33, 34, 255].map(Colour::Own) {
             assert_eq!(colour.in_theme(&theme), colour.in_theme(&usual));
         }
         assert_eq!(Colour::Own(33).in_theme(&theme), 0xC000C0);
         assert_eq!(Colour::Own(34).in_theme(&theme), 0xFFFFFF);
         assert!(Colour::Own(13).follows_theme() && !Colour::Own(14).follows_theme());
-        assert_eq!(ThemeColours::read(b""), (None, usual));
+        assert_eq!(read(""), usual);
+    }
+
+    /// All of these were tried in the simulated T15.
+    #[test]
+    fn reads_a_themes_colours_as_the_radio_does() {
+        for (text, colour) in [
+            ("0x0000AA", 0x0000AA),
+            ("0X0000aa", 0x0000AA),
+            ("0x0000AA # text", 0x0000AA),
+            ("0x0000AA#text", 0x0000AA),
+            ("0x0000AAzz", 0x0000AA),
+            ("0x0A8", 0x0000A8),
+            ("0xFFFFF", 0x0FFFFF),
+            ("0xFF0000AA", 0x0000AA),
+            ("0x12345678900000AA", 0x0000AA),
+            ("0xZZ", 0),
+            ("RGB(0,0,170)", 0x0000AA),
+            ("RGB(0, 0, 170)", 0x0000AA),
+            ("RGB(0x00, 0X00, 0xAA)", 0x0000AA),
+            ("RGB(0,0,+170)", 0x0000AA),
+            ("RGB(0,0,017)", 0x00000F),
+            ("RGB(0,0,300)", 0x00002C),
+            ("RGB(-1,0,170)", 0xFF00AA),
+            ("RGB(0,0,99999999999)", 0x0000FF),
+        ] {
+            assert_eq!(in_theme_file(text.as_bytes()), Some(colour), "{text}");
+        }
+        for text in [
+            "0000AA",
+            "#0000AA",
+            "'0x0000AA'",
+            "-0x0000AA",
+            "170",
+            "blue",
+            "rgb(0,0,170)",
+            "RGB (0,0,170)",
+            "RGB(0,0,170) # text",
+            "RGB(0,0,170)  ",
+            "RGB( 0 , 0 ,170 )",
+            "RGB(0,0,170",
+            "RGB(0,170)",
+            "RGB(0,0,170,3)",
+            "RGB(,,170)",
+            "RGB(0,0,170x)",
+            "RGB(0,0,AA)",
+        ] {
+            assert_eq!(in_theme_file(text.as_bytes()), None, "{text}");
+        }
     }
 }
