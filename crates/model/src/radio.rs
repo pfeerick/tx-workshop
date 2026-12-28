@@ -288,7 +288,7 @@ impl RadioSettings {
 
     /// Whether the radio knows its models by a number from 0 to 59, which is
     /// that of the file. The first is `model00.yml`.
-    pub(crate) fn numbers_models(&self) -> bool {
+    pub fn numbers_models(&self) -> bool {
         self.numbers_models
     }
 
@@ -513,6 +513,8 @@ mod tests {
         assert_eq!(settings.selected_model(), Some("model03.yml"));
         let changed = with_selected_model(bytes, "model12.yml").unwrap();
         assert_eq!(changed, b"board: gx12\ncurrModel: 12\ninvertLCD: 0\n");
+        let capitals = with_selected_model(bytes, "Model12.YML");
+        assert_eq!(capitals.unwrap(), changed);
         // It has no way to select these.
         for other in ["model3.yml", "model60.yml", "model256.yml", "other.yml"] {
             assert_eq!(with_selected_model(bytes, other), None);

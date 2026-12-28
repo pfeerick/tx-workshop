@@ -709,6 +709,22 @@ impl Model {
             .collect()
     }
 
+    /// Names in the inputs, mixes and outputs of things that a radio doesn't have,
+    /// such as the switches of the radio that the model is from.
+    pub fn missing_on(&self, radio: &RadioType) -> Vec<String> {
+        let (inputs, mixes, outputs) = (self.input_lines(), self.mixes(), self.outputs());
+        let inputs = inputs.iter().flat_map(|line| line.missing_on(radio));
+        let mixes = mixes.iter().flat_map(|mix| mix.missing_on(radio));
+        let outputs = outputs.iter().flat_map(|output| output.missing_on(radio));
+        let mut names = Vec::new();
+        for name in inputs.chain(mixes).chain(outputs) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
     /// Changes one setting of an output channel, counted from 0.
     pub fn edit_output(&mut self, channel: u32, edit: OutputEdit) -> Result<(), Error> {
         self.check_editable(Part::Outputs)?;

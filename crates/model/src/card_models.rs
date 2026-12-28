@@ -322,15 +322,14 @@ impl Card {
         let mut paths = paths.collect::<Result<Vec<_>, _>>()?;
         paths.retain(|path| path.is_file());
         let models = read_all_settled(&paths)?;
-        let models = paths.into_iter().zip(models).filter(|(path, bytes)| {
-            let model = Model::from_bytes(path, bytes.clone());
-            model.registers_receivers() && top_setting(bytes, REGISTRATION_ID.key).is_empty()
-        });
+        let models = paths.into_iter().zip(models);
         Ok(models
-            .map(|(path, bytes)| Replacement {
-                bytes: with_lines(&bytes, &[(REGISTRATION_ID.key, encode(id, true))]),
-                expected: Some(bytes),
-                path,
+            .filter_map(|(path, bytes)| {
+                Some(Replacement {
+                    bytes: with_owner_id(&bytes, id)?,
+                    expected: Some(bytes),
+                    path,
+                })
             })
             .collect())
     }
@@ -396,10 +395,27 @@ impl Card {
     }
 }
 
+/// The contents of a model for FrSky's ACCESS with a copy of the owner's ID.
+/// `None` if it already has one, or doesn't need it.
+pub(crate) fn with_owner_id(model: &[u8], id: &[u8]) -> Option<Vec<u8>> {
+    let needs_id = Model::from_bytes("", model.to_vec()).registers_receivers()
+        && top_setting(model, REGISTRATION_ID.key).is_empty();
+    needs_id.then(|| with_lines(model, &[(REGISTRATION_ID.key, encode(id, true))]))
+}
+
 const NO_ROOM: Error = Error::BadValue("the card has no room for another model");
 
 fn first_number(settings: &RadioSettings) -> u32 {
     if settings.numbers_models() { 0 } else { 1 }
+}
+
+impl RadioSettings {
+    /// The file of the model with this number, such as `model1.yml`. `None` if the
+    /// radio can't have it.
+    pub fn model_file(&self, number: u32) -> Option<String> {
+        let is_there = number >= first_number(self);
+        is_there.then(|| model_file(number, self)).flatten()
+    }
 }
 
 /// The name of the file with this number. `None` if the radio can't have it.
@@ -433,23 +449,34 @@ fn checklist(model: &Path) -> PathBuf {
     model.with_extension("txt")
 }
 
-/// The checklist that the radio shows for a model. Seen in the simulated T15, GX12
-/// and X9E: it looks for one named after the model first, then for the same with
-/// `_` for each space, and then for one named after the file.
+/// The names that the checklist of a model can have, for a file such as
+/// `model1.yml`. The radio shows the first one that is there, whatever its
+/// capitals. Seen in the simulated T15, GX12 and X9E: it looks for one named after
+/// the model first, then for the same with `_` for each space, and then for one
+/// named after the file.
+pub fn checklist_names(file: &str, name: &str) -> Vec<String> {
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    let own = [name.to_owned(), name.replace(' ', "_")];
+    let own = own.into_iter().filter(|name| !name.is_empty());
+    (own.chain([stem.to_owned()]))
+        .map(|name| name + ".txt")
+        .collect()
+}
+
+/// The checklist that the radio shows for a model, if there is one.
 fn find_checklist(model: &Path, name: &str) -> Result<Option<PathBuf>, Error> {
     let folder = model.parent().unwrap_or(model);
-    let stem = model.file_stem().unwrap_or_default().to_string_lossy();
-    let mut names = vec![stem.into_owned()];
-    if !name.is_empty() && !folder.join(BY_FILE).exists() {
-        names.splice(..0, [name.to_owned(), name.replace(' ', "_")]);
+    let file = model.file_name().unwrap_or_default().to_string_lossy();
+    let mut names = checklist_names(&file, name);
+    if folder.join(BY_FILE).exists() {
+        names.drain(..names.len() - 1);
     }
     let entries = fs::read_dir(folder).map_err(|e| Error::io(folder, e))?;
     let mut there: Vec<_> = (entries.flatten())
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
     there.sort();
-    let wanted = names.into_iter().map(|name| name + ".txt");
-    let mut found = wanted.filter_map(|name| {
+    let mut found = names.into_iter().filter_map(|name| {
         // Cards don't tell capitals from small letters, but this folder may have
         // both.
         let is_same = |there: &&String| there.eq_ignore_ascii_case(&name);

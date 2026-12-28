@@ -134,6 +134,7 @@ fn compare(
             label: setting.label.clone(),
             before: setting.value.clone(),
             after: after.unwrap_or_default().to_owned(),
+            caution: None,
             is_private: setting.is_private(),
         });
     }
