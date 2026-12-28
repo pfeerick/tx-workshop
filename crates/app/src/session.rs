@@ -36,6 +36,7 @@ pub struct Installed {
     pub version: Option<String>,
     /// The day it was installed, in words.
     pub since: Option<String>,
+    pub bytes: u64,
 }
 
 impl std::fmt::Display for Installed {
@@ -129,6 +130,7 @@ impl Places {
 
     pub fn installed(&self, radio: &RadioType) -> Option<Installed> {
         let module = self.store(radio).current()?;
+        let bytes = std::fs::metadata(&module).map_or(0, |data| data.len());
         let changed = |file: &Path| std::fs::metadata(file).and_then(|data| data.modified());
         let since = changed(&module).ok();
         let file = self.version_file(radio);
@@ -141,6 +143,7 @@ impl Places {
             since: since
                 .and_then(|time| jiff::ZonedDateTime::try_from(time).ok())
                 .map(|time| time.strftime("%-d %B %Y").to_string()),
+            bytes,
         })
     }
 

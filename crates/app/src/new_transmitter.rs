@@ -283,7 +283,7 @@ impl NewTransmitterForm {
                 "Without EdgeTX's packs, the card has no scripts, widgets or voice. You can add \
                  them later on the page \"SD card\"."
             }
-            false => "More are on the start page, under \"SD card and sound packs\".",
+            false => "More are on the start page, under \"Downloads\".",
         };
         let other = self.ticked.iter().filter_map(StoredPack::language);
         let mut other = other.filter(|language| *language != "en");

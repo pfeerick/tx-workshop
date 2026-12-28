@@ -33,6 +33,7 @@ pub enum Which {
     /// The app's own settings.
     Preferences,
     Report,
+    Downloads,
 }
 
 impl Which {
@@ -42,6 +43,7 @@ impl Which {
             Which::Simulator => "simulator",
             Which::Preferences => "settings-pages",
             Which::Report => "report",
+            Which::Downloads => "downloads",
         }
     }
 
@@ -51,6 +53,7 @@ impl Which {
             Which::Simulator => size(px(380.), px(480.)),
             Which::Preferences => size(px(620.), px(360.)),
             Which::Report => size(px(560.), px(360.)),
+            Which::Downloads => size(px(640.), px(360.)),
         }
     }
 
@@ -60,6 +63,7 @@ impl Which {
             Which::Simulator => size(px(544.), px(860.)),
             Which::Preferences => size(px(820.), px(680.)),
             Which::Report => size(px(1060.), px(860.)),
+            Which::Downloads => size(px(900.), px(680.)),
         }
     }
 }

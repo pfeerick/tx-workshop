@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use tx_workshop_download::{Request, fetch};
+use tx_workshop_download::{Request, fetch, only_ask};
 
 use crate::error::{AtPath, Error, Result};
 
@@ -40,10 +40,42 @@ impl ModuleStore {
         self.folder.join(format!("{}-new.wasm", self.name))
     }
 
+    /// The file with the server's name for the version in use.
+    fn tag_path(&self) -> PathBuf {
+        self.folder.join(format!("{}-tag.txt", self.name))
+    }
+
+    fn new_tag_path(&self) -> PathBuf {
+        self.folder.join(format!("{}-new-tag.txt", self.name))
+    }
+
     /// Removes the module in use.
     pub fn remove(&self) -> Result<()> {
         let path = self.accepted_path();
-        fs::remove_file(&path).at(path)
+        fs::remove_file(&path).at(path)?;
+        // Without the module, nothing reads it.
+        let _ = fs::remove_file(self.tag_path());
+        Ok(())
+    }
+
+    /// Asks the server whether it has another version than the one in use.
+    /// `None` if the one in use didn't come from there, or the app didn't note
+    /// its version. Blocks until the server answers.
+    pub fn has_newer(&self, address: &str) -> Result<Option<bool>> {
+        let tag = fs::read_to_string(self.tag_path()).ok();
+        let Some(tag) = tag.filter(|_| self.current().is_some()) else {
+            return Ok(None);
+        };
+        let request = Request {
+            address,
+            limit: LARGEST_MODULE,
+            unless_tag: Some(&tag),
+        };
+        match fetch(&request, &mut Vec::new(), &mut only_ask()) {
+            Ok(None) => Ok(Some(false)),
+            Ok(Some(_)) | Err(tx_workshop_download::Error::Cancelled) => Ok(Some(true)),
+            Err(error) => Err(Error::Download(error.to_string())),
+        }
     }
 
     /// The module in use, if there is one.
@@ -60,9 +92,14 @@ impl ModuleStore {
             unless_tag: None,
         };
         let mut bytes = Vec::new();
-        fetch(&request, &mut bytes, &mut |_| ControlFlow::Continue(()))
+        let received = fetch(&request, &mut bytes, &mut |_| ControlFlow::Continue(()))
             .map_err(|error| Error::Download(error.to_string()))?;
-        self.add(&bytes)
+        let path = self.add(&bytes)?;
+        if let Some(tag) = received.and_then(|received| received.tag) {
+            // Only to say whether there is a newer one, so go on without it.
+            let _ = fs::write(self.new_tag_path(), tag);
+        }
+        Ok(path)
     }
 
     /// Copies a module that the person chose, and returns the path to try it
@@ -81,6 +118,8 @@ impl ModuleStore {
         }
         fs::create_dir_all(&self.folder).at(&self.folder)?;
         let path = self.new_path();
+        // It would be another module's.
+        let _ = fs::remove_file(self.new_tag_path());
         // Written under another name first, so that a half-written file is
         // never taken for a module.
         let mut file = tempfile::NamedTempFile::new_in(&self.folder).at(&self.folder)?;
@@ -93,13 +132,17 @@ impl ModuleStore {
     /// has started properly.
     pub fn accept(&self) -> Result<PathBuf> {
         let path = self.accepted_path();
+        let _ = fs::remove_file(self.tag_path());
         fs::rename(self.new_path(), &path).at(&path)?;
+        // A module that the person chose has none.
+        let _ = fs::rename(self.new_tag_path(), self.tag_path());
         Ok(path)
     }
 
     /// Removes the new module, and keeps the one in use.
     pub fn reject(&self) -> Result<()> {
         let path = self.new_path();
+        let _ = fs::remove_file(self.new_tag_path());
         fs::remove_file(&path).at(path)
     }
 }
@@ -130,6 +173,30 @@ mod tests {
 
         store.remove().unwrap();
         assert_eq!(store.current(), None);
+    }
+
+    #[test]
+    fn a_tag_stays_with_its_module() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = ModuleStore::new(folder.path(), "simulator");
+        let tag = || fs::read_to_string(store.tag_path()).ok();
+        // As a download does.
+        for (new, accept) in [("one", true), ("two", false), ("three", true)] {
+            store.add(b"\0asm").unwrap();
+            fs::write(store.new_tag_path(), new).unwrap();
+            match accept {
+                true => drop(store.accept().unwrap()),
+                false => store.reject().unwrap(),
+            }
+            let expected = if accept { new } else { "one" };
+            assert_eq!(tag().as_deref(), Some(expected));
+        }
+        // One without a tag, as from a file.
+        store.add(b"\0asm").unwrap();
+        store.accept().unwrap();
+        assert_eq!(tag(), None);
+        // It doesn't ask the server then.
+        assert_eq!(store.has_newer("not an address").unwrap(), None);
     }
 
     #[test]

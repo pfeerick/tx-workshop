@@ -77,6 +77,17 @@ pub fn fetch(
     fetch_from(request, to, progress, true)
 }
 
+/// A `progress` for [`fetch`] that only asks whether the file is still the same,
+/// and doesn't get it. If it isn't the same, `fetch` returns [`Error::Cancelled`].
+pub fn only_ask() -> impl FnMut(Progress) -> ControlFlow<()> {
+    // The first call comes before the server has answered.
+    let mut is_asked = false;
+    move |_| match std::mem::replace(&mut is_asked, true) {
+        true => ControlFlow::Break(()),
+        false => ControlFlow::Continue(()),
+    }
+}
+
 fn fetch_from(
     request: &Request,
     to: &mut dyn Write,
@@ -253,6 +264,21 @@ mod tests {
         assert_eq!(result.unwrap(), None);
         assert!(bytes.is_empty());
         assert!(requests.join().unwrap()[0].contains("if-none-match: \"one\""));
+    }
+
+    #[test]
+    fn asks_without_getting_the_file() {
+        let (address, requests) = server(vec![HELLO.into()]);
+        let request = Request {
+            address: &address,
+            limit: 5,
+            unless_tag: Some("\"old\""),
+        };
+        let mut bytes = Vec::new();
+        let result = fetch_from(&request, &mut bytes, &mut only_ask(), false);
+        assert!(matches!(result, Err(Error::Cancelled)) && bytes.is_empty());
+        // The server was asked.
+        assert_eq!(requests.join().unwrap().len(), 1);
     }
 
     #[test]

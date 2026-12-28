@@ -30,12 +30,13 @@ use tx_workshop_model::{
 };
 use tx_workshop_report::{Report, model_report, radio_report};
 
-use crate::app::{APP_NAME, Settings, open_preferences, open_window};
+use crate::app::{APP_NAME, Settings, open_preferences, open_window, window_with};
 use crate::backups::CardBackups;
 use crate::card_files::CardFiles;
 use crate::compare_view::CompareView;
 use crate::describe;
 use crate::document::Document;
+use crate::downloads::{self, DownloadsWindow};
 use crate::entry_table::EntryTable;
 use crate::etx::{self, Differences, OpenFile};
 use crate::input_table::InputTable;
@@ -62,7 +63,7 @@ use crate::sections::SectionPage;
 use crate::session::{Places, RadioChanges};
 use crate::simulator_panel::{PanelEvent, SimulatorPanel};
 use crate::simulator_window::SimulatorWindow;
-use crate::simulators::{Simulators, SimulatorsView};
+use crate::simulators::Simulators;
 use crate::telemetry_screens;
 use crate::to_card::{ToCard, ToCardEvent};
 use crate::transmitters::{self, Found, Transmitter};
@@ -2439,26 +2440,37 @@ impl MainWindow {
         });
     }
 
-    /// Shows the radios that can be simulated, with their modules.
-    fn show_simulators(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.new(|cx| SimulatorsView::new(self.simulators.clone(), cx));
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title("Simulators").w(px(560.)).child(view.clone())
-        });
-    }
-
-    /// Shows the packs that EdgeTX offers, without a card.
-    fn show_packs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Most likely one that the person has a simulator for.
+    /// Shows everything that the app downloads.
+    fn show_downloads(&mut self, part: downloads::Part, cx: &mut Context<Self>) {
+        let (simulators, packs) = (self.simulators.clone(), self.packs.clone());
+        // The open card's, or one that the person has a simulator for.
+        let open = self.open.as_ref();
+        let board = open.and_then(|open| open.radio.read(cx).settings().board());
+        let radio = board.and_then(RadioType::for_board);
         let mut radios = RadioType::ALL.iter().copied();
-        let radio = radios.find(|radio| self.simulators.read(cx).has(radio));
+        let radio = radio.or_else(|| radios.find(|radio| simulators.read(cx).has(radio)));
         let radio = radio.unwrap_or(&T15);
-        let view = cx.new(|cx| PacksView::new(self.packs.clone(), radio, window, cx));
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title("SD card and sound packs")
-                .w(px(640.))
-                .child(view.clone())
+        cx.defer(move |cx| {
+            if let Some(window) = window_with::<DownloadsWindow>(cx) {
+                // This only fails if the window has just closed.
+                let _ = window.update(cx, |root, window, cx| {
+                    if let Ok(view) = root.view().clone().downcast::<DownloadsWindow>() {
+                        view.update(cx, |view, cx| view.show(part, cx));
+                    }
+                    window.activate_window();
+                });
+                return;
+            }
+            let title = format!("{APP_NAME} Downloads");
+            let opening = open_window(Which::Downloads, &title, cx, move |window, cx| {
+                DownloadsWindow::new(part, simulators, packs, radio, window, cx)
+            });
+            cx.spawn(async move |_| {
+                if let Err(error) = opening.await {
+                    eprintln!("The window with the downloads couldn't be opened: {error:#}");
+                }
+            })
+            .detach();
         });
     }
 
@@ -2468,8 +2480,7 @@ impl MainWindow {
             PanelEvent::Use(changes) => self.use_radio_changes(changes, window, cx),
             PanelEvent::Compare(changes) => self.ask_about_radio(changes, window, cx),
             PanelEvent::ShowSimulators => {
-                window.activate_window();
-                self.show_simulators(window, cx);
+                self.show_downloads(downloads::Part::Simulators, cx);
             }
             PanelEvent::ShowPacks => {
                 window.activate_window();
@@ -2971,6 +2982,10 @@ impl MainWindow {
                     this.ask_for_place(window, cx, |this, path, window, cx| {
                         this.export_card(path, window, cx);
                     });
+                }))
+                .separator()
+                .item(item("Downloads…", true, |this, _, cx| {
+                    this.show_downloads(downloads::Part::Simulators, cx);
                 }))
         });
         Some(menu)
@@ -3522,22 +3537,13 @@ impl MainWindow {
                             })),
                     )
                     .child(
-                        Button::new("simulators")
+                        Button::new("downloads")
                             .small()
                             .ghost()
-                            .label("Simulators")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_simulators(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("packs")
-                            .small()
-                            .ghost()
-                            .label("SD card and sound packs")
-                            .debug_selector(|| "packs".into())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_packs(window, cx);
+                            .label("Downloads")
+                            .debug_selector(|| "downloads".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_downloads(downloads::Part::Simulators, cx);
                             })),
                     ),
             )
