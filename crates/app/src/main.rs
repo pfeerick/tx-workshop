@@ -34,6 +34,7 @@ mod main_screens;
 mod mix_editor;
 mod mix_table;
 mod mixer_scripts;
+mod model_copies;
 mod model_picker;
 mod model_settings;
 mod models;

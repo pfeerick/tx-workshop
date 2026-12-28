@@ -24,8 +24,8 @@ use gpui_component::{
 };
 use tx_workshop_etx::{Error as EtxError, EtxFile};
 use tx_workshop_model::{
-    Card, DiskState, Error, Model, ModelEntry, Overwrite, Page, Part, RadioFile, RadioSettings,
-    RadioType, SaveOutcome, SetupEdit, T15,
+    Card, DiskState, Error, Model, ModelBackup, ModelEntry, Overwrite, Page, Part, RadioFile,
+    RadioSettings, RadioType, SaveOutcome, SetupEdit, T15,
 };
 use tx_workshop_report::{Paper, Report, model_report, radio_report};
 
@@ -40,6 +40,7 @@ use crate::input_table::InputTable;
 use crate::labels::{self, LabelForm};
 use crate::main_screens::MainScreens;
 use crate::mix_table::MixTable;
+use crate::model_copies::{ModelCopies, PutBack};
 use crate::model_picker::ModelList;
 use crate::models::{self, Action, CardChange, CardModels, ModelForm};
 use crate::new_transmitter::{NewEvent, NewTransmitterForm};
@@ -1190,6 +1191,7 @@ impl MainWindow {
             }
             Action::ShowSettings => self.show_screen(Screen::Settings, window, cx),
             Action::Restore(file) => self.change_card(CardChange::Restore(file), window, cx),
+            Action::ShowCopies => self.show_model_copies(window, cx),
             Action::ClickLabel(label) => {
                 let Some(open) = &self.open else { return };
                 let label_match = open.radio.read(cx).settings().label_match();
@@ -1364,7 +1366,9 @@ impl MainWindow {
             CardChange::RenameLabel(label, new) => Some((label.clone(), new.clone())),
             _ => None,
         };
-        let is_about_labels = change.is_about_labels();
+        let opens = matches!(change, CardChange::Create(_) | CardChange::Copy(..));
+        let puts_back = matches!(change, CardChange::PutBack(..));
+        let backups = radio_saving::backups(card.folder(), cx);
         let work = cx.background_spawn(async move {
             // The model to open, or `None` to keep the open one.
             let mut next = None;
@@ -1379,6 +1383,11 @@ impl MainWindow {
                 }
                 CardChange::Restore(file) => {
                     card.restore_model(&file)?;
+                }
+                CardChange::PutBack(backup, files) => {
+                    let reloads = open_file.as_ref().is_some_and(|own| files.contains(own));
+                    card.restore_models(&backup, &files, &backups)?;
+                    next = reloads.then(|| open_file.clone());
                 }
                 CardChange::Label(file, label, on) => {
                     card.label_model(&file, &label, on)?;
@@ -1416,20 +1425,86 @@ impl MainWindow {
                 }
                 match done {
                     Ok(Some(model)) => {
-                        if model.is_some() && !is_about_labels {
+                        if model.is_some() && opens {
                             this.screen = Screen::Setup;
                         }
                         this.load(folder, model, None, window, cx);
                     }
                     Ok(None) => this.look_for_changes(window, cx),
                     Err(error) => {
-                        let text = sentence(&error);
+                        let text = match puts_back {
+                            true => radio_saving::explain(&error, "No model was put back."),
+                            false => sentence(&error),
+                        };
                         window.push_notification(Notification::error(text).autohide(false), cx);
+                        // Some files can be different all the same.
+                        this.look_for_changes(window, cx);
                     }
                 }
             })
         })
         .detach_and_log_err(cx);
+    }
+
+    /// Lists the copies of the card's models, to put some back.
+    fn show_model_copies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let (card, backups) = (
+            open.card.clone(),
+            radio_saving::backups(open.card.folder(), cx),
+        );
+        let folder = card.folder().to_owned();
+        let read = cx.background_spawn(async move { card.model_backups(&backups) });
+        cx.spawn_in(window, async move |this, cx| {
+            let all = read.await;
+            this.update_in(cx, |this, window, cx| {
+                let is_here = |open: &Open| open.card.folder() == folder;
+                if !this.open.as_ref().is_some_and(is_here) {
+                    return;
+                }
+                let all = match all {
+                    Ok(all) => all,
+                    Err(error) => {
+                        let text = format!("The copies can't be read. {}", sentence(&error));
+                        window.push_notification(Notification::error(text), cx);
+                        return;
+                    }
+                };
+                let copies = cx.new(|_| ModelCopies::new(all));
+                let chosen = |this: &mut MainWindow,
+                              _: &Entity<ModelCopies>,
+                              PutBack(backup, files): &PutBack,
+                              window: &mut Window,
+                              cx: &mut Context<Self>| {
+                    window.close_dialog(cx);
+                    this.put_back_models(backup.clone(), files.clone(), window, cx);
+                };
+                this.model_form = Some(cx.subscribe_in(&copies, window, chosen));
+                window.open_dialog(cx, move |dialog, _, _| {
+                    dialog
+                        .title("Put back copies of models")
+                        .w(px(640.))
+                        .on_ok(stay_open)
+                        .child(copies.clone())
+                });
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn put_back_models(
+        &mut self,
+        backup: ModelBackup,
+        files: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open_file = self.open.as_ref().and_then(|open| open.file(cx));
+        let replaces_open = open_file.is_some_and(|file| files.contains(&file));
+        let change = CardChange::PutBack(backup, files);
+        if !replaces_open || self.may_leave(Next::Change(change.clone()), window, cx) {
+            self.change_card(change, window, cx);
+        }
     }
 
     fn choose_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3074,6 +3149,7 @@ impl Open {
     fn models_now(&self, cx: &App) -> CardModels {
         let mut models = self.models.clone();
         models.label_match = self.radio.read(cx).settings().label_match();
+        models.has_copies = self.saving.read(cx).has_model_copies();
         if let (Some(file), Ok(open)) = (self.file(cx), &self.model)
             && let Some(entry) = models
                 .list
@@ -3557,6 +3633,59 @@ pub(crate) mod tests {
         assert!(cx.has_pending_prompt());
         assert_eq!(open_file(&main, cx), "model1.yml");
         assert_eq!(weights(&main, cx)[0], "20%");
+    }
+
+    #[gpui::test]
+    async fn puts_back_copies_of_models(cx: &mut TestAppContext) {
+        let place = crate::session::tests::own_folder();
+        cx.update(|cx| cx.set_global(Places::in_folder(&place)));
+        let card = TestCard::new();
+        card.add_model("model3.yml", "Kite");
+        let first = card.read();
+        let folder = cx.update(|cx| radio_saving::backups_folder(&card.folder, cx));
+        let copies = folder.join("models-20260102-120000");
+        std::fs::create_dir_all(&copies).unwrap();
+        let old = first.replace("weight: 50", "weight: 35");
+        std::fs::write(copies.join("model1.yml"), &old).unwrap();
+        std::fs::write(copies.join("model2.yml"), first.replace("Glider", "Gone")).unwrap();
+        let kite = card.folder.join("MODELS/model3.yml");
+        std::fs::copy(&kite, copies.join("model3.yml")).unwrap();
+
+        let (main, cx) = open(&card, cx);
+        set_first_weight(&main, 60, cx);
+        show(&main, Screen::Models, cx);
+        click("model-copies", cx);
+        assert!(has_dialog(cx));
+        // Without a tick there is nothing to do, and the same model can't have one.
+        click("put-back-models", cx);
+        click("copy-0-model3.yml", cx);
+        click("put-back-models", cx);
+        assert!(has_dialog(cx));
+
+        // The open model has changes, so it asks first.
+        click("all-copies-0", cx);
+        click("put-back-models", cx);
+        assert!(!has_dialog(cx));
+        assert!(cx.has_pending_prompt());
+        assert_eq!(card.read(), first);
+        cx.simulate_prompt_answer("Don't save");
+        cx.run_until_parked();
+        assert_eq!(card.read(), old);
+        assert_eq!(weights(&main, cx), ["100%", "35%", "100%"]);
+        main.read_with(cx, |main, cx| {
+            assert!(main.screen == Screen::Models);
+            assert!(!main.has_changes(cx));
+            let models = main.open.as_ref().unwrap().models.list.models.iter();
+            let names: Vec<_> = models.map(|entry| entry.name.clone()).collect();
+            assert!(names.contains(&"Gone".to_owned()), "{names:?}");
+        });
+
+        // What was replaced is a copy now.
+        click("model-copies", cx);
+        click("copy-0-model1.yml", cx);
+        click("put-back-models", cx);
+        assert_eq!(card.read(), first);
+        assert_eq!(weights(&main, cx), ["100%", "50%", "100%"]);
     }
 
     #[gpui::test]

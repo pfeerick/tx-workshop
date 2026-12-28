@@ -4,6 +4,7 @@
 //! view is the line above the settings that says what can be done.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
@@ -66,6 +67,7 @@ pub struct RadioSaving {
     simulators: Entity<Simulators>,
     backups: RadioBackups,
     has_backups: bool,
+    has_model_copies: bool,
     /// Whether the settings are in the working folder of an `.etx` file. They
     /// are saved with the file then.
     is_etx: bool,
@@ -79,7 +81,11 @@ impl EventEmitter<SavingEvent> for RadioSaving {}
 
 /// The copies of this card's settings.
 pub fn backups(card: &Path, cx: &App) -> RadioBackups {
-    RadioBackups::new(cx.global::<Places>().radio_backups.join(folder_name(card)))
+    RadioBackups::new(backups_folder(card, cx))
+}
+
+pub fn backups_folder(card: &Path, cx: &App) -> PathBuf {
+    cx.global::<Places>().radio_backups.join(folder_name(card))
 }
 
 /// A name for the card's own folder. The end tells cards with the same name in
@@ -95,6 +101,18 @@ fn folder_name(card: &Path) -> String {
     format!("{name}-{hash:016x}")
 }
 
+/// When a copy was made.
+pub fn time_text(time: SystemTime) -> String {
+    let zone = jiff::tz::TimeZone::system();
+    jiff::Timestamp::try_from(time).map_or_else(
+        |_| "At an unknown time".to_owned(),
+        |time| {
+            let time = time.to_zoned_datetime(zone);
+            time.strftime("%-d %B %Y, %H:%M:%S").to_string()
+        },
+    )
+}
+
 /// One copy, in words.
 struct Copy {
     backup: RadioBackup,
@@ -104,14 +122,7 @@ struct Copy {
 
 impl Copy {
     fn new(backup: RadioBackup, on_card: &RadioFile) -> Copy {
-        let zone = jiff::tz::TimeZone::system();
-        let made = jiff::Timestamp::try_from(backup.made_at).map_or_else(
-            |_| "At an unknown time".to_owned(),
-            |time| {
-                let time = time.to_zoned_datetime(zone);
-                time.strftime("%-d %B %Y, %H:%M:%S").to_string()
-            },
-        );
+        let made = time_text(backup.made_at);
         let about = match RadioFile::open(&backup.path) {
             Ok(copy) => describe(&copy, on_card),
             Err(error) => format!("This copy can't be read. {}", sentence(&error)),
@@ -462,6 +473,7 @@ impl RadioSaving {
             is_etx,
             card: card.to_owned(),
             has_backups: false,
+            has_model_copies: false,
             busy: false,
             done: None,
             _observers: [
@@ -482,8 +494,14 @@ impl RadioSaving {
         this
     }
 
-    fn look_for_backups(&mut self) {
+    pub fn look_for_backups(&mut self) {
+        self.has_model_copies = !self.is_etx && self.backups.has_models();
         self.has_backups = !self.is_etx && self.backups.all().is_ok_and(|all| !all.is_empty());
+    }
+
+    /// Whether there are copies of this card's models.
+    pub fn has_model_copies(&self) -> bool {
+        self.has_model_copies
     }
 
     /// Whether the card's file is being replaced.
