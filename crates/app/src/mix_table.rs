@@ -15,11 +15,14 @@ use gpui_component::{
     tag::Tag,
     v_flex,
 };
-use tx_workshop_model::{Amount, CHANNELS, MAX_MIXES, MixId, Part, RadioType, Source};
+use tx_workshop_model::{
+    Amount, LineId, LineKind, MAX_MIXES, MixId, Part, PastePlace, RadioType, Source,
+};
 
 use crate::describe::{self, Line};
 use crate::document::Document;
 use crate::form::{self, Closed};
+use crate::lines::{self, LineTable, Selection};
 use crate::mix_editor::MixEditor;
 
 const CHANNEL_WIDTH: Pixels = px(84.);
@@ -32,6 +35,7 @@ const SWITCH_WIDTH: Pixels = px(116.);
 pub struct MixTable {
     document: Entity<Document>,
     editor: Option<(Entity<MixEditor>, Subscription)>,
+    selection: Selection,
     scroll: ScrollHandle,
     _observer: Subscription,
 }
@@ -42,6 +46,7 @@ impl MixTable {
         MixTable {
             document,
             editor: None,
+            selection: Selection::default(),
             scroll: ScrollHandle::new(),
             _observer: observer,
         }
@@ -69,6 +74,7 @@ impl MixTable {
 
     /// Fills the open form again after the mixes changed outside it.
     pub fn refresh_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selection.clear();
         if let Some(id) = self.open_mix(cx) {
             self.open(id, window, cx);
         }
@@ -101,15 +107,7 @@ impl MixTable {
                     return menu;
                 };
                 let document = open.read(cx).document.read(cx);
-                let labels = (0..CHANNELS).map(|channel| {
-                    let name = document.channel_label(channel);
-                    let mut lines = document.lines().iter();
-                    match lines.any(|line| line.mix.channel == Some(channel)) {
-                        true => (channel, name),
-                        false => (channel, format!("{name} (unused)")),
-                    }
-                });
-                let labels: Vec<_> = labels.collect();
+                let labels = lines::groups(LineKind::Mix, document);
                 let menu = menu.scrollable(true).max_h(px(320.));
                 labels.into_iter().fold(menu, |menu, (channel, label)| {
                     let table = table.clone();
@@ -120,13 +118,7 @@ impl MixTable {
             })
     }
 
-    fn row(
-        &self,
-        index: usize,
-        line: &Line,
-        open: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn row(&self, index: usize, line: &Line, open: bool, cx: &mut Context<Self>) -> AnyElement {
         let id = line.mix.id;
         let muted = cx.theme().muted_foreground;
         let mix = &line.mix;
@@ -143,7 +135,7 @@ impl MixTable {
                 .map(|text| Tag::secondary().small().child(text)),
         );
 
-        h_flex()
+        let row = h_flex()
             .id(("mix", index))
             .debug_selector(move || format!("mix-{index}"))
             .min_h(px(36.))
@@ -155,7 +147,10 @@ impl MixTable {
             .hover(|row| row.bg(cx.theme().accent.opacity(0.6)))
             .focus_visible(|row| row.bg(cx.theme().accent))
             .when(open, |row| row.bg(cx.theme().accent))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, event, window, cx| {
+                if lines::click(this, LineId::Mix(id), event, cx) {
+                    return;
+                }
                 if this.open_mix(cx) == Some(id) {
                     this.editor = None;
                     cx.notify();
@@ -206,6 +201,7 @@ impl MixTable {
                     .gap_1()
                     .children(tags),
             )
+            .child(lines::button(&format!("mix-{index}"), LineId::Mix(id), cx))
             .child(
                 Icon::new(if open {
                     IconName::ChevronUp
@@ -214,7 +210,34 @@ impl MixTable {
                 })
                 .small()
                 .text_color(muted),
-            )
+            );
+        lines::row(self, row, LineId::Mix(id), cx)
+    }
+
+    /// Pastes to any channel or input, also one that has no lines yet.
+    fn paste_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let copied = lines::count(lines::copied(LineKind::Mix, cx)?.lines());
+        let table = cx.entity().downgrade();
+        let button = Button::new("paste")
+            .small()
+            .outline()
+            .icon(IconName::Copy)
+            .label(format!("Paste {copied}"))
+            .debug_selector(|| "paste".into())
+            .dropdown_menu(move |menu, _, cx| {
+                let Some(open) = table.upgrade() else {
+                    return menu;
+                };
+                let groups = lines::groups(LineKind::Mix, open.read(cx).document.read(cx));
+                let own = lines::paste_item("In their own channels", &table, PastePlace::Own);
+                let menu = menu.scrollable(true).max_h(px(320.)).item(own).separator();
+                groups.into_iter().fold(menu, |menu, (group, label)| {
+                    let position = usize::MAX;
+                    let place = PastePlace::In { group, position };
+                    menu.item(lines::paste_item(label, &table, place))
+                })
+            });
+        Some(button)
     }
 
     fn channel(
@@ -236,6 +259,7 @@ impl MixTable {
                         .border_color(cx.theme().border.opacity(0.6))
                 })
                 .child(self.row(*index, line, is_open, cx))
+                .children(lines::notes(self, LineId::Mix(line.mix.id), cx))
                 .children(editor)
         });
         let rows: Vec<_> = rows.collect();
@@ -276,6 +300,48 @@ impl MixTable {
     }
 }
 
+impl LineTable for MixTable {
+    fn document(&self) -> &Entity<Document> {
+        &self.document
+    }
+
+    fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    fn selection_mut(&mut self) -> &mut Selection {
+        &mut self.selection
+    }
+
+    fn lines(&self, cx: &App) -> Vec<LineId> {
+        let lines = self.document.read(cx).lines().iter();
+        lines.map(|line| LineId::Mix(line.mix.id)).collect()
+    }
+
+    fn open_form(&mut self, line: LineId, window: &mut Window, cx: &mut Context<Self>) {
+        if let LineId::Mix(id) = line {
+            self.open(id, window, cx);
+        }
+    }
+
+    fn reveal(&self, line: LineId, cx: &App) {
+        let document = self.document.read(cx);
+        let mut groups = document
+            .lines()
+            .chunk_by(|a, b| a.mix.channel == b.mix.channel);
+        let is_it = |one: &Line| LineId::Mix(one.mix.id) == line;
+        if let Some(place) = groups.position(|group| group.iter().any(is_it)) {
+            self.scroll.scroll_to_item(place);
+        }
+    }
+
+    fn refill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.open_mix(cx) {
+            self.open(id, window, cx);
+        }
+    }
+}
+
 impl Render for MixTable {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let document = self.document.read(cx);
@@ -306,7 +372,13 @@ impl Render for MixTable {
                             .text_color(muted)
                             .child(format!("{} of {MAX_MIXES} mixes", lines.len())),
                     )
-                    .child(self.add_menu(full, cx)),
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_2()
+                            .children(self.paste_menu(cx))
+                            .child(self.add_menu(full, cx)),
+                    ),
             )
             .child(
                 h_flex()

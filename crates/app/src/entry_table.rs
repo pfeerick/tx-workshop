@@ -11,12 +11,13 @@ use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, button::Button, h_flex,
     scroll::ScrollableElement, tag::Tag, v_flex,
 };
-use tx_workshop_model::{CustomCurve, Error, Model, Part, RadioType};
+use tx_workshop_model::{CustomCurve, Error, LineId, Model, Part, RadioType};
 
 use crate::curve_drawing;
 use crate::document::Document;
 use crate::entry_form::{EntryForm, FormEvent, Layout};
 use crate::form;
+use crate::lines::{self, LineTable, Selection};
 
 /// What sets one of these tables apart from the others.
 pub struct Page {
@@ -30,6 +31,8 @@ pub struct Page {
     pub rows: fn(&Document) -> Vec<Row>,
     pub form: fn(&Document, u8) -> Layout,
     pub add: Option<Add>,
+    /// What each entry is, if they can be copied.
+    pub line: Option<fn(u8) -> LineId>,
 }
 
 /// A button that adds an entry.
@@ -82,6 +85,7 @@ pub struct EntryTable {
     /// Whether it is part of a longer page, which scrolls and has the title.
     in_section: bool,
     form: Option<(Entity<EntryForm>, Subscription)>,
+    selection: Selection,
     scroll: ScrollHandle,
     _observer: Subscription,
 }
@@ -98,6 +102,7 @@ impl EntryTable {
             page,
             in_section: false,
             form: None,
+            selection: Selection::default(),
             scroll: ScrollHandle::new(),
             _observer: observer,
         }
@@ -202,6 +207,7 @@ impl EntryTable {
 
     /// Fills the open form again after the model changed outside it.
     pub fn refresh_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selection.clear();
         let Some(number) = self.open_number(cx) else {
             return;
         };
@@ -229,6 +235,14 @@ impl EntryTable {
     /// If there is only ever one, there is nothing to choose.
     fn has_one_entry(&self, cx: &App) -> bool {
         self.page.add.is_none() && (self.page.rows)(self.document.read(cx)).len() == 1
+    }
+
+    /// What an entry is, if it can be copied.
+    fn line(&self, number: u8) -> Option<LineId> {
+        // The groups of settings under the sensors have numbers past theirs.
+        let is_setting =
+            self.page.part == Part::Telemetry && number >= crate::describe::telemetry::ALARMS;
+        (self.page.line.filter(|_| !is_setting)).map(|line| line(number))
     }
 
     fn row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
@@ -280,49 +294,58 @@ impl EntryTable {
             .filter(|_| open)
             .map(|(form, _)| form.clone());
 
+        let line = self.line(number);
+        let row = h_flex()
+            .id(SharedString::from(format!("{id}-{number}")))
+            .debug_selector(move || format!("{id}-{number}"))
+            .min_h(px(36.))
+            .pr_3()
+            .cursor_pointer()
+            .tab_index(0)
+            .aria_label(SharedString::from(row.summary))
+            .hover(|row| row.bg(cx.theme().accent.opacity(0.6)))
+            .focus_visible(|row| row.bg(cx.theme().accent))
+            .when(open, |row| row.bg(cx.theme().accent))
+            .on_click(cx.listener(move |this, event, window, cx| {
+                if line.is_some_and(|line| lines::click(this, line, event, cx)) {
+                    return;
+                }
+                if this.open_number(cx) == Some(number) {
+                    this.form = None;
+                    cx.notify();
+                } else {
+                    this.open(number, window, cx);
+                }
+            }))
+            .children(cells)
+            .child(
+                h_flex()
+                    .when(!has_wide, |more| more.flex_1().min_w_0().flex_wrap())
+                    .gap_1()
+                    .children(conflict)
+                    .children(warning)
+                    .children(tags),
+            )
+            .children(drawing)
+            .children(line.map(|line| lines::button(&format!("{id}-{number}"), line, cx)))
+            .child(
+                Icon::new(if open {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                })
+                .small()
+                .text_color(muted),
+            );
+        let row = match line {
+            Some(line) => lines::row(self, row, line, cx),
+            None => row.into_any_element(),
+        };
         v_flex()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .id(SharedString::from(format!("{id}-{number}")))
-                    .debug_selector(move || format!("{id}-{number}"))
-                    .min_h(px(36.))
-                    .pr_3()
-                    .cursor_pointer()
-                    .tab_index(0)
-                    .aria_label(SharedString::from(row.summary))
-                    .hover(|row| row.bg(cx.theme().accent.opacity(0.6)))
-                    .focus_visible(|row| row.bg(cx.theme().accent))
-                    .when(open, |row| row.bg(cx.theme().accent))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.open_number(cx) == Some(number) {
-                            this.form = None;
-                            cx.notify();
-                        } else {
-                            this.open(number, window, cx);
-                        }
-                    }))
-                    .children(cells)
-                    .child(
-                        h_flex()
-                            .when(!has_wide, |more| more.flex_1().min_w_0().flex_wrap())
-                            .gap_1()
-                            .children(conflict)
-                            .children(warning)
-                            .children(tags),
-                    )
-                    .children(drawing)
-                    .child(
-                        Icon::new(if open {
-                            IconName::ChevronUp
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .small()
-                        .text_color(muted),
-                    ),
-            )
+            .child(row)
+            .children(line.and_then(|line| lines::notes(self, line, cx)))
             .children(form)
             .into_any_element()
     }
@@ -337,6 +360,45 @@ fn titles_row(titles: impl Iterator<Item = gpui::Div>, cx: &App) -> gpui::Div {
         .text_xs()
         .text_color(cx.theme().muted_foreground)
         .children(titles)
+}
+
+impl LineTable for EntryTable {
+    fn document(&self) -> &Entity<Document> {
+        &self.document
+    }
+
+    fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    fn selection_mut(&mut self) -> &mut Selection {
+        &mut self.selection
+    }
+
+    fn lines(&self, cx: &App) -> Vec<LineId> {
+        let rows = (self.page.rows)(self.document.read(cx)).into_iter();
+        rows.filter_map(|row| self.line(row.number)).collect()
+    }
+
+    fn open_form(&mut self, line: LineId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(number) = self.lines(cx).iter().position(|own| *own == line) {
+            let rows = (self.page.rows)(self.document.read(cx));
+            self.open_new(rows[number].number, window, cx);
+        }
+    }
+
+    fn reveal(&self, line: LineId, cx: &App) {
+        let place = self.lines(cx).iter().position(|own| *own == line);
+        if let Some(place) = place {
+            self.scroll.scroll_to_item(place);
+        }
+    }
+
+    fn refill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(number) = self.open_number(cx) {
+            self.open(number, window, cx);
+        }
+    }
 }
 
 impl Render for EntryTable {
@@ -373,6 +435,12 @@ impl Render for EntryTable {
                 .when(index == 0, |cell| cell.pl_3())
                 .child(*title)
         });
+        // Over the menu and the arrow at the end of each row.
+        let end = div().flex_none().w(px(match self.page.line {
+            Some(_) => 34.,
+            None => 14.,
+        }));
+        let titles = titles.chain([end]);
 
         let table = v_flex().min_w_0();
         if self.in_section {

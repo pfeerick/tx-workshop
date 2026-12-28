@@ -1157,12 +1157,6 @@ impl Model {
         telemetry::add(self.section_mut(&SENSOR_DATA), name, &calculation, radio)
     }
 
-    /// Copies a sensor to the first free number, and returns that.
-    pub fn copy_sensor(&mut self, number: u8, radio: &RadioType) -> Result<u8, Error> {
-        self.check_editable(Part::Telemetry)?;
-        telemetry::copy(self.section_mut(&SENSOR_DATA), number, radio)
-    }
-
     /// Removes a sensor. The others keep their numbers, and what used this one
     /// still does, so check [`sensor_uses`](Model::sensor_uses) first.
     pub fn delete_sensor(&mut self, number: u8) -> Result<(), Error> {

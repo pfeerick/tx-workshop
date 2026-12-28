@@ -21,6 +21,7 @@ Development has just started. The app can already:
 - draw curves by dragging their points, and use them in mixes, input lines and outputs
 - set up the model on one page: its name, timers, trims, throttle, pre-start checks, customizable switches with their colours, USB joystick and helicopter, and which pages the radio shows
 - edit flight modes with their trims, global variables, logical switches and special functions, with a warning where the radio would do something unexpected
+- copy, duplicate and paste mixes, input lines, curves, logical switches, functions and sensors, also between models, and see what is different there
 - choose tracks, scripts and the model's picture from the files on the card, and hear a sound or track without the simulator
 - arrange the main screens, widgets and top bar of radios with colour, and the telemetry screens of the others
 - choose the mixer scripts of a model, with their inputs

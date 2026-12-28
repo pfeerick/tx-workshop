@@ -34,6 +34,7 @@ pub static PAGE: Page = Page {
     },
     form,
     add: None,
+    line: None,
 };
 
 pub static TRAINER_PAGE: Page = Page {
@@ -48,6 +49,7 @@ pub static TRAINER_PAGE: Page = Page {
     },
     form,
     add: None,
+    line: None,
 };
 
 const PAGE_COLUMNS: &[(&str, f32)] = &[("Part", 200.), ("Mode", 160.), ("Settings", 0.)];

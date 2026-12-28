@@ -28,6 +28,7 @@ pub static PAGE: Page = Page {
     rows,
     form,
     add: None,
+    line: None,
 };
 
 fn mode_help(mode: TimerMode) -> &'static str {

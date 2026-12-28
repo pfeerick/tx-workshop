@@ -33,6 +33,7 @@ const fn page(
         rows,
         form,
         add: None,
+        line: None,
     }
 }
 

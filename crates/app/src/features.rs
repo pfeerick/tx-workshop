@@ -18,6 +18,7 @@ pub static PAGE: Page = Page {
     rows,
     form,
     add: None,
+    line: None,
 };
 
 /// The pages whose settings have no effect because they are hidden.

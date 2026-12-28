@@ -23,6 +23,7 @@ pub static PAGE: Page = Page {
     rows,
     form,
     add: None,
+    line: None,
 };
 
 fn warnings(document: &Document) -> Vec<String> {

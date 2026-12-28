@@ -31,6 +31,7 @@ pub static PAGE: Page = Page {
     rows,
     form,
     add: None,
+    line: None,
 };
 
 #[cfg(test)]

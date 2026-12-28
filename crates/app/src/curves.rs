@@ -3,7 +3,7 @@
 //! The Curves screen.
 
 use tx_workshop_model::{
-    CURVE_SLOPES, CustomCurve, CustomCurveEdit, MAX_CURVE_NAME_BYTES, MAX_CURVE_NUMBERS,
+    CURVE_SLOPES, CustomCurve, CustomCurveEdit, LineId, MAX_CURVE_NAME_BYTES, MAX_CURVE_NUMBERS,
     MAX_CURVE_POINTS, MIN_CURVE_POINTS, Model, Part,
 };
 
@@ -26,6 +26,7 @@ pub static PAGE: Page = Page {
     rows,
     form,
     add: None,
+    line: Some(LineId::Curve),
 };
 
 /// The titles of a point's controls. They are named as on the radio.

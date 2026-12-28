@@ -231,19 +231,6 @@ impl Section {
         insert_lines(&mut self.lines, place, added, &self.style);
     }
 
-    /// Adds an entry with the same settings as another one.
-    pub fn copy_entry(&mut self, entry: &str, new: &str) {
-        let reader = self.reader();
-        let (Some(root), Some(node)) = (reader.root.as_ref(), reader.node(&[entry])) else {
-            return;
-        };
-        let place = place_for(root, new);
-        let mut added = self.lines[node.line..=node.last_line()].to_vec();
-        let text = &mut added[0].text;
-        text.splice(node.col..node.col + entry.len(), new.bytes());
-        insert_lines(&mut self.lines, place, added, &self.style);
-    }
-
     fn add_heading(&mut self) {
         if self.lines.is_empty() {
             let text = format!("{}:", self.kind.key);

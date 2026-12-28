@@ -22,6 +22,7 @@ pub static PAGE: Page = Page {
     rows,
     form,
     add: None,
+    line: None,
 };
 
 const VALUES: [[&str; 3]; TELEMETRY_LINES] = [

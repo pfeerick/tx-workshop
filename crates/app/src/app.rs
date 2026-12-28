@@ -26,7 +26,7 @@ actions!(
 );
 
 /// A shortcut with the system's usual modifier key.
-macro_rules! command {
+macro_rules! command_key {
     ($key:literal) => {
         if cfg!(target_os = "macos") {
             concat!("cmd-", $key)
@@ -35,6 +35,7 @@ macro_rules! command {
         }
     };
 }
+pub(crate) use command_key;
 
 /// Sets up the app and opens its main window. A folder named on the command
 /// line is opened as a card, and an `.etx` file as one.
@@ -90,14 +91,15 @@ pub fn set_up(cx: &mut App) {
     cx.on_action(|_: &Settings, cx| cx.defer(open_preferences));
     cx.on_action(|_: &Quit, cx| command(Command::Quit, cx));
     cx.bind_keys([
-        KeyBinding::new(command!("q"), Quit, None),
-        KeyBinding::new(command!(","), Settings, None),
-        KeyBinding::new(command!("o"), OpenCard, None),
-        KeyBinding::new(command!("shift-o"), OpenFile, None),
-        KeyBinding::new(command!("s"), Save, None),
-        KeyBinding::new(command!("z"), Undo, None),
-        KeyBinding::new(command!("shift-z"), Redo, None),
+        KeyBinding::new(command_key!("q"), Quit, None),
+        KeyBinding::new(command_key!(","), Settings, None),
+        KeyBinding::new(command_key!("o"), OpenCard, None),
+        KeyBinding::new(command_key!("shift-o"), OpenFile, None),
+        KeyBinding::new(command_key!("s"), Save, None),
+        KeyBinding::new(command_key!("z"), Undo, None),
+        KeyBinding::new(command_key!("shift-z"), Redo, None),
     ]);
+    crate::lines::bind_keys(cx);
     cx.set_menus(vec![
         Menu::new(APP_NAME).items([
             MenuItem::action("Settings…", Settings),
