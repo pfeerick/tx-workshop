@@ -25,10 +25,12 @@ use tx_workshop_packs::{
     StoredPack, card_version, has_voice, needs_recovery, recover, voice_folder,
 };
 
+use crate::backups::CardBackups;
 use crate::form::{self, Choice, Choices, hint, labelled};
 use crate::job::{Counts, Job, Reporter, megabytes};
 use crate::packs::{self, Offers, Packs, language_name};
 use crate::radio_document::RadioDocument;
+use crate::radio_saving::NO_BACKUPS;
 use crate::session::Places;
 use crate::workspace::sentence;
 
@@ -455,23 +457,30 @@ impl PacksView {
 
     fn write(&mut self, cx: &mut Context<Self>) {
         let Some(card) = &mut self.card else { return };
+        let backups = CardBackups::of_card(&card.folder, cx);
+        if let Err(error) = backups.check() {
+            card.error = Some(error);
+            cx.notify();
+            return;
+        }
         let Some(planned) = card.plan.take() else {
             return;
         };
         self.work(
             "Putting the files on the card. Leave the card in",
             Counts::Bytes,
-            move |places, reporter| {
+            move |_, reporter| {
                 let progress = &mut |step| steps(reporter, step);
-                let written = planned.plan.write(&places.backups, progress);
+                let written = planned.plan.write(backups.files(), progress);
+                let written = written.map(|written| backups.files_written(written.backup));
                 (planned, written)
             },
             |this, (planned, written), cx| {
                 let Some(card) = &mut this.card else { return };
                 match written {
-                    Ok(written) => {
+                    Ok(backup) => {
                         card.version = card_version(&card.folder);
-                        let copies = written.backup.map(|folder| {
+                        let copies = backup.map(|folder| {
                             let folder = folder.display();
                             format!(" The files that they replaced are in {folder}.")
                         });
@@ -501,10 +510,16 @@ impl PacksView {
     fn recover(&mut self, cx: &mut Context<Self>) {
         let Some(card) = &self.card else { return };
         let folder = card.folder.clone();
+        let backups = CardBackups::of_card(&folder, cx);
+        if let (Err(error), Some(card)) = (backups.check(), &mut self.card) {
+            card.error = Some(error);
+            cx.notify();
+            return;
+        }
         self.work(
             "Putting the card right. Leave the card in",
             Counts::Files,
-            move |places, _| recover(&folder, &places.backups),
+            move |_, _| recover(&folder, backups.files()),
             |this, recovered, cx| {
                 let Some(card) = &mut this.card else { return };
                 let recovered = match recovered {
@@ -925,9 +940,12 @@ impl PacksView {
                     plan,
                     format!(
                         "{} on the card differ from the packs. You may have changed them, or they \
-                         come from a pack that the app doesn't know. The app keeps a copy of each \
-                         one that it replaces.",
-                        counted(plan.decisions.len(), "file")
+                         come from a pack that the app doesn't know. {}",
+                        counted(plan.decisions.len(), "file"),
+                        match CardBackups::of_card(&card.folder, cx).are_kept() {
+                            true => "The app keeps a copy of each one that it replaces.",
+                            false => NO_BACKUPS,
+                        }
                     ),
                     ("Keep them all", "Replace them all"),
                     cx,

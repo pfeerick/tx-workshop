@@ -156,7 +156,7 @@ pub use preflight::{
     CheckEdit, CheckedSwitch, KNOB_CHECK_STEPS, KnobCheck, KnobChecks, PreflightChecks,
 };
 pub use radio::{RadioSettings, STICK_MODES, Setting, SettingGroup};
-pub use radio_backup::{RadioBackup, RadioBackups};
+pub use radio_backup::{Keep, RadioBackup, RadioBackups, RadioCopy};
 pub use radio_control::{RadioChoice, RadioControl, RadioNumber, RadioUnit, RadioValue};
 pub use radio_file::{
     ModelsOwnerId, ModelsWithoutId, RadioChange, RadioDifference, RadioDiskState, RadioFile,

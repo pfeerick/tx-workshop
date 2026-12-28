@@ -7,6 +7,7 @@
 )]
 
 mod app;
+mod backups;
 mod buttons;
 mod card_files;
 mod card_picture;
@@ -48,6 +49,7 @@ mod packs_view;
 mod parts;
 mod preferences;
 mod previews;
+mod profile;
 mod question;
 mod radio_document;
 mod radio_group;

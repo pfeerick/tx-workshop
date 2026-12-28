@@ -40,7 +40,7 @@ impl Which {
         match self {
             Which::Main => "main",
             Which::Simulator => "simulator",
-            Which::Preferences => "settings",
+            Which::Preferences => "settings-pages",
             Which::Report => "report",
         }
     }
@@ -49,7 +49,7 @@ impl Which {
         match self {
             Which::Main => size(px(800.), px(480.)),
             Which::Simulator => size(px(380.), px(480.)),
-            Which::Preferences => size(px(360.), px(200.)),
+            Which::Preferences => size(px(620.), px(360.)),
             Which::Report => size(px(560.), px(360.)),
         }
     }
@@ -58,7 +58,7 @@ impl Which {
         match self {
             Which::Main => size(px(1280.), px(800.)),
             Which::Simulator => size(px(544.), px(860.)),
-            Which::Preferences => size(px(460.), px(240.)),
+            Which::Preferences => size(px(820.), px(680.)),
             Which::Report => size(px(1060.), px(860.)),
         }
     }

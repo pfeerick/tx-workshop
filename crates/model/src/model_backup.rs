@@ -140,7 +140,10 @@ impl Card {
                 });
             }
         }
-        backups.keep_models(&changed, SystemTime::now())?;
-        replace_all_and_check(&changed)
+        let now = SystemTime::now();
+        let kept = backups.before(None, &changed, now)?;
+        replace_all_and_check(&changed)?;
+        backups.after(&kept, now);
+        Ok(())
     }
 }

@@ -25,12 +25,13 @@ use gpui_component::{
 };
 use tx_workshop_etx::{Error as EtxError, EtxFile};
 use tx_workshop_model::{
-    Card, DiskState, Error, Model, ModelBackup, ModelEntry, Overwrite, Page, Part, RadioFile,
-    RadioSettings, RadioType, SaveOutcome, SetupEdit, T15,
+    Card, DiskState, Error, Model, ModelBackup, ModelEntry, NewCard, Overwrite, Page, Part,
+    RadioFile, RadioSettings, RadioType, SaveOutcome, SetupEdit, T15,
 };
 use tx_workshop_report::{Report, model_report, radio_report};
 
-use crate::app::{APP_NAME, Settings, open_window};
+use crate::app::{APP_NAME, Settings, open_preferences, open_window};
+use crate::backups::CardBackups;
 use crate::card_files::CardFiles;
 use crate::compare_view::CompareView;
 use crate::describe;
@@ -51,6 +52,7 @@ use crate::packs_view::{CardChanged, PacksView};
 use crate::parts;
 use crate::preferences;
 use crate::previews::Previews;
+use crate::profile;
 use crate::radio_document::RadioDocument;
 use crate::radio_group::RadioGroup;
 use crate::radio_saving::{self, RadioSaving, SavingEvent};
@@ -63,7 +65,6 @@ use crate::simulator_window::SimulatorWindow;
 use crate::simulators::{Simulators, SimulatorsView};
 use crate::telemetry_screens;
 use crate::to_card::{ToCard, ToCardEvent};
-use crate::transmitter_form::{FormEvent, TransmitterForm};
 use crate::transmitters::{self, Found, Transmitter};
 use crate::window_place::{Keeper, Which};
 use crate::{buttons, checks, features, heli, model_settings, modules, telemetry, timers, usb};
@@ -426,8 +427,10 @@ pub struct MainWindow {
     /// The list of models, while it is open.
     picker: Option<Entity<ListState<ModelList>>>,
     transmitters: Vec<transmitters::Entry>,
-    /// The form for one of them, while it is open.
+    /// The form for a new one, or the question about its values, while it is open.
     transmitter_form: Option<Subscription>,
+    /// Values that go in the radio's settings once this transmitter's card is open.
+    to_put: Option<(Transmitter, NewCard, Vec<profile::Part>)>,
     /// The form for a new model, while it is open.
     model_form: Option<Subscription>,
     /// The form for the name of a label, while it is open.
@@ -493,6 +496,7 @@ impl MainWindow {
                     this.look_for_transmitters(cx);
                 }
             }),
+            cx.observe_global::<transmitters::Changed>(Self::look_for_transmitters),
         ];
         let window_handle = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -520,6 +524,7 @@ impl MainWindow {
             error: None,
             picker: None,
             transmitters: Vec::new(),
+            to_put: None,
             transmitter_form: None,
             model_form: None,
             label_form: None,
@@ -533,23 +538,8 @@ impl MainWindow {
 
     /// Reads the list of transmitters again, and which of their cards are there.
     fn look_for_transmitters(&mut self, cx: &mut Context<Self>) {
-        self.change_transmitters(|_| Ok(()), cx);
-    }
-
-    fn change_transmitters(
-        &mut self,
-        change: impl FnOnce(&Path) -> std::io::Result<()> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
         let list = cx.global::<Places>().transmitters.clone();
-        let work = cx.background_spawn(async move {
-            // The list is only a convenience, so go on without it if it can't
-            // be written.
-            if let Err(error) = change(&list) {
-                eprintln!("The list of transmitters wasn't saved: {error}");
-            }
-            transmitters::look(&list)
-        });
+        let work = cx.background_spawn(async move { transmitters::look(&list) });
         cx.spawn(async move |this, cx| {
             let transmitters = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -564,6 +554,136 @@ impl MainWindow {
         .detach();
     }
 
+    /// Puts the card that was opened in the list. If it is the first one of a
+    /// transmitter with defaults, and has other values, asks which to use.
+    fn note_opened(
+        &mut self,
+        folder: PathBuf,
+        board: Option<String>,
+        on_card: Option<NewCard>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let list = cx.global::<Places>().transmitters.clone();
+        let at = folder.clone();
+        let work = cx.background_spawn(async move {
+            transmitters::opened(&list, &folder, board, on_card.as_ref())
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let noted = work.await;
+            this.update_in(cx, |this, window, cx| {
+                cx.set_global(transmitters::Changed);
+                match noted {
+                    Ok(Some((transmitter, on_card))) => {
+                        let is_open = |open: &Open| open.card.folder() == at;
+                        // One that is waiting for its values has its answer.
+                        if this.open.as_ref().is_some_and(is_open) && this.to_put.is_none() {
+                            this.ask_about_values(transmitter, on_card, window, cx);
+                        }
+                    }
+                    Ok(None) => {}
+                    // The list is only a convenience, so go on without it.
+                    Err(error) => eprintln!("The list of transmitters wasn't saved: {error}"),
+                }
+                this.put_waiting_values(window, cx);
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn ask_about_values(
+        &mut self,
+        transmitter: Transmitter,
+        on_card: NewCard,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old = transmitter.clone();
+        let Some(question) = profile::Question::new(transmitter, on_card) else {
+            return;
+        };
+        let question = cx.new(|_| question);
+        let answered = move |this: &mut MainWindow,
+                             _: &Entity<profile::Question>,
+                             answer: &profile::Answer,
+                             window: &mut Window,
+                             cx: &mut Context<Self>| {
+            window.close_dialog(cx);
+            this.transmitter_form = None;
+            let new = answer.transmitter.clone();
+            let list = &cx.global::<Places>().transmitters;
+            if let Err(error) = transmitters::change(list, &old, Some(new.clone())) {
+                eprintln!("The list of transmitters wasn't saved: {error}");
+            }
+            cx.set_global(transmitters::Changed);
+            if let Some(values) = new.defaults.clone().filter(|_| !answer.to_card.is_empty()) {
+                this.put_on_card(new, values, answer.to_card.clone(), window, cx);
+            }
+        };
+        self.transmitter_form = Some(cx.subscribe_in(&question, window, answered));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title("Which settings do you want to use?")
+                .w(px(560.))
+                .on_ok(stay_open)
+                .overlay_closable(false)
+                .child(question.clone())
+        });
+    }
+
+    /// Changes the radio's settings to these values. They are on the card once the
+    /// person saves them there.
+    pub fn put_on_card(
+        &mut self,
+        transmitter: Transmitter,
+        values: NewCard,
+        parts: Vec<profile::Part>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_open = (self.open_transmitter(cx)).is_some_and(|open| open.is_same(&transmitter));
+        self.to_put = Some((transmitter.clone(), values, parts));
+        match is_open {
+            true => self.put_waiting_values(window, cx),
+            false => self.open_card_of(transmitter, window, cx),
+        }
+    }
+
+    fn put_waiting_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((transmitter, values, parts)) = self.to_put.take() else {
+            return;
+        };
+        let Some(open) = self.open.as_ref().filter(|open| open.file.is_none()) else {
+            return;
+        };
+        let folder = std::path::absolute(open.card.folder()).unwrap_or_default();
+        let board = transmitters::board(open.radio.read(cx).settings());
+        if folder != transmitter.folder || board != transmitter.board {
+            return;
+        }
+        let radio = open.radio.clone();
+        let done = radio.update(cx, |radio, cx| {
+            cx.notify();
+            parts.iter().try_for_each(|part| {
+                let (name, value) = part.setting(&values);
+                radio.set(&[name.to_owned()], &value)
+            })
+        });
+        self.show_screen(Screen::Settings, window, cx);
+        let note = match done {
+            Ok(()) => {
+                let names: Vec<_> = parts.iter().map(|part| part.label()).collect();
+                Notification::info(format!(
+                    "{} changed here, but not on the card yet. To put that there, choose “Save \
+                     settings”.",
+                    names.join(", ")
+                ))
+            }
+            Err(error) => Notification::error(sentence(&error)),
+        };
+        window.push_notification(note.autohide(false), cx);
+    }
+
     /// The transmitter that the open card belongs to, once it is in the list.
     fn open_transmitter(&self, cx: &App) -> Option<&Transmitter> {
         let open = self.open.as_ref()?;
@@ -573,10 +693,16 @@ impl MainWindow {
         all.find(|known| known.folder == folder && known.board == board)
     }
 
-    /// Shows the form for a transmitter that has no card yet.
-    fn make_transmitter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the form to make a card, for a transmitter in the list or for a new
+    /// one.
+    pub fn make_transmitter(
+        &mut self,
+        profile: Option<Transmitter>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (simulators, packs) = (self.simulators.clone(), self.packs.clone());
-        let form = cx.new(|cx| NewTransmitterForm::new(simulators, packs, window, cx));
+        let form = cx.new(|cx| NewTransmitterForm::new(simulators, packs, profile, window, cx));
         let done = |this: &mut MainWindow,
                     _: &Entity<NewTransmitterForm>,
                     event: &NewEvent,
@@ -585,7 +711,7 @@ impl MainWindow {
             window.close_dialog(cx);
             this.transmitter_form = None;
             if let NewEvent::Made(transmitter) = event {
-                this.look_for_transmitters(cx);
+                cx.set_global(transmitters::Changed);
                 this.open_card_of(transmitter.clone(), window, cx);
             }
         };
@@ -594,36 +720,6 @@ impl MainWindow {
             dialog
                 .title("New transmitter")
                 .w(px(528.))
-                .on_ok(stay_open)
-                .child(form.clone())
-        });
-    }
-
-    /// Shows the form for a transmitter's name and folder.
-    fn edit_transmitter(
-        &mut self,
-        transmitter: Transmitter,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let form = cx.new(|cx| TransmitterForm::new(transmitter.clone(), window, cx));
-        let done = move |this: &mut MainWindow,
-                         _: &Entity<TransmitterForm>,
-                         event: &FormEvent,
-                         window: &mut Window,
-                         cx: &mut Context<Self>| {
-            window.close_dialog(cx);
-            this.transmitter_form = None;
-            if let FormEvent::Done(new) = event {
-                let (old, new) = (transmitter.clone(), new.clone());
-                this.change_transmitters(move |list| transmitters::change(list, &old, new), cx);
-            }
-        };
-        self.transmitter_form = Some(cx.subscribe_in(&form, window, done));
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title("Transmitter")
-                .w(px(520.))
                 .on_ok(stay_open)
                 .child(form.clone())
         });
@@ -1183,7 +1279,7 @@ impl MainWindow {
     /// Offers the copies of a card's settings, if the card has none of its own.
     fn restore_settings(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let file = RadioFile::from_bytes(folder.join("RADIO/radio.yml"), Vec::new());
-        let backups = radio_saving::backups(&folder, cx);
+        let backups = CardBackups::of_card(&folder, cx).radio;
         let this = cx.entity().downgrade();
         let then = move |result: Result<RadioFile, Error>, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| match result {
@@ -1470,7 +1566,7 @@ impl MainWindow {
         };
         let opens = matches!(change, CardChange::Create(_) | CardChange::Copy(..));
         let puts_back = matches!(change, CardChange::PutBack(..));
-        let backups = radio_saving::backups(card.folder(), cx);
+        let backups = CardBackups::of_card(card.folder(), cx).radio;
         let work = cx.background_spawn(async move {
             // The model to open, or `None` to keep the open one.
             let mut next = None;
@@ -1551,12 +1647,11 @@ impl MainWindow {
     /// Lists the copies of the card's models, to put some back.
     fn show_model_copies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
-        let (card, backups) = (
-            open.card.clone(),
-            radio_saving::backups(open.card.folder(), cx),
-        );
+        let card = open.card.clone();
+        let backups = CardBackups::of_card(card.folder(), cx);
+        let is_kept = backups.are_kept();
         let folder = card.folder().to_owned();
-        let read = cx.background_spawn(async move { card.model_backups(&backups) });
+        let read = cx.background_spawn(async move { card.model_backups(&backups.radio) });
         cx.spawn_in(window, async move |this, cx| {
             let all = read.await;
             this.update_in(cx, |this, window, cx| {
@@ -1572,7 +1667,7 @@ impl MainWindow {
                         return;
                     }
                 };
-                let copies = cx.new(|_| ModelCopies::new(all));
+                let copies = cx.new(|_| ModelCopies::new(all, is_kept));
                 let chosen = |this: &mut MainWindow,
                               _: &Entity<ModelCopies>,
                               PutBack(backup, files): &PutBack,
@@ -1646,12 +1741,17 @@ impl MainWindow {
         self.leave_for(folder, None, None, window, cx);
     }
 
-    fn open_card_of(
+    pub fn open_card_of(
         &mut self,
         transmitter: Transmitter,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !transmitter.has_folder() {
+            // Its page says how to get a card.
+            edit_transmitter(transmitter, cx);
+            return;
+        }
         let folder = transmitter.folder.clone();
         self.leave_for(folder, None, Some(transmitter), window, cx);
     }
@@ -1724,17 +1824,17 @@ impl MainWindow {
                         let board = transmitters::board(&contents.settings);
                         this.warn_about_other_radio(transmitter, board.clone(), window, cx);
                         if !this.is_etx(&folder) {
-                            this.change_transmitters(
-                                move |list| transmitters::opened(list, &folder, board),
-                                cx,
-                            );
+                            let on_card = NewCard::on_card(&contents.settings);
+                            this.show(contents, window, cx);
+                            this.note_opened(folder, board, on_card, window, cx);
+                        } else {
+                            this.show(contents, window, cx);
                         }
-                        this.show(contents, window, cx);
                     }
                     Err(error) => {
                         this.error = Some(sentence(&error));
                         this.without_settings = Some(at).filter(|folder| {
-                            let backups = radio_saving::backups(folder, cx);
+                            let backups = CardBackups::of_card(folder, cx).radio;
                             matches!(error, Error::NotACard(_) | Error::StillChanging(_))
                                 && folder.join("RADIO").is_dir()
                                 && backups.all().is_ok_and(|all| !all.is_empty())
@@ -2936,7 +3036,8 @@ impl MainWindow {
                     )
                     .item(
                         PopupMenuItem::new("New transmitter…").on_click(move |_, window, cx| {
-                            let _ = new.update(cx, |this, cx| this.make_transmitter(window, cx));
+                            let _ =
+                                new.update(cx, |this, cx| this.make_transmitter(None, window, cx));
                         }),
                     );
                 let (browse, save) = (this.clone(), this.clone());
@@ -2969,15 +3070,10 @@ impl MainWindow {
                     }));
                 }
                 if let Some(current) = &current {
-                    let (this, transmitter) = (this.clone(), current.clone());
+                    let transmitter = current.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(format!("Edit {}…", current.label())).on_click(
-                            move |_, window, cx| {
-                                let _ = this.update(cx, |this, cx| {
-                                    this.edit_transmitter(transmitter.clone(), window, cx);
-                                });
-                            },
-                        ),
+                        PopupMenuItem::new(format!("Edit {}…", current.label()))
+                            .on_click(move |_, _, cx| edit_transmitter(transmitter.clone(), cx)),
                     );
                 }
                 // Not every system has a menu bar.
@@ -3343,9 +3439,7 @@ impl MainWindow {
                         .label("Edit")
                         .debug_selector(move || format!("edit-transmitter-{index}"))
                         .accessibility_label(format!("Edit {}", entry.transmitter.label()))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.edit_transmitter(edit.clone(), window, cx);
-                        })),
+                        .on_click(move |_, _, cx| edit_transmitter(edit.clone(), cx)),
                 )
         });
         let rows: Vec<_> = rows.collect();
@@ -3409,7 +3503,7 @@ impl MainWindow {
                             .label("New transmitter")
                             .debug_selector(|| "new-transmitter".into())
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.make_transmitter(window, cx);
+                                this.make_transmitter(None, window, cx);
                             })),
                     ),
             )
@@ -3487,6 +3581,11 @@ impl Open {
     }
 }
 
+/// Shows the transmitter's page in the app's settings.
+fn edit_transmitter(transmitter: Transmitter, cx: &mut App) {
+    cx.defer(|cx| open_preferences(Some(transmitter), cx));
+}
+
 /// A transmitter: its name, the type of radio, and where its card is.
 fn transmitter_line(entry: &transmitters::Entry, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
@@ -3496,6 +3595,7 @@ fn transmitter_line(entry: &transmitters::Entry, cx: &App) -> impl IntoElement +
         Found::Card => folder.to_string(),
         Found::OtherRadio(radio) => format!("Now a {radio}'s card is in {folder}"),
         Found::NoCard => format!("No radio's card in {folder}"),
+        Found::NoFolder => "No card yet".to_owned(),
         Found::Nothing => format!("Not found now: {folder}"),
     };
     // Without a name of its own, its name is that of the radio.
@@ -3981,7 +4081,10 @@ pub(crate) mod tests {
         let card = TestCard::new();
         card.add_model("model3.yml", "Kite");
         let first = card.read();
-        let folder = cx.update(|cx| radio_saving::backups_folder(&card.folder, cx));
+        let places = Places::in_folder(&place);
+        let folder =
+            CardBackups::of(&card.folder, &preferences::Preferences::default(), &places).radio;
+        let folder = folder.folder();
         let copies = folder.join("models-20260102-120000");
         std::fs::create_dir_all(&copies).unwrap();
         let old = first.replace("weight: 50", "weight: 35");
@@ -5090,10 +5193,10 @@ pub(crate) mod tests {
         let card = TestCard::new();
         let t15 = Some("t15".to_owned());
         let mk3 = Some("tx16smk3".to_owned());
-        transmitters::opened(&list, &card.folder, t15).unwrap();
-        transmitters::opened(&list, &card.folder, mk3).unwrap();
+        transmitters::opened(&list, &card.folder, t15, None).unwrap();
+        transmitters::opened(&list, &card.folder, mk3, None).unwrap();
         let gone = place.join("gone");
-        transmitters::opened(&list, &gone, None).unwrap();
+        transmitters::opened(&list, &gone, None, None).unwrap();
         let (main, cx) = start(cx);
         cx.run_until_parked();
         let labels = |cx: &mut VisualTestContext| {
@@ -5105,17 +5208,23 @@ pub(crate) mod tests {
         };
         assert_eq!(labels(cx), ["gone", "RadioMaster TX16S MK3", "Jumper T15"]);
 
-        // Give one a name, and take one out.
-        click("edit-transmitter-2", cx);
-        type_in("transmitter-name", "Glider radio", cx);
-        click("save-transmitter", cx);
-        assert!(!has_dialog(cx));
+        // Give one a name, and take one out, as the app's settings do.
+        let change = |place: usize, name: Option<&str>, cx: &mut VisualTestContext| {
+            let old = transmitters::read(&list).swap_remove(place);
+            let new = name.map(|name| Transmitter {
+                name: name.to_owned(),
+                ..old.clone()
+            });
+            transmitters::change(&list, &old, new).unwrap();
+            cx.update(|_, cx| cx.set_global(transmitters::Changed));
+            cx.run_until_parked();
+        };
+        change(2, Some("Glider radio"), cx);
         assert_eq!(
             labels(cx),
             ["gone", "RadioMaster TX16S MK3", "Glider radio"]
         );
-        click("edit-transmitter-0", cx);
-        click("remove-transmitter", cx);
+        change(0, None, cx);
         assert_eq!(labels(cx), ["RadioMaster TX16S MK3", "Glider radio"]);
 
         // The MK3's folder has the T15's card now. The T15 is what opens.
@@ -5136,6 +5245,67 @@ pub(crate) mod tests {
             assert!(main.error.as_ref().unwrap().contains("isn't there"));
             assert!(main.open.is_some());
             assert_eq!(main.transmitters.len(), 2);
+        });
+        let _ = std::fs::remove_dir_all(place);
+    }
+
+    #[gpui::test]
+    async fn asks_which_values_a_new_radio_gets(cx: &mut TestAppContext) {
+        let place = crate::session::tests::own_folder();
+        let list = Places::in_folder(&place).transmitters;
+        cx.update(|cx| cx.set_global(Places::in_folder(&place)));
+        let card = TestCard::new();
+        card.change_radio(
+            "stickMode: 1",
+            "stickMode: 1\ntemplateSetup: 0\ninternalModule: TYPE_CROSSFIRE",
+        );
+        let settings = Card::open(&card.folder).unwrap().radio_settings().unwrap();
+        let on_card = NewCard::on_card(&settings).unwrap();
+        let profile = Transmitter {
+            name: "New toy".into(),
+            defaults: Some(NewCard {
+                stick_mode: 3,
+                channel_order: 17,
+                internal_module: None,
+            }),
+            asks: transmitters::Asks::Yes,
+            ..Transmitter::new(Some("t15".into()), PathBuf::new())
+        };
+        transmitters::add(&list, &profile).unwrap();
+        let own = || transmitters::read(&list).swap_remove(0);
+
+        let (main, cx) = open(&card, cx);
+        assert!(has_dialog(cx));
+        assert_eq!(own().folder, card.folder);
+        click("decide-later", cx);
+        assert!(!has_dialog(cx));
+        assert_eq!(own().defaults, profile.defaults);
+        let reopen = |cx: &mut VisualTestContext| {
+            let folder = card.folder.clone();
+            main.update_in(cx, |main, window, cx| main.open_card(folder, window, cx));
+            cx.run_until_parked();
+        };
+        reopen(cx);
+        assert!(!has_dialog(cx));
+
+        // It asks again after the radio changed one of them.
+        card.change_radio("stickMode: 1", "stickMode: 0");
+        reopen(cx);
+        assert!(has_dialog(cx));
+        click("radio-Channel order", cx);
+        click("use-values", cx);
+        assert!(!has_dialog(cx));
+        let defaults = own().defaults.unwrap();
+        assert_eq!(defaults.internal_module, on_card.internal_module);
+        assert_eq!(defaults.channel_order, on_card.channel_order);
+        assert_eq!(defaults.stick_mode, 3);
+        // The card gets it once the person saves the radio's settings.
+        main.read_with(cx, |main, cx| {
+            assert!(main.screen == Screen::Settings);
+            let radio = main.open.as_ref().unwrap().radio.read(cx);
+            assert_eq!(radio.settings().stick_mode(), Some(3));
+            assert_eq!(radio.file().changes().len(), 1);
+            assert_eq!(radio.on_card().settings().stick_mode(), Some(0));
         });
         let _ = std::fs::remove_dir_all(place);
     }
@@ -5222,7 +5392,8 @@ pub(crate) mod tests {
         click("replace-all", cx);
         click("write-packs", cx);
         assert_eq!(on_card("SCRIPTS/mine.lua").as_deref(), Some("theirs"));
-        let backups = std::fs::read_dir(place.join("card-backups")).unwrap();
+        let backups = cx.update(|_, cx| CardBackups::of_card(&card.folder, cx));
+        let backups = std::fs::read_dir(backups.files()).unwrap();
         let backups: Vec<_> = backups.map(|entry| entry.unwrap().path()).collect();
         assert_eq!(backups.len(), 1);
         let kept = std::fs::read_to_string(backups[0].join("SCRIPTS/mine.lua"));

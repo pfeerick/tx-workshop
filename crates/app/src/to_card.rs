@@ -26,11 +26,13 @@ use tx_workshop_etx::{
 use tx_workshop_model::{Card, RadioChange, RadioType};
 use tx_workshop_simulator::WorkingCard;
 
+use crate::backups::CardBackups;
 use crate::form::{self, Choice, Choices, hint};
 use crate::job::{Counts, Job, Reporter, megabytes};
 use crate::packs_view::{ROW, boxed, notice, section, steps};
 use crate::radio_document;
 use crate::radio_saving;
+use crate::radio_saving::NO_BACKUPS;
 use crate::session::Places;
 use crate::simulators::Simulators;
 use crate::transmitters::{self, Entry, Found};
@@ -512,11 +514,16 @@ impl ToCard {
         if self.is_busy() {
             return;
         }
+        let backups = CardBackups::of_card(&folder, cx);
+        if let Err(error) = backups.check() {
+            self.error = Some(error);
+            cx.notify();
+            return;
+        }
         let radio = planned.trial().flatten();
         let after = afterwards(planned.preview(), planned.plan.settings());
         let plan = planned.plan.clone();
         let kept = radio.map(|radio| (radio, self.simulators.read(cx).firmware(radio)));
-        let radio_backups = radio_saving::backups(&folder, cx);
         self.work(
             "Writing to the card. Leave the card in",
             move |places, reporter| {
@@ -536,10 +543,16 @@ impl ToCard {
                 let written = match &firmware {
                     Some((_, firmware, _)) => {
                         let trial = |file: &[u8]| Ok(WorkingCard::try_settings(firmware, file)?);
-                        plan.write(&places.backups, &radio_backups, Some(&trial), progress)
+                        plan.write(backups.files(), &backups.radio, Some(&trial), progress)
                     }
-                    None => plan.write(&places.backups, &radio_backups, None, progress),
+                    None => plan.write(backups.files(), &backups.radio, None, progress),
                 };
+                let written = written.map(|written| match written {
+                    CardOutcome::Written { backup } => CardOutcome::Written {
+                        backup: backups.files_written(backup),
+                    },
+                    other => other,
+                });
                 (firmware, Ok(written))
             },
             move |this, (firmware, written): (_, Result<_, SharedString>), _, cx| {
@@ -593,14 +606,20 @@ impl ToCard {
         let Some(folder) = self.folder.clone() else {
             return;
         };
+        let backups = CardBackups::of_card(&folder, cx);
+        if let Err(error) = backups.check() {
+            self.error = Some(error);
+            cx.notify();
+            return;
+        }
         self.plan = None;
         self.work(
             "Putting the card right. Leave the card in",
-            move |places, _| {
+            move |_, _| {
                 if !folder.is_dir() {
                     return Err("The card isn't there. Put it back in first.".into());
                 }
-                recover(&folder, &places.backups).map_err(|error| sentence(&error))
+                recover(&folder, backups.files()).map_err(|error| sentence(&error))
             },
             |this, recovered: Result<Recovered, SharedString>, _, _| {
                 let recovered = match recovered {
@@ -705,7 +724,7 @@ impl ToCard {
     }
 
     fn cards(&self, cx: &mut Context<Self>) -> AnyElement {
-        let is_there = |entry: &&Entry| entry.found != Found::Nothing;
+        let is_there = |entry: &&Entry| !matches!(entry.found, Found::Nothing | Found::NoFolder);
         let mut folders = Vec::new();
         let mut rows = Vec::new();
         for entry in self.cards.iter().filter(is_there) {
@@ -718,7 +737,7 @@ impl ToCard {
             let label = match &entry.found {
                 Found::Card => entry.transmitter.label(),
                 Found::OtherRadio(radio) => radio.clone(),
-                Found::NoCard | Found::Nothing => "No radio's card".to_owned(),
+                Found::NoCard | Found::NoFolder | Found::Nothing => "No radio's card".to_owned(),
             };
             let chosen = self.folder.as_ref() == Some(&folder);
             let path = folder.clone();
@@ -1340,6 +1359,7 @@ impl ToCard {
             true => hint(space, cx),
             false => form::conflict(space, cx),
         })
+        .children(self.about_backups(cx))
         .when(!can_try, |part| {
             part.child(self.needs_simulator(planned, cx))
         })
@@ -1375,6 +1395,15 @@ impl ToCard {
                 )),
         )
         .into_any_element()
+    }
+
+    /// Whether the person can go back.
+    fn about_backups(&self, cx: &App) -> Option<gpui::Div> {
+        let backups = CardBackups::of_card(self.folder.as_ref()?, cx);
+        Some(match backups.are_kept() {
+            true => hint("The app keeps a copy of each file that it replaces.", cx),
+            false => form::notice(NO_BACKUPS, cx),
+        })
     }
 
     /// Offers what to do without the simulator that has to try new settings.
@@ -1498,8 +1527,7 @@ impl Render for ToCard {
             .max_w(px(760.))
             .child(
                 "This puts models and settings of the open file on a radio's card. First you see \
-                 what changes there. Nothing is written until you say so, and the app keeps a copy \
-                 of each file that it replaces.",
+                 what changes there, and nothing is written until you say so.",
             )
             .child(cards)
             .children(plan)

@@ -51,6 +51,10 @@ pub enum Error {
     },
     /// Reading a file back gave something else than was written to it.
     NotAsWritten(PathBuf),
+    /// The folder for backups isn't there, so nothing was changed.
+    NoBackupFolder(PathBuf),
+    /// The folder for backups is on the card itself, so nothing was changed.
+    BackupsOnCard(PathBuf),
     /// Part of the radio's settings is missing, for example because the radio lost
     /// power while it wrote them, or their checksum is wrong. Changing the rest
     /// would make the radio accept it.
@@ -119,6 +123,18 @@ impl fmt::Display for Error {
             Error::NotAsWritten(path) => write!(
                 f,
                 "{} isn't what was written to it. The card may be damaged",
+                path.display()
+            ),
+            Error::NoBackupFolder(path) => write!(
+                f,
+                "the folder for backups isn't there: {}. Connect its drive, or choose another \
+                 folder in the app's settings",
+                path.display()
+            ),
+            Error::BackupsOnCard(path) => write!(
+                f,
+                "the folder for backups is on the card itself: {}. Choose another folder in the \
+                 app's settings",
                 path.display()
             ),
             Error::Damaged(path) => write!(

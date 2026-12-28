@@ -39,6 +39,7 @@ fn writes_the_choices_and_lets_the_radio_make_the_model() {
     assert_eq!(card.model_files().unwrap(), [""; 0]);
     let settings = RadioSettings::from_bytes(text.as_bytes());
     assert_eq!(settings.hardware().built_in_module, Some(ModuleType::Multi));
+    assert_eq!(NewCard::on_card(&settings), Some(choices));
 
     let without = NewCard {
         internal_module: None,
@@ -47,6 +48,17 @@ fn writes_the_choices_and_lets_the_radio_make_the_model() {
     card.set_up_new(&T15, &without).unwrap();
     let settings = card.radio_settings().unwrap();
     assert_eq!(settings.hardware().built_in_module, None);
+    assert_eq!(NewCard::on_card(&settings), Some(without));
+    for (old, new) in [
+        ("TYPE_CROSSFIRE", "TYPE_GHOST"),
+        ("TYPE_CROSSFIRE", "TYPE_SOMETHING"),
+        ("templateSetup: 0", "templateSetup: 24"),
+        ("stickMode: 0\n", ""),
+        ("board: t15", "board: t99"),
+    ] {
+        let settings = RadioSettings::from_bytes(RADIO.replace(old, new).as_bytes());
+        assert_eq!(NewCard::on_card(&settings), None, "{new}");
+    }
     fs::remove_dir_all(folder).unwrap();
 }
 
