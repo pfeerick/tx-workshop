@@ -2,8 +2,9 @@
 
 use std::collections::BTreeSet;
 
+use tx_workshop_archive::{CardPath, key};
+
 use crate::pack::Pack;
-use crate::path::{CardPath, key};
 
 /// The files of every pack that the app has had, also of those that it no longer
 /// has. A file on a card that is one of them is EdgeTX's own and unchanged, so

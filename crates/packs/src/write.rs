@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 
 use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
+use tx_workshop_archive::CardPath;
 
 use crate::error::{AtPath, Error, Result};
 use crate::lookup::{Contents, Lookup};
-use crate::path::CardPath;
 use crate::plan::{OnStep, Plan, Steps};
 
 /// The folder on the card for files that are on their way in or out.
@@ -151,7 +151,7 @@ impl Plan {
             }
             changes.push(Change {
                 path: file.path.clone(),
-                new: Some(file.file.contents()),
+                new: Some(Contents::from(&file.file)),
                 old: file.old,
             });
             changes.extend((file.compiled.iter()).map(|path| Change::removal(path, None)));

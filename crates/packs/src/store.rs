@@ -8,13 +8,13 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tx_workshop_archive::key;
 use tx_workshop_download::{Progress, Received, Request, fetch};
 
 use crate::card::has_voice;
 use crate::error::{AtPath, Error, Result};
 use crate::known::Known;
 use crate::pack::Pack;
-use crate::path::key;
 use crate::plan::Plan;
 use crate::releases::{
     Kind, Offer, RadioList, Release, Releases, Voice, is_plain, language_of, same_series,

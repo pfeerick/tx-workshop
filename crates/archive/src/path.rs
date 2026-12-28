@@ -26,17 +26,17 @@ impl CardPath {
     }
 
     /// The folder that it is in, or `None` at the top of the card.
-    pub(crate) fn folder(&self) -> Option<&str> {
+    pub fn folder(&self) -> Option<&str> {
         Some(self.0.rsplit_once('/')?.0)
     }
 
-    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+    pub fn names(&self) -> impl Iterator<Item = &str> {
         self.0.split('/')
     }
 
     /// The same for paths that are one file on a card, where capital and small
     /// letters are the same.
-    pub(crate) fn key(&self) -> String {
+    pub fn key(&self) -> String {
         key(&self.0)
     }
 }
@@ -61,21 +61,22 @@ impl fmt::Display for CardPath {
     }
 }
 
-pub(crate) fn key(path: &str) -> String {
+/// [`CardPath::key`] for a path that can be anything.
+pub fn key(path: &str) -> String {
     path.to_lowercase()
 }
 
 fn is_safe_name(name: &str) -> bool {
+    // Windows takes these for devices, whatever comes after a dot.
     let stem = name.split('.').next().unwrap_or_default().trim_end();
-    let is_device = ["con", "prn", "aux", "nul"]
-        .iter()
-        .any(|device| stem.eq_ignore_ascii_case(device))
-        || (stem.len() == 4
-            && stem.is_char_boundary(3)
-            && ["com", "lpt"]
-                .iter()
-                .any(|device| stem[..3].eq_ignore_ascii_case(device))
-            && stem.ends_with(|digit: char| digit.is_ascii_digit()));
+    let stem = stem.to_ascii_lowercase();
+    let has_number = |rest: &str| {
+        let mut rest = rest.chars();
+        let is_number = |c: char| c.is_ascii_digit() || "¹²³".contains(c);
+        rest.next().is_some_and(is_number) && rest.next().is_none()
+    };
+    let is_device = ["con", "prn", "aux", "nul", "conin$", "conout$"].contains(&&*stem)
+        || (stem.strip_prefix("com").or(stem.strip_prefix("lpt"))).is_some_and(has_number);
     // Windows leaves out dots and spaces at the end, which also covers `..`.
     !name.is_empty()
         && !name.ends_with(['.', ' '])
@@ -115,6 +116,8 @@ mod tests {
             "a/nul",
             "AUX.txt",
             "com1.lua",
+            "LPT².txt",
+            "conout$",
             "a./x",
             "a /x",
             "a\0b",

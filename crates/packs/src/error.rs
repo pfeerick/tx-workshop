@@ -47,6 +47,12 @@ impl From<tx_workshop_download::Error> for Error {
     }
 }
 
+impl From<tx_workshop_archive::BadArchive> for Error {
+    fn from(problem: tx_workshop_archive::BadArchive) -> Error {
+        Error::BadPack(problem.0)
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) trait AtPath<T> {

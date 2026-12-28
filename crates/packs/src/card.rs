@@ -3,10 +3,11 @@
 use std::fs;
 use std::path::Path;
 
+use tx_workshop_archive::{CardPath, key};
+
 use crate::error::{AtPath, Result};
 use crate::lookup::{Lookup, Place};
 use crate::pack::{VERSION_FILE, version_in};
-use crate::path::{CardPath, key};
 use crate::releases::voice_folder;
 
 /// What a folder that a person chose looks like.
