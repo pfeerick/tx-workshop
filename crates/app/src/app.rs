@@ -20,7 +20,10 @@ pub const APP_NAME: &str = "TX Workshop";
 /// Matches the bundle identifier on macOS and the desktop file on Linux.
 const APP_ID: &str = "io.github.pfeerick.tx-workshop";
 
-actions!(tx_workshop, [OpenCard, Save, Undo, Redo, Settings, Quit]);
+actions!(
+    tx_workshop,
+    [OpenCard, OpenFile, Save, Undo, Redo, Settings, Quit]
+);
 
 /// A shortcut with the system's usual modifier key.
 macro_rules! command {
@@ -34,7 +37,7 @@ macro_rules! command {
 }
 
 /// Sets up the app and opens its main window. A folder named on the command
-/// line is opened as a card.
+/// line is opened as a card, and an `.etx` file as one.
 ///
 /// Exits with an error if the window can't be opened, because the app would
 /// otherwise keep running with nothing to see.
@@ -54,7 +57,7 @@ pub fn start(cx: &mut App) {
         };
         if let Some(folder) = folder {
             update_main_window(window, cx, |main, window, cx| {
-                main.open_card(folder, window, cx);
+                main.open_path(folder, window, cx);
             });
         }
     })
@@ -79,6 +82,7 @@ pub fn set_up(cx: &mut App) {
     set_up_theme(cx);
     // These are for the whole app, so that they work wherever the focus is.
     cx.on_action(|_: &OpenCard, cx| command(Command::OpenCard, cx));
+    cx.on_action(|_: &OpenFile, cx| command(Command::OpenFile, cx));
     cx.on_action(|_: &Save, cx| command(Command::Save, cx));
     cx.on_action(|_: &Undo, cx| command(Command::Undo, cx));
     cx.on_action(|_: &Redo, cx| command(Command::Redo, cx));
@@ -89,6 +93,7 @@ pub fn set_up(cx: &mut App) {
         KeyBinding::new(command!("q"), Quit, None),
         KeyBinding::new(command!(","), Settings, None),
         KeyBinding::new(command!("o"), OpenCard, None),
+        KeyBinding::new(command!("shift-o"), OpenFile, None),
         KeyBinding::new(command!("s"), Save, None),
         KeyBinding::new(command!("z"), Undo, None),
         KeyBinding::new(command!("shift-z"), Redo, None),
@@ -101,6 +106,7 @@ pub fn set_up(cx: &mut App) {
         ]),
         Menu::new("File").items([
             MenuItem::action("Open Card…", OpenCard),
+            MenuItem::action("Open .etx File…", OpenFile),
             MenuItem::action("Save", Save),
         ]),
         Menu::new("Edit").items([

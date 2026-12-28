@@ -13,6 +13,7 @@ Development has just started. The app can already:
 - show the mixes of any model on the card. Choosing one here doesn't change which one is selected on the radio
 - choose which model the radio starts with
 - save a model or the radio's settings as a PDF report, or print it
+- open `.etx` files, change the models and settings in them, and make new ones from a card
 - compare two models, also from two cards or different radios, and see each setting that differs
 - create, copy and delete models, and bring deleted ones back
 - edit, add, move and delete mixes and input lines, and save them without touching any other setting in the file

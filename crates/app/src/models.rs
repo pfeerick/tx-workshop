@@ -33,6 +33,8 @@ use crate::workspace::MainWindow;
 pub struct CardModels {
     pub list: ModelList,
     pub has_labels: bool,
+    /// Whether they are in an `.etx` file.
+    pub is_etx: bool,
     pub label_match: LabelMatch,
     deleted: Vec<ModelEntry>,
     /// What the radio would call the next one. `None` if the app can't make
@@ -55,6 +57,7 @@ impl CardModels {
             order: ModelOrder::NameUp,
         });
         CardModels {
+            is_etx: false,
             has_labels: match settings.radio() {
                 Some(radio) => radio.has_labels(),
                 None => !list.labels.is_empty(),
@@ -156,10 +159,19 @@ pub fn screen(
     let muted = cx.theme().muted_foreground;
     let border = cx.theme().border;
     let shown = card.shown(ticked);
+    let place = if card.is_etx {
+        "in the file"
+    } else {
+        "on the card"
+    };
     let count = match (shown.len(), card.list.models.len()) {
-        (some, all) if some != all => format!("{some} of {all} models on the card"),
-        (_, 1) => "1 model on the card".into(),
-        (_, count) => format!("{count} models on the card"),
+        (some, all) if some != all => format!("{some} of {all} models {place}"),
+        (_, 1) => format!("1 model {place}"),
+        (_, count) => format!("{count} models {place}"),
+    };
+    let where_deleted = match card.is_etx {
+        true => "They aren't saved in the file. Until you close it, you can bring them back.",
+        false => "They are still in MODELS/DELETED on the card.",
     };
     let can_change = card.next_name.is_some();
     let new = button("new-model".into(), "New model…", Action::New, cx)
@@ -329,7 +341,7 @@ pub fn screen(
                             .border_b_1()
                             .border_color(border)
                             .child("Deleted models")
-                            .child(hint("They are still in MODELS/DELETED on the card.", cx)),
+                            .child(hint(where_deleted, cx)),
                     )
                     .children(deleted)
                 }),
@@ -619,10 +631,14 @@ impl Render for ModelForm {
 }
 
 /// The question before deleting a model.
-pub fn delete_question(entry: &ModelEntry, has_changes: bool) -> (String, String) {
-    let mut detail =
-        "It moves to the card's folder for deleted models, and you can bring it back here."
-            .to_owned();
+pub fn delete_question(entry: &ModelEntry, is_etx: bool, has_changes: bool) -> (String, String) {
+    let mut detail = match is_etx {
+        true => "You can bring it back here until you close the file.",
+        false => {
+            "It moves to the card's folder for deleted models, and you can bring it back here."
+        }
+    }
+    .to_owned();
     if has_changes {
         detail += " Your unsaved changes to it are lost.";
     }

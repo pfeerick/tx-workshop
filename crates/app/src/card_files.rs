@@ -28,6 +28,8 @@ pub struct CardFiles {
     /// The folder that the lists of tracks are for.
     voice_folder: &'static str,
     card: Option<Card>,
+    /// Whether that is the working folder of an `.etx` file.
+    is_etx: bool,
     /// The files in the folder of the models' pictures.
     pictures: Arc<Vec<String>>,
     /// One for each kind that could be read.
@@ -58,10 +60,26 @@ impl CardFiles {
             theme: card.theme_colours(settings),
             voice_folder: settings.voice_folder(),
             card: Some(card.clone()),
+            is_etx: false,
             pictures: Arc::new(names_in(card.folder(), "/IMAGES")),
             lists: Arc::new(lists.collect()),
             widgets: Arc::new(widgets),
         }
+    }
+
+    /// The same for the working folder of an `.etx` file, which has pictures but
+    /// no other files that a setting can name.
+    pub fn read_etx(card: &Card, settings: &RadioSettings) -> CardFiles {
+        let mut files = CardFiles::read(card, settings);
+        let lists = files.lists.iter();
+        let pictures = lists.filter(|(kind, _)| *kind == FileKind::Picture);
+        files.lists = Arc::new(pictures.cloned().collect());
+        files.is_etx = true;
+        files
+    }
+
+    pub fn is_etx(&self) -> bool {
+        self.is_etx
     }
 
     /// What a radio has without a card.
@@ -71,6 +89,7 @@ impl CardFiles {
             theme: ThemeColours::default(),
             voice_folder: "",
             card: None,
+            is_etx: false,
             pictures: Arc::default(),
             lists: Arc::default(),
             widget_files: Arc::default(),
@@ -101,8 +120,9 @@ impl CardFiles {
             FileKind::Picture => ".bmp",
             _ => ".lua",
         };
+        let place = if self.is_etx { "file" } else { "card" };
         Some(format!(
-            "The card has no {name}{ending} in {}.",
+            "The {place} has no {name}{ending} in {}.",
             list.folder
         ))
     }

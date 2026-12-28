@@ -9,6 +9,7 @@ use std::sync::mpsc::Receiver;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use tx_workshop_etx::EtxFile;
 use tx_workshop_model::{Card, Error, Model, NewCard, Overwrite, Part, RadioFile, RadioType};
 use tx_workshop_packs::{Error as PackError, PackStore, Plan, StoredPack, voice_folder};
 use tx_workshop_simulator::{
@@ -58,6 +59,8 @@ pub struct Places {
     pub prints: PathBuf,
     /// The cards that the app made, unless the person chose another place.
     pub cards: PathBuf,
+    /// The working folders of `.etx` files, and nothing else.
+    pub etx: PathBuf,
     /// EdgeTX's packs that the person downloaded.
     pub packs: PathBuf,
     /// Copies of a card's files that a pack replaced.
@@ -99,6 +102,7 @@ impl Places {
             cache: data.join("cache"),
             prints: data.join("print"),
             cards: data.join("cards"),
+            etx: data.join("etx"),
             packs: data.join("packs"),
             backups: data.join("card-backups"),
             radio_backups: data.join("radio-backups"),
@@ -416,6 +420,13 @@ impl Session {
             session.write(table)?;
         }
         Ok(session)
+    }
+
+    /// For the working folder of an `.etx` file, where the checklists have other
+    /// names than the radio looks for.
+    pub fn name_checklists(&self, file: &EtxFile) -> Result<()> {
+        file.name_checklists_for_radio(self.card.path())
+            .map_err(text)
     }
 
     /// Gives the radio the sounds of its language: the person's own from the

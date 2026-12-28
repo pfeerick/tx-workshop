@@ -559,18 +559,19 @@ impl CompareView {
         let selector = SELECTORS[place];
         let card = match &side.other {
             Some((card, _)) => card.folder().display().to_string(),
+            None if self.radio.read(cx).files().is_etx() => "In this file".into(),
             None => "On this card".into(),
         };
         let has_other = side.other.is_some();
+        let own = match self.radio.read(cx).files().is_etx() {
+            true => "This file",
+            false => "This card",
+        };
         let button = Button::new((selector, 1_usize))
             .small()
             .outline()
             .debug_selector(move || format!("{selector}-card"))
-            .label(if has_other {
-                "This card"
-            } else {
-                "Another card…"
-            })
+            .label(if has_other { own } else { "Another card…" })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.error = None;
                 match has_other {
