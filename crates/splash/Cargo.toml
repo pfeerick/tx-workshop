@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 image = { workspace = true, features = ["png"] }
+# The version that krilla uses, so that the app has it only once.
+skrifa = "0.42"
 thiserror = "2"
 tx-workshop-firmware.workspace = true
 tx-workshop-model.workspace = true
