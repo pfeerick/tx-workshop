@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The window for a radio's firmware. It finds a connected radio, and keeps a copy
-//! of what it has.
+//! The window for a radio's firmware. It finds a connected radio, keeps a copy of
+//! what it has, and gives it other firmware.
+
+mod writing;
 
 use std::ops::ControlFlow;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,10 +28,13 @@ use gpui_component::{
 use tx_workshop_firmware::{Error, LINUX_RULE, Processor, Progress, Radio, Stage};
 use tx_workshop_model::RadioType;
 
+use self::writing::Chosen;
 use crate::app::{APP_NAME, open_window, window_with};
-use crate::connected::{Connected, Copies, Copy, Finder, Way, name, steps};
-use crate::form::{Choice, Choices, conflict, hint, notice, on_choice, select};
+use crate::connected::{Connected, Copies, Copy, Finder, Look, Way, name, steps};
+use crate::firmwares::{Firmwares, FirmwaresView, radio_choices};
+use crate::form::{Choices, conflict, hint, notice, on_choice, select};
 use crate::job::megabytes;
+use crate::unfinished::Unfinished;
 use crate::window_place::{Keeper, Which};
 use crate::workspace::sentence;
 
@@ -39,14 +45,45 @@ const REFRESH: Duration = Duration::from_millis(100);
 /// Shows the window, which opens if it isn't there. `radio` is the one to explain
 /// first how to connect.
 pub fn open(radio: Option<&'static RadioType>, cx: &mut App) {
+    open_with(radio, None, cx);
+}
+
+/// Shows the window with a file to write to the radio.
+pub fn open_file(file: PathBuf, cx: &mut App) {
+    open_with(None, Some(file), cx);
+}
+
+/// Whether a radio is being written, so that the app has to stay open.
+pub fn is_writing(cx: &mut App) -> bool {
+    let Some(window) = window_with::<FirmwareWindow>(cx) else {
+        return false;
+    };
+    let is_writing = window.read(cx).ok().and_then(|root| {
+        let view = root.view().clone().downcast::<FirmwareWindow>().ok()?;
+        Some(view.read(cx).is_writing())
+    });
+    is_writing.unwrap_or(false)
+}
+
+fn open_with(radio: Option<&'static RadioType>, file: Option<PathBuf>, cx: &mut App) {
     if let Some(window) = window_with::<FirmwareWindow>(cx) {
         // This only fails if the window has just closed.
-        let _ = window.update(cx, |_, window, _| window.activate_window());
+        let _ = window.update(cx, |root, window, cx| {
+            window.activate_window();
+            if let (Some(file), Ok(view)) = (file, root.view().clone().downcast::<FirmwareWindow>())
+            {
+                view.update(cx, |view, cx| view.choose_file(file, cx));
+            }
+        });
         return;
     }
     let title = format!("{APP_NAME} Firmware");
     let opening = open_window(Which::Firmware, &title, cx, move |window, cx| {
-        FirmwareWindow::new(radio, window, cx)
+        let mut view = FirmwareWindow::new(radio, window, cx);
+        if let Some(file) = file {
+            view.choose_file(file, cx);
+        }
+        view
     });
     cx.spawn(async move |_| {
         if let Err(error) = opening.await {
@@ -61,6 +98,7 @@ pub fn open(radio: Option<&'static RadioType>, cx: &mut App) {
 struct Work {
     now: Arc<Mutex<Option<Progress>>>,
     is_cancelled: Arc<AtomicBool>,
+    is_write: bool,
     _refresh: Task<()>,
 }
 
@@ -71,8 +109,9 @@ impl Drop for Work {
 }
 
 impl Work {
-    fn new(cx: &mut Context<FirmwareWindow>) -> Work {
+    fn new(is_write: bool, cx: &mut Context<FirmwareWindow>) -> Work {
         Work {
+            is_write,
             now: Arc::default(),
             is_cancelled: Arc::default(),
             _refresh: cx.spawn(async move |this, cx| {
@@ -111,7 +150,11 @@ impl Work {
         let what = match stage {
             _ if is_cancelled => "Stopping",
             Some(Stage::Restarting) => "Waiting for the radio to restart",
-            _ => "Reading the radio's firmware",
+            Some(Stage::Comparing) => "Comparing it with the new firmware",
+            Some(Stage::Erasing) => "Erasing the old firmware",
+            Some(Stage::Writing) => "Writing the new firmware",
+            Some(Stage::Checking) => "Checking the new firmware",
+            Some(Stage::Reading) | None => "Reading the radio's firmware",
         };
         let (text, part) = match now {
             Some(now) if stage != Some(Stage::Restarting) && now.total > 0 => {
@@ -127,13 +170,15 @@ impl Work {
             None => bar.loading(true),
         };
         let can_stop = !is_cancelled && now.is_none_or(|now| now.can_stop);
+        let must_wait = now.is_some_and(|now| !now.can_stop);
         v_flex()
             .gap_2()
             .child(
                 h_flex()
                     .gap_3()
+                    .min_h(px(24.))
                     .child(div().flex_1().min_w_0().child(text))
-                    .child(
+                    .children((!must_wait).then(|| {
                         Button::new("stop")
                             .small()
                             .outline()
@@ -145,10 +190,16 @@ impl Work {
                                     work.cancel();
                                 }
                                 cx.notify();
-                            })),
-                    ),
+                            }))
+                    })),
             )
             .child(bar)
+            .children(must_wait.then(|| {
+                notice(
+                    "Don't unplug the radio, and leave the app open, until this is done.",
+                    cx,
+                )
+            }))
             .into_any_element()
     }
 }
@@ -177,6 +228,11 @@ enum Said {
     Failed(Error),
     /// Reading worked, but the copy couldn't be kept.
     NotKept(SharedString),
+    NotWritten(SharedString),
+    Written {
+        radio: &'static Radio,
+        way: Way,
+    },
     /// `restarted` if the radio did that by itself.
     Kept {
         copy: Copy,
@@ -197,6 +253,19 @@ pub struct FirmwareWindow {
     /// The copies of the radio that is on the screen. `None` until they are read.
     copies: Option<Vec<Copy>>,
     listing: Option<Task<()>>,
+    /// The radio whose firmware was just copied, so that it is safe to replace.
+    copied: Option<&'static Radio>,
+    /// The radio said that its firmware can't be copied.
+    cannot_copy: bool,
+    /// Radios with only a part of their firmware.
+    unfinished: Vec<&'static Radio>,
+    /// What to write to the radio.
+    new: Option<Chosen>,
+    choosing_firmware: Option<Task<()>>,
+    choose_error: Option<SharedString>,
+    firmwares: Entity<Firmwares>,
+    offered: Entity<FirmwaresView>,
+    _using: Subscription,
     _choosing: Subscription,
     _place: Entity<Keeper>,
 }
@@ -209,13 +278,37 @@ impl FirmwareWindow {
     ) -> FirmwareWindow {
         let chosen = radio.and_then(|radio| Radio::for_board(radio.board));
         let chosen = chosen.unwrap_or(&Radio::ALL[0]);
-        let mut all: Vec<_> = Radio::ALL.iter().collect();
-        all.sort_by_key(|radio| name(radio).to_lowercase());
-        let all = all.into_iter().map(|radio| Choice::new(name(radio), radio));
-        let choices = select(all, Some(chosen), true, window, cx);
+        // A radio that doesn't work comes first.
+        let unfinished = Unfinished::new(cx).all();
+        let chosen = match unfinished.contains(&chosen) {
+            true => chosen,
+            false => unfinished.first().copied().unwrap_or(chosen),
+        };
+        let choices = select(radio_choices(), Some(chosen), true, window, cx);
         let choosing = on_choice(&choices, cx, |this, radio, cx| {
             this.chosen = radio;
             this.list(cx);
+        });
+        let firmwares = Firmwares::shared(cx);
+        let shown = firmwares.clone();
+        let offered = cx.new(|cx| FirmwaresView::new(shown, chosen, false, window, cx));
+        let using = cx.subscribe(&offered, |this, _, stored, cx| {
+            this.choose_download(stored, cx);
+        });
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let is_writing = view.read_with(cx, |this, _| this.is_writing());
+            let may_close = !is_writing.unwrap_or(false);
+            if !may_close && !window.has_active_prompt() {
+                drop(window.prompt(
+                    PromptLevel::Info,
+                    "The radio is still being written.",
+                    Some("Close the window when that is done."),
+                    &[PromptButton::ok("OK")],
+                    cx,
+                ));
+            }
+            may_close
         });
         let mut this = FirmwareWindow {
             chosen,
@@ -227,6 +320,15 @@ impl FirmwareWindow {
             said: None,
             copies: None,
             listing: None,
+            copied: None,
+            cannot_copy: false,
+            unfinished,
+            new: None,
+            choosing_firmware: None,
+            choose_error: None,
+            firmwares,
+            offered,
+            _using: using,
             _choosing: choosing,
             _place: cx.new(|cx| Keeper::new(Which::Firmware, window, cx)),
         };
@@ -244,10 +346,13 @@ impl FirmwareWindow {
         known.unwrap_or(self.chosen)
     }
 
-    /// Lists the copies of the radio.
+    /// Lists what there is for the radio.
     fn list(&mut self, cx: &mut Context<Self>) {
         let (copies, radio) = (Copies::new(cx), self.radio());
         self.copies = None;
+        self.unfinished = Unfinished::new(cx).all();
+        self.offered
+            .update(cx, |offered, cx| offered.set_radio(radio, cx));
         let work = cx.background_spawn(async move { copies.of(radio) });
         self.listing = Some(cx.spawn(async move |this, cx| {
             let copies = work.await;
@@ -264,21 +369,30 @@ impl FirmwareWindow {
         self.known = None;
     }
 
-    fn look(&mut self, cx: &mut Context<Self>) {
+    fn look(&mut self, look: Look, cx: &mut Context<Self>) {
         if self.is_busy() {
             return;
         }
         // It can only be opened once.
         self.forget();
         self.said = None;
+        self.cannot_copy = false;
         let finder = cx.global::<Finder>().clone();
-        let work = cx.background_spawn(async move { finder.find() });
+        let work = cx.background_spawn(async move { finder.find(look) });
         self.looking = Some(cx.spawn(async move |this, cx| {
             let found = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.looking = None;
                 match found {
-                    Ok(Some(connected)) => this.hold(connected),
+                    Ok(Some(connected)) => {
+                        this.hold(connected);
+                        // An STM32H7 radio has to be connected again after a copy. Others
+                        // don't, so this can be another one of the same kind.
+                        let known = this.known.as_ref().and_then(|known| known.radio);
+                        this.copied = this.copied.filter(|copied| {
+                            known == Some(*copied) && copied.processor == Processor::H7
+                        });
+                    }
                     Ok(None) => this.said = Some(Said::NothingFound),
                     Err(error) => this.said = Some(Said::Failed(error)),
                 }
@@ -332,7 +446,7 @@ impl FirmwareWindow {
         let Some(radio) = self.known.as_ref().and_then(|known| known.radio) else {
             return;
         };
-        if self.is_busy() {
+        if self.is_busy() || self.is_unfinished(radio) {
             return;
         }
         let copies = Copies::new(cx);
@@ -345,7 +459,7 @@ impl FirmwareWindow {
             return;
         };
         self.said = None;
-        let work = Work::new(cx);
+        let work = Work::new(false, cx);
         let mut reporter = work.reporter();
         self.work = Some(work);
         let read = cx.background_spawn(async move {
@@ -372,6 +486,16 @@ impl FirmwareWindow {
                         this.chosen = radio;
                     }
                 }
+                if let Ok(Ok(copy)) = &kept {
+                    this.copied = copy.version.is_ok().then_some(radio);
+                }
+                this.cannot_copy = matches!(
+                    kept,
+                    Ok(Ok(Copy {
+                        version: Err(_),
+                        ..
+                    })) | Err(Error::CannotCopy | Error::NoFirmware)
+                );
                 this.said = match kept {
                     Ok(Ok(copy)) => Some(Said::Kept { copy, restarted }),
                     Ok(Err(problem)) => Some(Said::NotKept(problem)),
@@ -459,7 +583,7 @@ impl FirmwareWindow {
             .label(label)
             .debug_selector(|| "look".into())
             .disabled(self.is_busy())
-            .on_click(cx.listener(|this, _, _, cx| this.look(cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.look(Look::Usual, cx)))
     }
 
     /// The radio that was found.
@@ -508,6 +632,13 @@ impl FirmwareWindow {
                     ),
                 );
         }
+        if self.work.is_some() {
+            return page.children(self.work.as_ref().map(|work| work.line(cx)));
+        }
+        if known.radio.is_some_and(|radio| self.is_unfinished(radio)) {
+            // There is nothing to go back to in it.
+            return page;
+        }
         let restarts = known.way == Way::Dfu
             && (known.radio).is_some_and(|radio| radio.processor == Processor::H7);
         page.child(
@@ -520,23 +651,22 @@ impl FirmwareWindow {
                 cx,
             ))
         })
-        .child(match &self.work {
-            Some(work) => work.line(cx),
-            None => h_flex()
-                .child(
-                    Button::new("copy-firmware")
-                        .small()
-                        .primary()
-                        .label("Save a copy of its firmware")
-                        .debug_selector(|| "copy-firmware".into())
-                        .disabled(self.is_busy())
-                        .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
-                )
-                .into_any_element(),
-        })
+        .child(
+            h_flex().child(
+                Button::new("copy-firmware")
+                    .small()
+                    // Then writing is the main thing to do.
+                    .when(self.new.is_none(), |button| button.primary())
+                    .when(self.new.is_some(), |button| button.outline())
+                    .label("Save a copy of its firmware")
+                    .debug_selector(|| "copy-firmware".into())
+                    .disabled(self.is_busy())
+                    .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
+            ),
+        )
     }
 
-    fn said(&self, cx: &App) -> Option<AnyElement> {
+    fn said(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let said = match self.said.as_ref()? {
             Said::NothingFound => notice(
                 "No radio was found. Check that it is in DFU mode, and that the cable isn't one \
@@ -544,6 +674,10 @@ impl FirmwareWindow {
                 cx,
             ),
             Said::NotKept(problem) => conflict(format!("No copy was kept. {problem}"), cx),
+            Said::NotWritten(problem) => {
+                conflict(format!("The radio wasn't changed. {problem}"), cx)
+            }
+            Said::Written { radio, way } => return Some(writing::written(radio, *way, cx)),
             Said::Failed(Error::NoPermission) => v_flex()
                 .gap_2()
                 .child(conflict(
@@ -581,7 +715,7 @@ impl FirmwareWindow {
                     text += " The radio has restarted. To connect it once more, start its DFU mode \
                              again.";
                 } else {
-                    text += " You can unplug the radio now.";
+                    text += " You can unplug the radio now, or choose new firmware for it.";
                 }
                 let kept = v_flex()
                     .gap_2()
@@ -619,6 +753,8 @@ impl FirmwareWindow {
                 Err(problem) => format!("Can't be written back. {problem}").into(),
             };
             let folder = copy.path.parent().map(|folder| folder.to_owned());
+            let can_choose = copy.version.is_ok() && !self.is_busy();
+            let chosen = copy.clone();
             h_flex()
                 .gap_3()
                 .py_2()
@@ -632,10 +768,22 @@ impl FirmwareWindow {
                         .child(copy.made_at.clone())
                         .child(hint(format!("{what}, {}", megabytes(copy.bytes)), cx)),
                 )
+                .child(
+                    Button::new(("choose-copy", index))
+                        .small()
+                        .outline()
+                        .label("Choose")
+                        .accessibility_label(format!("Choose the copy from {}", copy.made_at))
+                        .debug_selector(move || format!("choose-copy-{index}"))
+                        .disabled(!can_choose)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.choose_copy(&chosen, cx);
+                        })),
+                )
                 .children(folder.map(|folder| {
                     Button::new(("show-copy", index))
                         .small()
-                        .outline()
+                        .ghost()
                         .label("Show in its folder")
                         .on_click(move |_, _, cx| cx.open_with_system(&folder))
                 }))
@@ -660,9 +808,12 @@ impl Render for FirmwareWindow {
             .max_w(px(720.))
             .gap_5()
             .p_5()
+            .children(self.warnings(cx))
             .child(first)
             .children(self.said(cx))
-            .child(self.copies(cx));
+            .when(!self.is_writing(), |page| {
+                page.child(self.new_firmware(cx)).child(self.copies(cx))
+            });
         div()
             .size_full()
             .bg(cx.theme().background)
@@ -777,6 +928,140 @@ pub mod tests {
             assert!(view.known.is_none());
         });
         assert!(!place.join("firmware-backups").exists());
+        let _ = std::fs::remove_dir_all(place);
+    }
+
+    /// Gives an answer to the question before a write.
+    fn answer(answer: &str, cx: &mut VisualTestContext) {
+        click("write-firmware", cx);
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn writes_firmware_after_a_copy(cx: &mut TestAppContext) {
+        let radio = StandIn::gx12();
+        let written = radio.written.clone();
+        let (view, place, cx) = start(vec![Ok(Some(radio))], cx);
+        crate::firmwares::tests::seed_firmware(&place.join("firmware"));
+        let firmwares = view.read_with(cx, |view, _| view.firmwares.clone());
+        firmwares.update(cx, |firmwares, _| {
+            firmwares.stored = firmwares.store.stored()
+        });
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        click("use-firmware-0", cx);
+        assert!(cx.debug_bounds("new-firmware").is_some());
+        // There is no radio yet.
+        click("write-firmware", cx);
+        assert!(!cx.has_pending_prompt());
+
+        click("look", cx);
+        answer("Cancel", cx);
+        assert!(written.lock().unwrap().is_empty());
+        answer("Save a copy first", cx);
+        assert!(cx.debug_bounds("copy-0").is_some());
+        assert!(written.lock().unwrap().is_empty());
+        answer("Write it", cx);
+        let made_up = crate::splash_files::tests::made_up_firmware();
+        assert!(written.lock().unwrap()[0].file().to_bytes() == made_up);
+        assert!(cx.debug_bounds("firmware-written").is_some());
+        assert!(cx.debug_bounds("unfinished-0").is_none());
+        view.read_with(cx, |view, _| {
+            assert!(view.known.is_none() && view.new.is_none());
+        });
+        let _ = std::fs::remove_dir_all(place);
+    }
+
+    #[gpui::test]
+    async fn remembers_a_radio_that_is_not_complete(cx: &mut TestAppContext) {
+        let breaks = StandIn {
+            writes: Err(Error::Gone),
+            ..StandIn::gx12()
+        };
+        let unknown = StandIn {
+            board: None,
+            ..StandIn::gx12()
+        };
+        let written = unknown.written.clone();
+        let (view, place, cx) = start(vec![Ok(Some(breaks)), Ok(Some(unknown))], cx);
+        let file = place.join("new.bin");
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(&file, crate::splash_files::tests::made_up_firmware()).unwrap();
+        view.update(cx, |view, cx| view.choose_file(file, cx));
+        cx.run_until_parked();
+        click("look", cx);
+        answer("Write it without a copy", cx);
+        assert!(cx.debug_bounds("unfinished-0").is_some());
+        assert!(cx.debug_bounds("look-to-repair").is_some());
+
+        // The window is opened again, for another radio.
+        let mut again = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let radio = RadioType::for_board("t15");
+            let own = cx.new(|cx| FirmwareWindow::new(radio, window, cx));
+            again = Some(own.clone());
+            Root::new(own, window, cx)
+        });
+        let view = again.unwrap();
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.chosen.board), "gx12");
+        assert!(cx.debug_bounds("unfinished-0").is_some());
+        click("choose-unfinished-0", cx);
+        click("look", cx);
+        click("say-which", cx);
+        cx.simulate_prompt_answer("It is a RadioMaster GX12");
+        cx.run_until_parked();
+        // What it has now is nothing to keep.
+        assert!(cx.debug_bounds("copy-firmware").is_none());
+        answer("Write it", cx);
+        assert_eq!(written.lock().unwrap().len(), 1);
+        assert!(cx.debug_bounds("firmware-written").is_some());
+        assert!(cx.debug_bounds("unfinished-0").is_none());
+        let left = std::fs::read_dir(place.join("unfinished-firmware")).unwrap();
+        assert_eq!(left.count(), 0);
+        let _ = std::fs::remove_dir_all(place);
+    }
+
+    #[gpui::test]
+    async fn only_the_radio_says_that_its_drive_is_done(cx: &mut TestAppContext) {
+        let radio = StandIn {
+            way: Way::Drive,
+            ..StandIn::gx12()
+        };
+        let (view, place, cx) = start(vec![Ok(Some(radio))], cx);
+        let file = place.join("new.bin");
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(&file, crate::splash_files::tests::made_up_firmware()).unwrap();
+        view.update(cx, |view, cx| view.choose_file(file, cx));
+        cx.run_until_parked();
+        click("look", cx);
+        answer("Write it without a copy", cx);
+        assert_eq!(view.read_with(cx, |view, _| view.unfinished.len()), 1);
+        assert!(cx.debug_bounds("unfinished-0").is_none());
+        click("drive-is-done", cx);
+        assert_eq!(view.read_with(cx, |view, _| view.unfinished.len()), 0);
+        assert!(cx.debug_bounds("firmware-written").is_none());
+        let _ = std::fs::remove_dir_all(place);
+    }
+
+    #[gpui::test]
+    async fn does_not_write_firmware_for_another_radio(cx: &mut TestAppContext) {
+        let radio = StandIn {
+            board: Some("boxer"),
+            ..StandIn::gx12()
+        };
+        let written = radio.written.clone();
+        let (view, place, cx) = start(vec![Ok(Some(radio))], cx);
+        let file = place.join("new.bin");
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(&file, crate::splash_files::tests::made_up_firmware()).unwrap();
+        click("look", cx);
+        view.update(cx, |view, cx| view.choose_file(file, cx));
+        cx.run_until_parked();
+        click("write-firmware", cx);
+        assert!(!cx.has_pending_prompt());
+        assert!(written.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(place);
     }
 }

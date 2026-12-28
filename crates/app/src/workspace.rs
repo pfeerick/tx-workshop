@@ -790,6 +790,15 @@ impl MainWindow {
             );
             return false;
         }
+        if matches!(next, Next::Quit) && firmware_window::is_writing(cx) {
+            window.push_notification(
+                Notification::warning(
+                    "A radio's firmware is still being written. Quit when that is done.",
+                ),
+                cx,
+            );
+            return false;
+        }
         if matches!(next, Next::Quit) && splash_window::asks_before_quitting(cx) {
             return false;
         }

@@ -10,7 +10,8 @@ use gpui::{App, SharedString};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use tx_workshop_firmware::{
-    Backup, Backups, ConnectedRadio, Error, FirmwareFile, OnProgress, Radio, Result, Uf2Drive,
+    Backup, Backups, ConnectedRadio, Error, Firmware, FirmwareFile, OnProgress, Radio, Result,
+    Uf2Drive, WriteError,
 };
 use tx_workshop_model::RadioType;
 
@@ -26,7 +27,7 @@ pub enum Way {
     Drive,
 }
 
-/// A radio whose firmware can be read. Everything here can take long.
+/// A radio whose firmware can be read and written. Everything here can take long.
 pub trait Connected: Send {
     fn way(&self) -> Way;
     /// `None` if it doesn't say which radio it is.
@@ -36,6 +37,7 @@ pub trait Connected: Send {
     /// The person says which radio it is.
     fn say_which(&mut self, radio: &'static Radio) -> Result<()>;
     fn read(&mut self, progress: OnProgress) -> Result<FirmwareFile>;
+    fn write(&mut self, firmware: &Firmware, progress: OnProgress) -> Result<(), WriteError>;
 }
 
 impl Connected for ConnectedRadio {
@@ -57,6 +59,10 @@ impl Connected for ConnectedRadio {
 
     fn read(&mut self, progress: OnProgress) -> Result<FirmwareFile> {
         ConnectedRadio::read(self, progress)
+    }
+
+    fn write(&mut self, firmware: &Firmware, progress: OnProgress) -> Result<(), WriteError> {
+        ConnectedRadio::write(self, firmware, progress)
     }
 }
 
@@ -82,6 +88,10 @@ impl Connected for Uf2Drive {
     fn read(&mut self, progress: OnProgress) -> Result<FirmwareFile> {
         Uf2Drive::read(self, progress)
     }
+
+    fn write(&mut self, firmware: &Firmware, progress: OnProgress) -> Result<(), WriteError> {
+        Uf2Drive::write(self, firmware, progress)
+    }
 }
 
 pub type Found = Option<Box<dyn Connected>>;
@@ -89,19 +99,31 @@ pub type Found = Option<Box<dyn Connected>>;
 /// Looks for the radio. The tests have a stand-in, so that they never touch a radio
 /// that happens to be connected.
 #[derive(Clone)]
-pub struct Finder(Arc<dyn Fn() -> Result<Found> + Send + Sync>);
+pub struct Finder(Arc<dyn Fn(Look) -> Result<Found> + Send + Sync>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Usual,
+    /// For a radio with damaged firmware that can't be read or written any more. Then
+    /// all of its memory for firmware is erased first, without reading it.
+    ToRepair,
+}
 
 impl gpui::Global for Finder {}
 
 impl Finder {
-    pub fn new(find: impl Fn() -> Result<Found> + Send + Sync + 'static) -> Finder {
+    pub fn new(find: impl Fn(Look) -> Result<Found> + Send + Sync + 'static) -> Finder {
         Finder(Arc::new(find))
     }
 
     pub fn of_this_computer() -> Finder {
-        Finder::new(|| {
+        Finder::new(|look| {
             if cfg!(test) {
                 panic!("a test must have a stand-in");
+            }
+            if look == Look::ToRepair {
+                let found = ConnectedRadio::find_to_repair()?;
+                return Ok(found.map(|radio| Box::new(radio) as Box<dyn Connected>));
             }
             let mut drives = Uf2Drive::find();
             let drive = drives.pop();
@@ -118,8 +140,8 @@ impl Finder {
     }
 
     /// Changes nothing on the radio.
-    pub fn find(&self) -> Result<Found> {
-        (self.0)()
+    pub fn find(&self, look: Look) -> Result<Found> {
+        (self.0)(look)
     }
 }
 
@@ -162,6 +184,7 @@ pub struct Copy {
     pub bytes: u64,
     /// The version of its firmware, or why it can't be written back.
     pub version: Result<SharedString, SharedString>,
+    backup: Backup,
 }
 
 impl Copy {
@@ -176,8 +199,14 @@ impl Copy {
                 Err(error) => Err(sentence(&error)),
             },
             radio: backup.radio,
-            path: backup.path,
+            path: backup.path.clone(),
+            backup,
         }
+    }
+
+    /// To write it back.
+    pub fn open(&self) -> Result<Firmware> {
+        self.backup.open()
     }
 }
 
@@ -248,6 +277,10 @@ pub mod tests {
         /// What it has, or why that can't be read.
         pub firmware: Result<Vec<u8>>,
         pub way: Way,
+        /// Writing changes it, and then ends with this.
+        pub writes: Result<()>,
+        /// What was written to it.
+        pub written: Arc<Mutex<Vec<Firmware>>>,
     }
 
     impl StandIn {
@@ -260,6 +293,8 @@ pub mod tests {
                 board: Some("gx12"),
                 firmware: Ok(bytes),
                 way: Way::Dfu,
+                writes: Ok(()),
+                written: Arc::default(),
             }
         }
     }
@@ -299,12 +334,34 @@ pub mod tests {
             }
             Ok(FirmwareFile::open(bytes).expect("firmware"))
         }
+
+        fn write(&mut self, firmware: &Firmware, progress: OnProgress) -> Result<(), WriteError> {
+            for (stage, can_stop) in [(Stage::Comparing, true), (Stage::Writing, false)] {
+                let now = Progress {
+                    stage,
+                    done: 0,
+                    total: 1,
+                    can_stop,
+                };
+                if progress(now).is_break() && can_stop {
+                    return Err(WriteError {
+                        error: Error::Cancelled,
+                        is_changed: false,
+                    });
+                }
+            }
+            self.written.lock().unwrap().push(firmware.clone());
+            self.writes.clone().map_err(|error| WriteError {
+                error,
+                is_changed: true,
+            })
+        }
     }
 
     /// Finds these, one each time.
     pub fn finder(found: Vec<Result<Option<StandIn>>>) -> Finder {
         let found = Mutex::new(found.into_iter());
-        Finder::new(move || {
+        Finder::new(move |_| {
             let next = found.lock().unwrap().next();
             let next = next.expect("another radio")?;
             Ok(next.map(|radio| Box::new(radio) as Box<dyn Connected>))

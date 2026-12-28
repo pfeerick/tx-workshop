@@ -73,6 +73,10 @@ pub struct Places {
     pub radio_backups: PathBuf,
     /// Copies of the firmware that radios had.
     pub firmware_backups: PathBuf,
+    /// EdgeTX's firmware that the person downloaded.
+    pub firmware: PathBuf,
+    /// The firmware of radios that don't have all of it yet.
+    pub unfinished_firmware: PathBuf,
     /// The list of the person's transmitters.
     pub transmitters: PathBuf,
     /// The places of the app's windows.
@@ -115,6 +119,8 @@ impl Places {
             backups: data.join("card-backups"),
             radio_backups: data.join("radio-backups"),
             firmware_backups: data.join("firmware-backups"),
+            firmware: data.join("firmware"),
+            unfinished_firmware: data.join("unfinished-firmware"),
             transmitters: data.join("transmitters.txt"),
             windows: data.join("windows.txt"),
             zoom: data.join("zoom.txt"),
