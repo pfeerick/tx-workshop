@@ -1809,6 +1809,12 @@ There is nothing else in it, not even a version file. The version is `semver` in
 
 **Calibration:** `calib` and `txVoltageCalibration` in the `.etx` file belong to the radio it came from. When putting a file’s settings on a card, keep the card’s own values, as Companion does.
 
+**A card without its own `calib`:**
+
+- **`radio.yml` is there, but `calib` isn’t:** the radio quietly uses standard values, `mid: 1023` and `1008` for both spans, and saves them (R on the `boxer` and `x9d+2019`, and seen by TX Workshop on the T15 and GX12). A real radio does the same and never asks for calibration (S). Its sticks may then be off centre or not reach their full range, and a six-position knob may not work.
+- **There is no `radio.yml` at all:** a real radio shows a storage warning, makes new settings and asks for calibration (S).
+- **So** for a new card, leave `calib` and `txVoltageCalibration` out, and tell the user to calibrate the sticks and knobs on the radio before flying. Only if the user says that the file came from this same radio, offer to use its values.
+
 **Older versions:**
 
 | Companion | Difference |
@@ -1838,7 +1844,7 @@ The `checksum` was there and worked the same in 2.8.0, 2.10.6, 2.11.5 and 2.12.6
 - **Compression:** deflate, with only the one-byte checklists stored without compression. The sizes stand after each file’s data and not before it, so read the list at the end of the zip.
 - **Checksum:** present and correct in all 18. `radio.yml` had no line ending after its last line, so count exactly the bytes that are there.
 - **Line endings** were LF. A radio writes CRLF. Accept both.
-- **YAML:** Companion’s files are indented by two spaces, leave out most quotes, and write `~` for an empty value, as in `Plane: ~` under `Labels`. Use a real YAML reader instead of matching lines.
+- **YAML:** Companion’s files are indented by two spaces, leave out most quotes, and write `~` for an empty value, as in `Plane: ~` under `Labels`. It does that only for empty groups. In the 18 files, `~` stood after label names in `labels.yml`, and in models after `widgetData`, `layoutData`, a calculated sensor’s `sources`, and numbered lines and bars of telemetry screens. Empty texts such as `name`, `bitmap` and `labels` are always `""` there, so nothing needs changing before a file goes to a card. Real T15 models with `widgetData: ~` and `sources: ~` loaded well (R). When the app writes a file itself, it must write an empty text as `""`, never as `~`. Use a real YAML reader instead of matching lines.
 - **Few or no models:** one file had none, and only `radio.yml` and `labels.yml`.
 - **Zipped again on a Mac:** one file also had entries for folders and an extra `__MACOSX/MODELS/._model1.yml`. That is not a model. Take only files directly in `MODELS`.
 - **One file from a bw radio**, saved by 2.10.5, had a `currModel` that fitted a model in it, but its `currModelFilename` gave another number. So on bw radios, trust `currModel`.
