@@ -263,7 +263,9 @@ impl Work {
         for change in changes.iter().filter(|change| change.keeps_copy) {
             backup.copy(&self.card, &change.path)?;
         }
-        let result = (self.start(&journal)).and_then(|()| self.switch(&journal));
+        let result = (self.start(&journal))
+            .and_then(|()| self.switch(&journal))
+            .and_then(|()| self.check(changes, &journal));
         if let Err(error) = result {
             let undone = self.undo(&journal, &mut backup);
             return Err(undone.map_or(Error::Interrupted, |()| error).into());
@@ -429,9 +431,24 @@ impl Work {
             if had_file && is_waiting && exists(&at.target) && !at.has_moved() {
                 rename(&at.target, &at.old).at(&at.target)?;
             }
-            // If there is a file again, someone else put it there since.
-            if change.new.is_some() && !exists(&at.target) {
-                rename(&at.new, &at.target).at(&at.target)?;
+            if change.new.is_some() {
+                rename_if_free(&at.new, &at.target).at(&at.target)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Fails if someone else changed a file while others were copied or moved. Only
+    /// after the move is it certain that nobody can any more.
+    fn check<T>(&self, changes: &[Change<T>], journal: &Journal) -> Result<()> {
+        for (change, (entry, at)) in changes.iter().zip(self.places(journal)) {
+            let is_left = change.new.is_some() && exists(&at.new);
+            let is_other = || {
+                let found = Contents::of(&at.old).ok();
+                change.keeps_copy && entry.old.is_some() && found != entry.old
+            };
+            if is_left || is_other() {
+                return Err(Error::Changed(change.path.to_string()));
             }
         }
         Ok(())
@@ -600,9 +617,22 @@ fn create_folder(path: &Path) -> io::Result<()> {
     fs::create_dir(path)
 }
 
-/// Moves a file, also if its new folder isn't there, or no longer.
+/// Moves a file, unless there is one again, which someone else put there since.
+fn rename_if_free(from: &Path, to: &Path) -> io::Result<()> {
+    touch_card()?;
+    if exists(to) {
+        return Ok(());
+    }
+    move_file(from, to)
+}
+
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
     touch_card()?;
+    move_file(from, to)
+}
+
+/// Moves a file, also if its new folder isn't there, or no longer.
+fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     // If the card is gone, no folders should appear in its place.
     if exists(from) {
         fs::create_dir_all(to.parent().unwrap_or(to))?;
@@ -674,10 +704,17 @@ pub mod tests {
         static LEFT: Cell<Option<u32>> = const { Cell::new(None) };
         /// Whether only one change fails, and the card isn't gone after that.
         static ONCE: Cell<bool> = const { Cell::new(false) };
+        /// What happens then, if the card isn't pulled out.
+        static MEANWHILE: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
     }
 
     pub fn count_down() -> io::Result<()> {
         match LEFT.get() {
+            Some(0) if let Some(happens) = MEANWHILE.take() => {
+                LEFT.set(None);
+                happens();
+                Ok(())
+            }
             Some(0) => {
                 LEFT.set((!ONCE.get()).then_some(0));
                 Err(io::Error::other("the card is gone"))
@@ -1101,6 +1138,44 @@ pub mod tests {
             match before {
                 Some(before) => fs::write(&path, before).unwrap(),
                 None => fs::remove_file(&path).unwrap(),
+            }
+        }
+    }
+
+    /// Another program writes a file at any moment.
+    #[test]
+    fn a_change_by_someone_else_is_never_lost() {
+        for path in ["SCRIPTS/mine.lua", "THEMES/New/theme.yml"] {
+            for left in 0.. {
+                let (card, backups) = (card(&BEFORE), tempfile::tempdir().unwrap());
+                let changes = changes(card.path());
+                let theirs = card.path().join(path);
+                LEFT.set(Some(left));
+                MEANWHILE.set(Some(Box::new(move || {
+                    fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+                    fs::write(theirs, "theirs").unwrap();
+                })));
+                let result = write_all(card.path(), &changes, backups.path(), no_steps());
+                LEFT.set(None);
+                if MEANWHILE.take().is_some() {
+                    break;
+                }
+                assert!(!needs_recovery(card.path()));
+                let kept = [&card, &backups].map(|folder| all(folder.path()));
+                let is_theirs = |text: &String| text == "theirs";
+                let mut texts = kept.iter().flat_map(|files| files.values());
+                assert!(texts.any(is_theirs), "{path} {left} {result:?}");
+                if let Err(error) = result {
+                    assert!(
+                        matches!(error, Error::Changed(_)),
+                        "{path} {left}: {error:?}"
+                    );
+                    let mut expected = state(&BEFORE);
+                    expected.remove(path);
+                    let mut found = kept[0].clone();
+                    found.remove(path);
+                    assert_eq!(found, expected, "{path} {left}");
+                }
             }
         }
     }
