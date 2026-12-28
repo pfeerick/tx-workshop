@@ -114,6 +114,9 @@ impl CardChange {
 pub enum Action {
     New,
     Open(String),
+    /// Makes it the model that the radio starts with.
+    Select(String),
+    ShowSettings,
     Copy(ModelEntry),
     Delete(ModelEntry),
     Restore(String),
@@ -132,12 +135,19 @@ pub fn shown_name(entry: &ModelEntry) -> &str {
     }
 }
 
-/// The screen. `open` and `selected` are the files that are open here and
-/// selected on the radio, and `ticked` the labels to show the models of.
+/// The models that matter more than others, by their files.
+pub struct Special<'a> {
+    pub open: Option<&'a str>,
+    /// Selected on the radio, as the card says.
+    pub selected: Option<&'a str>,
+    /// The same with the changes that aren't saved yet.
+    pub next: Option<&'a str>,
+}
+
+/// The screen. `ticked` are the labels to show the models of.
 pub fn screen(
     card: &CardModels,
-    open: Option<&str>,
-    selected: Option<&str>,
+    special: Special,
     ticked: &[String],
     // With a line about saving them.
     settings: Option<(Entity<RadioGroup>, &'static str)>,
@@ -193,11 +203,13 @@ pub fn screen(
     let mut models = Vec::new();
     for entry in shown {
         let file = &entry.file;
-        let is_open = open == Some(file);
-        let is_selected = selected.is_some_and(|selected| selected.eq_ignore_ascii_case(file));
+        let is = |other: Option<&str>| other.is_some_and(|own| own.eq_ignore_ascii_case(file));
+        let is_open = special.open == Some(file);
+        let (is_selected, is_next) = (is(special.selected), is(special.next));
         let tags = [
             (is_open, "Open here"),
             (is_selected, "Selected on the radio"),
+            (is_next && !is_selected, "Selected once you save"),
         ];
         let tags = tags.into_iter().filter(|(shown, _)| *shown);
         let tags = tags
@@ -208,9 +220,9 @@ pub fn screen(
         let id = |action: &str| format!("{action}-{file}");
         let delete = button(id("delete"), "Delete", Action::Delete(entry.clone()), cx)
             .accessibility_label(about("Delete"))
-            .disabled(!can_change || is_selected)
-            .when(is_selected, |button| {
-                button.tooltip("Select another model on the radio first")
+            .disabled(!can_change || is_selected || is_next)
+            .when(is_selected || is_next, |button| {
+                button.tooltip("Select another model first, and save the radio's settings")
             });
         models.push(
             line(entry, tags)
@@ -219,6 +231,15 @@ pub fn screen(
                         .accessibility_label(about("Open"))
                         .disabled(is_open),
                 )
+                .when(special.next.is_some(), |line| {
+                    let select = Action::Select(file.clone());
+                    line.child(
+                        button(id("select"), "Select", select, cx)
+                            .accessibility_label(about("Select"))
+                            .tooltip("Makes it the model that the radio starts with")
+                            .disabled(is_next),
+                    )
+                })
                 .child(
                     button(id("copy"), "Copy…", Action::Copy(entry.clone()), cx)
                         .accessibility_label(about("Copy"))
@@ -241,6 +262,9 @@ pub fn screen(
     });
     let deleted: Vec<_> = deleted.collect();
 
+    let is_pending = special.next.is_some()
+        && !(special.next.zip(special.selected))
+            .is_some_and(|(next, now)| next.eq_ignore_ascii_case(now));
     let has_none = models.is_empty() && !ticked.is_empty();
     let list = v_flex()
         .flex_1()
@@ -256,6 +280,25 @@ pub fn screen(
                 .child(div().text_color(muted).child(count))
                 .child(new),
         )
+        .when(is_pending, |list| {
+            let text = "The other model is selected once you save the radio's settings.";
+            let show = Action::ShowSettings;
+            list.child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(hint(text, cx))
+                    .child(button(
+                        "show-settings".into(),
+                        "Go to Radio settings",
+                        show,
+                        cx,
+                    )),
+            )
+        })
         .child(
             v_flex()
                 .id("card-models")

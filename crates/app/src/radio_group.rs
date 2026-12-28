@@ -10,10 +10,12 @@ use gpui::{
     Render, SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Sizable,
+    ActiveTheme, Sizable, WindowExt,
     checkbox::Checkbox,
+    color_picker::ColorPickerState,
     h_flex,
     input::{Input, InputEvent, InputState},
+    notification::Notification,
     select::{Select, SelectEvent},
     slider::{Slider, SliderEvent, SliderState},
     v_flex,
@@ -58,6 +60,12 @@ enum Field {
         /// What the setting was when the field was filled or last typed in.
         value: Option<RadioValue>,
         error: Option<SharedString>,
+        _subscription: Subscription,
+    },
+    Colour {
+        state: Entity<ColorPickerState>,
+        /// What the setting was when the field was filled or last picked in.
+        colour: Option<u32>,
         _subscription: Subscription,
     },
 }
@@ -295,6 +303,25 @@ impl RadioGroup {
         .detach_and_log_err(cx);
     }
 
+    /// Makes this file the model that the radio starts with, like the list does.
+    pub fn select_model(&mut self, file: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut changed = self.radio.read(cx).file().clone();
+        if let Err(error) = changed.select_model(file) {
+            let error = Notification::error(sentence(&error));
+            window.push_notification(error, cx);
+            return;
+        }
+        let new = changed.settings();
+        let change = self.settings(cx).iter().find_map(|setting| {
+            let value = |setting: &Setting| setting.control.as_ref()?.value();
+            let new = value(new.setting(&setting.path)?)?;
+            (value(setting).as_ref() != Some(&new)).then(|| (setting.path.clone(), new))
+        });
+        if let Some((path, value)) = change {
+            self.set(path, value, window, cx);
+        }
+    }
+
     fn set_now(
         &mut self,
         path: Path,
@@ -304,8 +331,7 @@ impl RadioGroup {
     ) {
         if let Err(error) = self.apply(&path, &value, cx) {
             self.fields.remove(&path);
-            let error = gpui_component::notification::Notification::error(error);
-            gpui_component::WindowExt::push_notification(window, error, cx);
+            window.push_notification(Notification::error(error), cx);
             cx.notify();
         }
     }
@@ -385,6 +411,10 @@ impl RadioGroup {
             self.fields.insert(path, field);
             return;
         }
+        if let RadioControl::Colour(colour) = control {
+            self.prepare_colour(path, *colour, window, cx);
+            return;
+        }
         if let RadioControl::Number(number) = control
             && slides(number)
         {
@@ -420,6 +450,37 @@ impl RadioGroup {
             input,
             value: now,
             error: None,
+            _subscription: subscription,
+        };
+        self.fields.insert(path, field);
+    }
+
+    fn prepare_colour(
+        &mut self,
+        path: Path,
+        now: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Field::Colour { colour, .. }) = self.fields.get(&path)
+            && *colour == now
+        {
+            return;
+        }
+        let pick = {
+            let path = path.clone();
+            move |this: &mut Self, new, window: &mut Window, cx: &mut Context<Self>| {
+                // The picker stays open while the colour follows the mouse.
+                if let Some(Field::Colour { colour, .. }) = this.fields.get_mut(&path) {
+                    *colour = Some(new);
+                }
+                this.set(path.clone(), RadioValue::Colour(new), window, cx);
+            }
+        };
+        let (state, subscription) = form::colour_state(now.unwrap_or(0), window, cx, pick);
+        let field = Field::Colour {
+            state,
+            colour: now,
             _subscription: subscription,
         };
         self.fields.insert(path, field);
@@ -482,21 +543,6 @@ impl RadioGroup {
         self.fields.insert(path, field);
     }
 
-    /// Whether a switch or knob is turned off, so that this can't be changed.
-    fn needs_type(&self, path: &[String], cx: &App) -> bool {
-        let [list, entry, key] = path else {
-            return false;
-        };
-        let has_type = matches!(list.as_str(), "switchConfig" | "potsConfig");
-        if !has_type || !matches!(key.as_str(), "name" | "start" | "inv") {
-            return false;
-        }
-        let kind = [list.as_str(), entry, "type"];
-        let kind = self.radio.read(cx).settings().setting(&kind);
-        let kind = kind.and_then(|kind| kind.control.as_ref()?.value());
-        kind == Some(RadioValue::Choice("NONE".into()))
-    }
-
     /// The control for a setting, or its value if it can't be changed. `name`
     /// says which one it is where that isn't clear from its label.
     fn control(&self, setting: &Setting, name: String, cx: &mut Context<Self>) -> AnyElement {
@@ -514,11 +560,6 @@ impl RadioGroup {
                 .child(text)
         };
         let Some(control) = &setting.control else {
-            if self.needs_type(&path, cx) {
-                return area
-                    .child(hint("Set the type first", cx))
-                    .into_any_element();
-            }
             return area.child(text(setting.value.clone())).into_any_element();
         };
         if let RadioControl::OnOff(on) = control {
@@ -607,8 +648,16 @@ impl RadioGroup {
                     Some(error) => hint(error.clone(), cx).text_color(cx.theme().danger),
                     None => hint(more, cx),
                 };
-                area.child(h_flex().gap_2().child(field).child(more))
+                // A question would come at the first letter.
+                let caution = setting.caution.map(|caution| hint(caution, cx));
+                let row = h_flex().gap_2().child(field).child(more);
+                area.child(v_flex().gap_1().child(row).children(caution))
                     .into_any_element()
+            }
+            Some(Field::Colour { state, colour, .. }) => {
+                let odd = colour.is_none().then(|| text(setting.value.clone()));
+                let row = h_flex().gap_2().child(form::colour_field(state, name));
+                area.child(row.children(odd)).into_any_element()
             }
             None => area.child(text(setting.value.clone())).into_any_element(),
         }

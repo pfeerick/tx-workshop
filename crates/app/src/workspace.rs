@@ -628,6 +628,13 @@ impl MainWindow {
         // A slower read from before this is out of date.
         self.changes += 1;
         window.set_window_edited(self.has_unsaved(cx));
+        if let Some(open) = &mut self.open
+            && open.chosen.is_none()
+            && open.radio.read(cx).settings().selected_model() != open.selected.as_deref()
+        {
+            // Selecting another model for the radio doesn't open it here.
+            open.chosen = open.file(cx);
+        }
         if let Some(next) = self.after_settings.take().filter(|_| leaving) {
             if self.may_leave(next.clone(), window, cx) {
                 self.go(next, window, cx);
@@ -731,6 +738,12 @@ impl MainWindow {
             Action::New => self.make_model(None, window, cx),
             Action::Copy(entry) => self.make_model(Some(entry), window, cx),
             Action::Open(file) => self.open_model(file, window, cx),
+            Action::Select(file) => {
+                let Some(open) = &self.open else { return };
+                let settings = open.list_settings.clone();
+                settings.update(cx, |settings, cx| settings.select_model(&file, window, cx));
+            }
+            Action::ShowSettings => self.show_screen(Screen::Settings, window, cx),
             Action::Restore(file) => self.change_card(CardChange::Restore(file), window, cx),
             Action::ClickLabel(label) => {
                 let Some(open) = &self.open else { return };
@@ -2483,13 +2496,18 @@ impl Render for MainWindow {
             (Some(open), Screen::Models) => {
                 let file = open.file(cx);
                 let models = open.models_now(cx);
+                let next = open.radio.read(cx).settings().selected_model();
+                let next = next.map(str::to_owned);
                 let settings = open.list_settings.clone();
                 let has_some = settings.read(cx).has_some(cx);
                 let note = "To save changes, go to Radio settings.";
                 models::screen(
                     &models,
-                    file.as_deref(),
-                    open.selected.as_deref(),
+                    models::Special {
+                        open: file.as_deref(),
+                        selected: open.selected.as_deref(),
+                        next: next.as_deref(),
+                    },
                     &self.ticked_labels,
                     has_some.then_some((settings, note)),
                     cx,
@@ -3288,6 +3306,53 @@ pub(crate) mod tests {
         assert_eq!(count(cx), before + 1);
         let labels = document(&main, cx).read_with(cx, |d, _| d.model().labels());
         assert_eq!(labels.last().map(String::as_str), Some("L"));
+    }
+
+    #[gpui::test]
+    async fn selects_another_model_for_the_radio(cx: &mut TestAppContext) {
+        let place = crate::session::tests::own_folder();
+        cx.update(|cx| cx.set_global(Places::in_folder(&place)));
+        let card = TestCard::new();
+        card.add_model("model12.yml", "Other");
+        let file = card.folder.join("RADIO/radio.yml");
+        let on_card = || std::fs::read_to_string(&file).unwrap();
+        let first = on_card();
+        let (main, cx) = open(&card, cx);
+        let module = place.join("chosen.wasm");
+        std::fs::write(&module, &*crate::session::tests::STAND_IN).unwrap();
+        main.update(cx, |main, cx| {
+            (main.simulators).update(cx, |all, cx| all.import(&T15, module, cx));
+        });
+        cx.run_until_parked();
+        let selected = |cx: &mut VisualTestContext| {
+            main.read_with(cx, |main, cx| {
+                let open = main.open.as_ref().unwrap();
+                let next = open.radio.read(cx).settings().selected_model();
+                (open.selected.clone().unwrap(), next.unwrap().to_owned())
+            })
+        };
+
+        // One that is new since the card was opened.
+        card.add_model("model13.yml", "Newer");
+        look_for_changes(&main, cx);
+        show(&main, Screen::Models, cx);
+        click("select-model13.yml", cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Change");
+        cx.run_until_parked();
+        let now = selected(cx);
+        assert_eq!((&*now.0, &*now.1), ("model1.yml", "model13.yml"));
+        // Nothing is written yet, and the settings show the same change.
+        assert_eq!(on_card(), first);
+        click("show-settings", cx);
+        assert!(cx.debug_bounds("save-radio-settings").is_some());
+        click("save-radio-settings", cx);
+        assert_eq!(on_card(), first.replace("model1.yml", "model13.yml"));
+        let now = selected(cx);
+        assert_eq!((&*now.0, &*now.1), ("model13.yml", "model13.yml"));
+        assert_eq!(open_file(&main, cx), "model1.yml", "the open one stays");
+        show(&main, Screen::Models, cx);
+        assert!(cx.debug_bounds("show-settings").is_none());
     }
 
     #[gpui::test]
