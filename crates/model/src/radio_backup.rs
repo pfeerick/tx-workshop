@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Copies of `radio.yml`, made before it is replaced.
+//! Copies of `radio.yml`, made before it is replaced, and of the models that change
+//! with it.
 
 use std::fs;
 use std::io;
@@ -8,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::Error;
-use crate::storage::replace;
+use crate::storage::{Replacement, replace};
 
 /// The oldest ones go when there are more.
 const MOST_BACKUPS: usize = 20;
@@ -78,12 +79,26 @@ impl RadioBackups {
             }
             number += 1;
         };
-        replace(&path, bytes, None)?;
-        let read = fs::read(&path).map_err(|e| Error::io(&path, e))?;
-        if read != bytes {
-            return Err(Error::NotAsWritten(path));
-        }
+        write(&path, bytes)?;
         Ok(path)
+    }
+
+    /// Keeps a copy of each model file as it is, in a new folder such as
+    /// `models-20261227-101530`. These stay until a person removes them: a card
+    /// needs this once at most, unless it gets models of another kind of software.
+    pub(crate) fn keep_models(&self, files: &[Replacement], now: SystemTime) -> Result<(), Error> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let mut numbers = (1..).map(|number| self.folder.join(name("models", now, number)));
+        let folder = numbers.find(|folder| !folder.exists()).unwrap_or_default();
+        fs::create_dir_all(&folder).map_err(|e| Error::io(&folder, e))?;
+        for file in files {
+            if let (Some(name), Some(bytes)) = (file.path.file_name(), &file.expected) {
+                write(&folder.join(name), bytes)?;
+            }
+        }
+        Ok(())
     }
 
     /// Removes the oldest ones. Do this only once the card has its new file, as
@@ -102,9 +117,23 @@ impl RadioBackups {
     }
 }
 
-/// Such as `radio-20261227-101530.yml`, in UTC. A second one in the same second
-/// ends with `-2`.
+/// Writes a new file, and checks that it is as it should be.
+fn write(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    replace(path, bytes, None)?;
+    let read = fs::read(path).map_err(|e| Error::io(path, e))?;
+    match read == bytes {
+        true => Ok(()),
+        false => Err(Error::NotAsWritten(path.to_owned())),
+    }
+}
+
 fn file_name(time: SystemTime, number: u32) -> String {
+    name("radio", time, number) + ".yml"
+}
+
+/// Such as `radio-20261227-101530`, in UTC. A second one in the same second ends
+/// with `-2`.
+fn name(start: &str, time: SystemTime, number: u32) -> String {
     let seconds = (time.duration_since(UNIX_EPOCH)).map_or(0, |since| since.as_secs());
     let (year, month, day) = date(seconds / DAY);
     let time = seconds % DAY;
@@ -113,7 +142,7 @@ fn file_name(time: SystemTime, number: u32) -> String {
         1 => String::new(),
         _ => format!("-{number}"),
     };
-    format!("radio-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}{again}.yml")
+    format!("{start}-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}{again}")
 }
 
 fn parse_name(name: &str) -> Option<(SystemTime, u32)> {
@@ -228,6 +257,24 @@ mod tests {
         assert_eq!(fs::read(&all[0].path).unwrap(), b"29");
         assert_eq!(fs::read(&all[19].path).unwrap(), b"10");
         assert_eq!(all[0].made_at, time(29));
+
+        // Copies of models are apart from these, also those of the same second.
+        let model = |bytes: &[u8]| Replacement {
+            path: "MODELS/model1.yml".into(),
+            bytes: Vec::new(),
+            expected: Some(bytes.to_vec()),
+        };
+        backups.keep_models(&[], time(0)).unwrap();
+        backups.keep_models(&[model(b"a")], time(0)).unwrap();
+        backups.keep_models(&[model(b"b")], time(1)).unwrap();
+        for (name, bytes) in [
+            ("models-20270115-080000", b"a"),
+            ("models-20270115-080000-2", b"b"),
+        ] {
+            let copy = folder.join(name).join("model1.yml");
+            assert_eq!(fs::read(copy).unwrap(), bytes, "{name}");
+        }
+        assert_eq!(backups.all().unwrap(), all);
 
         // With the clock set back, the new copies stay all the same.
         for n in 0..5 {
