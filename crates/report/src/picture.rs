@@ -129,6 +129,15 @@ impl Picture {
         let scale = (width / own[0]).min(height / own[1]).min(1.);
         (own[0] * scale, own[1] * scale)
     }
+
+    /// As a file of its own. It isn't the file from the card, so that nothing
+    /// else that this has gets into the report.
+    pub(crate) fn to_png(&self) -> Option<Vec<u8>> {
+        let mut file = Cursor::new(Vec::new());
+        let picture = DynamicImage::ImageRgba8(self.0.as_ref().clone());
+        picture.write_to(&mut file, ImageFormat::Png).ok()?;
+        Some(file.into_inner())
+    }
 }
 
 /// Makes colours as strong as their dots are opaque. Without it, what can't be
@@ -181,6 +190,9 @@ mod tests {
             for (own, wanted) in picture.rgba().iter().zip([200_u8, 40, 40, 255]) {
                 assert!(own.abs_diff(wanted) < 4, "{format:?}: {own}");
             }
+            // Written again, it is the same.
+            let again = Picture::read(&picture.to_png().unwrap()).unwrap();
+            assert!(again == picture);
         }
     }
 

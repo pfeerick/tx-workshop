@@ -115,7 +115,7 @@ TMPDIR=/Volumes/TESTCARD cargo test -p tx-workshop-card
 hdiutil detach /Volumes/TESTCARD
 ```
 
-To look at the reports that `crates/report` makes without starting the app, run its example with a radio's settings file, a model file and an existing folder. It writes `radio.pdf` and `model.pdf` to the folder. A picture for the model can follow the folder:
+To look at the reports that `crates/report` makes without starting the app, run its example with a radio's settings file, a model file and an existing folder. It writes `radio.pdf` and `model.pdf` to the folder, and the same reports as web pages. A picture for the model can follow the folder:
 
 ```sh
 cargo run -p tx-workshop-report --example make_report -- crates/describe/tests/radio.yml crates/describe/tests/glider.yml target
@@ -158,7 +158,7 @@ cargo deny check licenses bans sources
 | `crates/download` | Downloads a file, for the other library crates |
 | `crates/etx` | Opens and saves `.etx` files, and puts them on a card, without a user interface |
 | `crates/packs` | Gets EdgeTX's SD card and sound packs, and puts them on a card, without a user interface |
-| `crates/report` | Makes reports of models and of the radio's settings, as PDF files and as pictures of the pages for a preview, without a user interface |
+| `crates/report` | Makes reports of models and of the radio's settings, as PDF files, as pictures of the pages for a preview and as web pages, without a user interface |
 | `crates/simulator` | Loads and runs the simulator module, without a user interface |
 | `crates/sound` | Plays the simulated radio's sound on the computer's speakers, and tracks and the radio's own sounds without a simulator |
 | `docs` | A copy of the specification |

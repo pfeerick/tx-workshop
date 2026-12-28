@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.22"
 fontdb = "0.24"
 harfrust = "0.12"
 jiff.workspace = true
