@@ -15,6 +15,7 @@ image = { workspace = true, features = ["bmp", "jpeg", "png"] }
 # Without the feature for text that isn't laid out.
 krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
 thiserror = "2"
+tiny-skia = "0.12"
 ttf-parser = "0.25"
 tx-workshop-describe.workspace = true
 tx-workshop-model.workspace = true

@@ -274,6 +274,11 @@ impl Fonts {
         }
     }
 
+    /// Whether something needs a font of the computer.
+    pub fn use_others(&self) -> bool {
+        self.faces.iter().any(|face| face.id.is_some())
+    }
+
     /// Doesn't use a font of the computer any more. What was shaped before has to
     /// be shaped again. `false` if it is none of them.
     pub fn leave_out(&mut self, font: &Font) -> bool {
