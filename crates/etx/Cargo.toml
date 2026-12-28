@@ -11,6 +11,7 @@ publish.workspace = true
 tempfile = "3"
 thiserror = "2"
 tx-workshop-archive.workspace = true
+tx-workshop-card.workspace = true
 tx-workshop-model.workspace = true
 
 [dev-dependencies]
