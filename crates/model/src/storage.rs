@@ -32,6 +32,13 @@ pub fn read_all_settled(paths: &[PathBuf]) -> Result<Vec<Vec<u8>>, Error> {
     read_all_settled_within(paths, true, QUIET, TIMEOUT)
 }
 
+/// Whether a file has nothing in it. A radio that loses power can leave one that
+/// is empty or full of zeros, and Companion writes such a checklist for a model
+/// without one.
+pub fn is_blank(contents: &[u8]) -> bool {
+    (contents.iter()).all(|byte| *byte == 0 || byte.is_ascii_whitespace())
+}
+
 fn read_all_settled_within(
     paths: &[PathBuf],
     can_be_empty: bool,
