@@ -317,7 +317,7 @@ fn find_themes(card: &Path) -> Found {
         let before = (themes.iter()).map(|(folder, theme)| (folder.as_str(), theme.name.as_str()));
         let theme = match fs::read(entry.path().join(THEME_FILE)) {
             Ok(_) if name.to_str().is_none() => Err(ThemeProblem::BadName),
-            Ok(bytes) => Theme::read_in(&folder, &bytes, before),
+            Ok(bytes) => Theme::read_in(&on_card(&folder), &bytes, before),
             Err(_) if folder.eq_ignore_ascii_case(BUILT_IN_FOLDER) => continue,
             Err(_) => Err(ThemeProblem::NoFile),
         };
@@ -329,6 +329,16 @@ fn find_themes(card: &Path) -> Found {
     themes.sort_by(|(_, a), (_, b)| a.name.cmp(&b.name));
     left_out.sort_by(|(a, _), (b, _)| a.cmp(b));
     (themes, left_out, error)
+}
+
+/// A folder's name as it is on the card, where the radio reads it. macOS gives an
+/// accented letter in pieces, which makes a name longer than it is.
+fn on_card(folder: &str) -> String {
+    #[cfg(target_os = "macos")]
+    let folder = unicode_normalization::UnicodeNormalization::nfc(folder);
+    #[cfg(not(target_os = "macos"))]
+    let folder = folder.chars();
+    folder.collect()
 }
 
 /// The name of the theme that the radio looks for, by its setting for it.

@@ -19,6 +19,7 @@ gpui-kit-assets = "1.1.0"
 image = { version = "0.25", default-features = false }
 dirs = "6"
 jiff = "1"
+unicode-normalization = "0.1.26"
 tx-workshop-simulator = { version = "0.1.0", path = "crates/simulator" }
 tx-workshop-report = { version = "0.1.0", path = "crates/report" }
 tx-workshop-packs = { version = "0.1.0", path = "crates/packs" }

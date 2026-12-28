@@ -246,3 +246,16 @@ fn a_new_theme_can_be_chosen_without_losing_changes() {
     file.set(&["selectedTheme"], &night).unwrap();
     assert!(!file.has_changes());
 }
+
+/// macOS gives the letters of names on cards in pieces.
+#[cfg(target_os = "macos")]
+#[test]
+fn counts_letters_as_they_are_on_the_card() {
+    let card = TestCard::new("letters");
+    let pieces = "u\u{308}".repeat(30);
+    assert!(pieces.len() > MAX_THEME_FOLDER_BYTES);
+    card.theme(&pieces, "Umlauts");
+    let list = card.open().themes().unwrap();
+    assert_eq!(list.themes[1].theme.name, "Umlauts");
+    assert!(list.left_out.is_empty());
+}
