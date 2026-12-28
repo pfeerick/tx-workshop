@@ -1008,6 +1008,7 @@ fn look_name(look: Look) -> &'static str {
     match look {
         Look::Sharp => "Sharp, for logos and text",
         Look::Shaded => "Shaded, for photos",
+        Look::Lines => "Only lines",
     }
 }
 

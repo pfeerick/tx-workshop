@@ -15,7 +15,7 @@ mod editor;
 mod firmware;
 mod picture;
 
-pub use convert::{Background, Conversion, Fit, Look, Original};
+pub use convert::{Background, Conversion, Fit, Look, Original, Position};
 pub use editor::{Editor, Shape, Tool};
 pub use firmware::{CannotStore, CannotWrite, NotFound, read_picture, write_picture};
 pub use picture::{Format, Picture};
