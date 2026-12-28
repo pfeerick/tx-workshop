@@ -28,6 +28,7 @@ use tx_workshop_themes::{CardError, Error, GalleryTheme, PAGE, Plan, ThemeFile};
 
 use crate::backups::CardBackups;
 use crate::card_picture::for_screen;
+use crate::download_all;
 use crate::form::hint;
 use crate::job::{Counts, Job, megabytes};
 use crate::mock_up::{mock_up, size_in};
@@ -646,7 +647,7 @@ impl ThemesView {
     /// The collection as it was when the app last asked, or a button to ask.
     fn collection(&self, cx: &mut Context<Self>) -> AnyElement {
         let themes = self.themes.read(cx);
-        let is_busy = themes.job.is_some() || self.is_writing();
+        let is_busy = themes.is_busy() || self.is_writing();
         let gallery = themes.gallery.clone();
         let error = themes.error.clone();
         let label = match gallery.is_some() {
@@ -657,6 +658,21 @@ impl ThemesView {
             let job = themes.job.as_ref()?;
             Some(job.line(Themes::cancel, cx))
         });
+        let all = match self.card {
+            None => {
+                let label = "Download all themes";
+                let about = "To put them on a card later, also without a connection.";
+                Some(download_all::part(
+                    &self.themes,
+                    label,
+                    about,
+                    |_, _| {},
+                    cx,
+                ))
+            }
+            // It keeps the buttons of this page from working.
+            Some(_) => download_all::progress(&self.themes, cx),
+        };
         let mut on_card = Vec::new();
         if let Some(list) = self.card.as_ref().and_then(|card| card.list.as_ref()) {
             on_card.extend(list.themes.iter().map(|own| own.theme.name.clone()));
@@ -710,6 +726,7 @@ impl ThemesView {
                     )
                     .children(published.map(|published| hint(published, cx))),
             )
+            .children(all)
             .children(line)
             .children(error.map(|error| notice(true, cx).child(error)))
             .when(!tiles.is_empty(), |part| {
@@ -840,7 +857,7 @@ impl ThemesView {
         let size = megabytes(theme.bytes());
         let Some(card) = &self.card else {
             let download = theme.clone();
-            let is_busy = self.themes.read(cx).job.is_some();
+            let is_busy = self.themes.read(cx).is_busy();
             return h_flex()
                 .gap_3()
                 .child(

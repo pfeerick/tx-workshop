@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use gpui::{
     App, Context, Entity, IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
-    Styled, Subscription, Window, div, prelude::*, px,
+    Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Sizable,
@@ -19,9 +19,11 @@ use gpui_component::{
 use tx_workshop_model::{RadioType, TX16S_MK3};
 use tx_workshop_simulator::{Firmware, ModuleStore};
 
+use crate::download_all::{self, All, Everything, Item};
 use crate::downloads::{check_line, newer_text};
-use crate::job::megabytes;
+use crate::job::{Reporter, megabytes};
 use crate::session::{Installed, Places};
+use crate::workspace::sentence;
 
 /// The radios that the app was tried with a real card of. The others were only
 /// tried with cards that their simulator made.
@@ -45,11 +47,16 @@ struct Entry {
     is_unknown: bool,
 }
 
+/// A module to get, and [`Entry::changes`] when the app looked for it.
+#[derive(Clone)]
+pub struct Wanted(&'static RadioType, u64);
+
 pub struct Simulators {
     places: Places,
     is_checking: bool,
     /// Why the app doesn't know whether there are newer ones.
     check_error: Option<SharedString>,
+    all: All<Wanted>,
     entries: Vec<Entry>,
 }
 
@@ -72,6 +79,7 @@ impl Simulators {
             places,
             is_checking: false,
             check_error: None,
+            all: All::default(),
             entries,
         }
     }
@@ -121,7 +129,10 @@ impl Simulators {
         self.install(
             radio,
             "Downloading the module and trying it",
-            |store| store.download(radio.simulator_address),
+            |store| {
+                let go_on = &mut |_| std::ops::ControlFlow::Continue(());
+                store.download(radio.simulator_address, go_on)
+            },
             cx,
         );
     }
@@ -175,10 +186,31 @@ impl Simulators {
         fetch: impl FnOnce(&ModuleStore) -> tx_workshop_simulator::Result<PathBuf> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let entry = self.entry_mut(radio);
-        if entry.busy.is_some() {
+        if self.entry(radio).busy.is_some() {
             return;
         }
+        let work = self.try_out(radio, what, fetch, true, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = work.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.entry_mut(radio).error = Some(error);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// `is_used_soon` keeps the module loaded, which takes memory.
+    fn try_out(
+        &mut self,
+        radio: &'static RadioType,
+        what: &'static str,
+        fetch: impl FnOnce(&ModuleStore) -> tx_workshop_simulator::Result<PathBuf> + Send + 'static,
+        is_used_soon: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), SharedString>> {
+        let entry = self.entry_mut(radio);
         entry.busy = Some(what.into());
         entry.error = None;
         cx.notify();
@@ -189,22 +221,20 @@ impl Simulators {
         });
         cx.spawn(async move |this, cx| {
             let (result, installed) = work.await;
-            let _ = this.update(cx, |this, cx| {
+            let updated = this.update(cx, |this, cx| {
                 let entry = this.entry_mut(radio);
                 entry.busy = None;
                 entry.installed = installed;
-                match result {
-                    Ok(firmware) => {
-                        entry.changes += 1;
-                        (entry.has_newer, entry.is_unknown) = (None, false);
-                        entry.firmware = Some(firmware);
-                    }
-                    Err(error) => entry.error = Some(error.into()),
-                }
                 cx.notify();
+                let firmware = result?;
+                entry.changes += 1;
+                (entry.has_newer, entry.is_unknown) = (None, false);
+                entry.firmware = is_used_soon.then_some(firmware);
+                Ok(())
             });
+            // The app is closing if it isn't there any more.
+            updated.unwrap_or(Ok(()))
         })
-        .detach();
     }
 
     /// The number of modules on this computer, and their size.
@@ -274,6 +304,86 @@ impl Simulators {
     }
 }
 
+impl Everything for Simulators {
+    type What = Wanted;
+    const ONE: &'static str = "simulator";
+    const SIZE: &'static str = "5 to 7 MB each";
+
+    fn all(&self) -> &All<Wanted> {
+        &self.all
+    }
+
+    fn all_mut(&mut self) -> &mut All<Wanted> {
+        &mut self.all
+    }
+
+    fn is_working(&self) -> bool {
+        false
+    }
+
+    /// A module from a file stays, because nobody knows whether the server's is
+    /// newer.
+    fn find(
+        &mut self,
+        reporter: Reporter,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<Item<Wanted>>, SharedString>> {
+        let entries = self.entries.iter().filter(|entry| entry.busy.is_none());
+        let entries: Vec<_> = entries
+            .map(|entry| (entry.radio, entry.changes, entry.installed.is_some()))
+            .collect();
+        let places = self.places.clone();
+        cx.background_spawn(async move {
+            let mut items = Vec::new();
+            for (radio, changes, is_here) in entries {
+                if reporter.report(0, None).is_break() {
+                    break;
+                }
+                if is_here {
+                    let newer = places.store(radio).has_newer(radio.simulator_address);
+                    if newer.map_err(|error| sentence(&error))? != Some(true) {
+                        continue;
+                    }
+                }
+                items.push(Item {
+                    what: Wanted(radio, changes),
+                    name: radio.name.into(),
+                    bytes: None,
+                });
+            }
+            Ok(items)
+        })
+    }
+
+    fn get(
+        &mut self,
+        Wanted(radio, changes): Wanted,
+        reporter: Reporter,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), SharedString>> {
+        let entry = self.entry(radio);
+        if entry.changes != changes {
+            // The person got or removed it meanwhile.
+            return Task::ready(Ok(()));
+        }
+        if entry.busy.is_some() {
+            return Task::ready(Err("It is being downloaded already.".into()));
+        }
+        let is_loaded = entry.firmware.is_some();
+        self.try_out(
+            radio,
+            "Downloading the module and trying it",
+            move |store| {
+                store.download(radio.simulator_address, &mut |step| {
+                    reporter.report(step.received, step.expected)
+                })
+            },
+            is_loaded,
+            cx,
+        )
+    }
+}
+
 /// The list of radios with what can be done about each one's module.
 pub struct SimulatorsView {
     simulators: Entity<Simulators>,
@@ -297,7 +407,8 @@ impl SimulatorsView {
     fn row(&self, entry: &Entry, cx: &App) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let radio = entry.radio;
-        let is_busy = entry.busy.is_some();
+        let is_working = entry.busy.is_some();
+        let is_busy = is_working || self.simulators.read(cx).all.is_busy();
         let status = match (&entry.busy, &entry.installed) {
             (Some(busy), _) => format!("{busy}…"),
             (None, Some(installed)) => {
@@ -370,7 +481,9 @@ impl SimulatorsView {
                                     .gap_2()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .when(is_busy, |status| status.child(Spinner::new().xsmall()))
+                                    .when(is_working, |status| {
+                                        status.child(Spinner::new().xsmall())
+                                    })
                                     .child(div().flex_1().min_w_0().child(status)),
                             )
                             .when(!is_tested, |names| {
@@ -399,6 +512,10 @@ impl Render for SimulatorsView {
         let simulators = self.simulators.read(cx);
         let entries = self.radios.iter().map(|radio| simulators.entry(radio));
         let rows: Vec<_> = entries.map(|entry| self.row(entry, cx)).collect();
+        let (is_checking, check_error) = (simulators.is_checking, simulators.check_error.clone());
+        let label = "Download all simulators";
+        let about = "One for each type of radio. The app tries each one, which takes a while.";
+        let all = download_all::part(&self.simulators, label, about, |_, _| {}, cx);
         let page = v_flex()
             .gap_3()
             .max_w(px(680.))
@@ -409,11 +526,12 @@ impl Render for SimulatorsView {
             )
             .child(check_line(
                 &self.simulators,
-                simulators.is_checking,
-                simulators.check_error.clone(),
+                is_checking,
+                check_error,
                 Simulators::check,
                 cx,
             ))
+            .child(all)
             .child(v_flex().children(rows))
             .child(
                 div()

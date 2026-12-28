@@ -11,6 +11,7 @@ use std::sync::Arc;
 use gpui::{Context, SharedString, Task, prelude::*};
 use tx_workshop_themes::{Error, Gallery, GalleryTheme, Progress, Result, ThemeStore};
 
+use crate::download_all::{All, Everything, Item};
 use crate::job::{Counts, Job, Reporter};
 use crate::session::Places;
 use crate::workspace::sentence;
@@ -23,6 +24,8 @@ pub struct Themes {
     /// How many whole themes are on this computer, and the size of all that is.
     size: (usize, u64),
     pub job: Option<Job>,
+    /// Gets all themes.
+    pub all: All<GalleryTheme>,
     pub error: Option<SharedString>,
     reading: Option<Task<()>>,
 }
@@ -53,6 +56,7 @@ impl Themes {
             gallery: None,
             size: (0, 0),
             job: None,
+            all: All::default(),
             error: None,
             reading: None,
         };
@@ -108,7 +112,7 @@ impl Themes {
         done: impl FnOnce(&mut Self, T) + 'static,
         cx: &mut Context<Self>,
     ) {
-        if self.job.is_some() {
+        if self.is_busy() {
             return;
         }
         let job = Job::new(what, Counts::Bytes, cx);
@@ -173,10 +177,80 @@ impl Themes {
         );
     }
 
+    pub fn is_busy(&self) -> bool {
+        self.job.is_some() || self.all.is_busy()
+    }
+
     pub fn cancel(&mut self) {
         if let Some(job) = &self.job {
             job.cancel();
         }
+    }
+}
+
+impl Everything for Themes {
+    type What = GalleryTheme;
+    const ONE: &'static str = "theme";
+    const SIZE: &'static str = "up to a few MB each";
+
+    fn all(&self) -> &All<GalleryTheme> {
+        &self.all
+    }
+
+    fn all_mut(&mut self) -> &mut All<GalleryTheme> {
+        &mut self.all
+    }
+
+    fn is_working(&self) -> bool {
+        self.job.is_some()
+    }
+
+    fn find(
+        &mut self,
+        reporter: Reporter,
+        cx: &mut Context<Self>,
+    ) -> Task<std::result::Result<Vec<Item<GalleryTheme>>, SharedString>> {
+        self.error = None;
+        // An older list must not replace the new one.
+        self.reading = None;
+        let store = self.store.clone();
+        let work = cx.background_spawn(async move {
+            let gallery = store.gallery(&mut |step| report(&reporter, step))?;
+            let missing = gallery.themes.iter().filter(|theme| !store.has(theme));
+            let items: Vec<_> = missing
+                .map(|own| Item {
+                    name: own.theme.name.clone().into(),
+                    bytes: Some(own.bytes()),
+                    what: own.clone(),
+                })
+                .collect();
+            Result::Ok((gallery, items))
+        });
+        cx.spawn(async move |this, cx| {
+            let (gallery, items) = work.await.map_err(|error| sentence(&error))?;
+            let _ = this.update(cx, |this, cx| {
+                this.gallery = Some(Arc::new(gallery));
+                this.measure(cx);
+            });
+            Ok(items)
+        })
+    }
+
+    fn get(
+        &mut self,
+        theme: GalleryTheme,
+        reporter: Reporter,
+        cx: &mut Context<Self>,
+    ) -> Task<std::result::Result<(), SharedString>> {
+        let store = self.store.clone();
+        cx.background_spawn(async move {
+            let result = store.download(&theme, &mut |step| report(&reporter, step));
+            result.map_err(|error| sentence(&error))
+        })
+    }
+
+    fn finished(&mut self, cx: &mut Context<Self>) {
+        self.measure(cx);
     }
 }
 
