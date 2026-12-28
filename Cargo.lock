@@ -7632,6 +7632,7 @@ dependencies = [
  "jiff 1.1.1",
  "krilla",
  "thiserror 2.0.24",
+ "tiny-skia",
  "ttf-parser",
  "tx-workshop-describe",
  "tx-workshop-model",
