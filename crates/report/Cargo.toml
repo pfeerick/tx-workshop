@@ -1,0 +1,20 @@
+[package]
+name = "tx-workshop-report"
+description = "Makes PDF reports of models and radio settings for TX Workshop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+fontdb = "0.24"
+harfrust = "0.12"
+jiff.workspace = true
+# Without the features for pictures and for text that isn't laid out.
+krilla = { version = "0.8", default-features = false }
+thiserror = "2"
+ttf-parser = "0.25"
+tx-workshop-describe.workspace = true
+tx-workshop-model.workspace = true
+unicode-bidi = "0.3"

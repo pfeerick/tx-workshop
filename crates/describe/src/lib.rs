@@ -44,7 +44,7 @@ pub use crate::compare::{
     Both, ComparedItem, ComparedModel, ComparedPart, ComparedSetting, ItemName, ModelComparison,
     Outcome, Place, Value,
 };
-pub use crate::item::{Item, ItemId, ItemKind, Key, Setting};
+pub use crate::item::{Item, ItemId, ItemKind, Key, Setting, global_functions};
 use crate::times::seconds;
 
 /// Everything that the app shows of a model.
@@ -535,7 +535,8 @@ pub fn output_summary(row: &OutputRow) -> String {
 
 /// The name of a channel without its given one.
 pub fn channel(channel: Option<u32>) -> String {
-    channel.map_or("No channel".into(), |channel| format!("CH{}", channel + 1))
+    let number = channel.map(|channel| channel.saturating_add(1));
+    number.map_or("No channel".into(), |number| format!("CH{number}"))
 }
 
 /// How a line combines with the ones above it.
