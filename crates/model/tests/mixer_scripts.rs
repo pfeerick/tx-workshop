@@ -147,6 +147,18 @@ fn reads_scripts_and_what_they_get() {
 }
 
 #[test]
+fn reads_the_scripts_of_two_cards() {
+    let radio = radio("two-cards");
+    let here = radio.hardware();
+    let elsewhere = RadioSettings::from_bytes(RADIO.as_bytes());
+    let elsewhere = elsewhere.hardware();
+    assert_eq!(&here.clone().with_scripts_of(elsewhere), here);
+    let both = elsewhere.clone().with_scripts_of(here);
+    let model = model(MODEL);
+    assert_eq!(model.mixer_scripts(&both), model.mixer_scripts(here));
+}
+
+#[test]
 fn says_when_the_scripts_are_not_known() {
     // Settings without a card.
     let radio = RadioSettings::from_bytes(RADIO.as_bytes());

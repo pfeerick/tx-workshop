@@ -549,6 +549,10 @@ fn finds_widgets_and_themes_on_a_card() {
     fs::remove_dir_all(&folder).unwrap();
 
     assert_eq!(types.unread_folders(), ["Hard"]);
+    let usual_types = built_in();
+    let both = usual_types.clone().with_types_of(&types);
+    assert_eq!(both.all(), types.all());
+    assert_eq!(types.clone().with_types_of(&usual_types), types);
     let titles: Vec<_> = types.all().iter().map(|own| own.title.as_str()).collect();
     let expected = [
         "Date & Time",
