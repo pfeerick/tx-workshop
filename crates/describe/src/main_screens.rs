@@ -65,8 +65,12 @@ pub fn widget_details(widget: Option<&Widget>, model: &Described) -> String {
     };
     let changed = settings.into_iter().filter(|(setting, value)| {
         let is_usual = setting.usual.as_ref() == Some(value);
+        // Another model can have the same timer under a number that isn't usual.
+        let is_reference = model.is_neutral && setting.kind == WidgetSettingKind::Timer;
         // What a clock or a gauge shows is worth reading in any case.
-        !is_usual || matches!(value, WidgetValue::Source(source) if !source.is_none())
+        !is_usual
+            || is_reference
+            || matches!(value, WidgetValue::Source(source) if !source.is_none())
     });
     let changed: Vec<_> = changed
         .map(|(setting, value)| {

@@ -469,6 +469,23 @@ impl WidgetTypes {
             .sort_by_cached_key(|own| own.title.to_ascii_lowercase());
     }
 
+    /// Also knows the types of another card, unless this one has a type of that
+    /// name whose settings are known. To compare models of two cards, so that a
+    /// widget that both use has the same words in both.
+    pub fn with_types_of(mut self, other: &WidgetTypes) -> WidgetTypes {
+        for theirs in &other.all {
+            match self.all.iter_mut().find(|own| own.name == theirs.name) {
+                Some(own) if own.settings.is_none() && theirs.settings.is_some() => {
+                    *own = theirs.clone();
+                }
+                Some(_) => {}
+                None => self.all.push(theirs.clone()),
+            }
+        }
+        (self.all).sort_by_cached_key(|own| own.title.to_ascii_lowercase());
+        self
+    }
+
     /// Every type, by the name that the radio shows.
     pub fn all(&self) -> &[WidgetType] {
         &self.all
