@@ -4,8 +4,9 @@
 //!
 //! Only the line of a setting that someone changes becomes another one.
 //! Everything else stays as it is written, above all the calibration of the
-//! sticks. The `checksum` goes when anything changes: a radio refuses the whole
-//! file if it doesn't match, but does without one.
+//! sticks. A radio refuses the whole file if its `checksum` doesn't match, but
+//! does without one. So a changed file is saved with a new one, or without if it
+//! had none that fitted.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -20,7 +21,7 @@ use crate::error::Error;
 use crate::item::{aligned, normal_number};
 use crate::model::{Model, Overwrite};
 use crate::names::{Switch, SwitchKind};
-use crate::radio::{RadioSettings, Setting, given_names, with_selected_model, with_settings};
+use crate::radio::{RadioSettings, Setting, given_names, with_selected_model};
 use crate::radio_backup::{RadioBackup, RadioBackups};
 use crate::radio_control::{RadioControl, RadioValue};
 use crate::radio_fields::{
@@ -379,7 +380,8 @@ impl RadioFile {
         differences(&self.on_disk().facts(), &self.facts())
     }
 
-    /// The contents to save.
+    /// The contents, without the checksum if anything has changed.
+    /// [`save`](Self::save) adds a new one.
     pub fn to_bytes(&self) -> Vec<u8> {
         if !self.has_changes() {
             return self.disk.clone();
@@ -441,7 +443,10 @@ impl RadioFile {
             changes.extend(more.filter(|change| !has_unit(&self.changes(), &change.unit)));
             new.take_over(&changes, self)?;
         }
-        let bytes = new.to_bytes();
+        let mut bytes = new.to_bytes();
+        if bytes != on_disk {
+            bytes = checksum::renewed(&on_disk, bytes);
+        }
         if let Some(trial) = trial.filter(|_| bytes != on_disk) {
             let Some(changes) = self.changed_by_radio(&bytes, &on_disk, trial)? else {
                 return Ok(RadioSaveOutcome::Refused);
@@ -493,10 +498,9 @@ impl RadioFile {
         {
             bytes = with_selected_model(&bytes, model).unwrap_or(bytes);
         }
-        if checksum::fits_as_if_edited(&bytes) {
-            // The radio can have newer firmware by now, which would refuse this.
-            bytes = with_settings(&bytes, &[]);
-        }
+        // The radio can have newer firmware by now, which would refuse a checksum
+        // of some older versions.
+        bytes = checksum::renewed(&copy.disk, bytes);
         self.replace_file(on_disk.as_deref(), bytes, backups)
     }
 

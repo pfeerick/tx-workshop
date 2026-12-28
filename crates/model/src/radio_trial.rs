@@ -39,8 +39,8 @@ impl RadioFile {
             return Ok(None);
         };
         if !changes.is_empty() {
-            // Without the checksum, like the new file. The simulator can refuse an
-            // old one that the radio accepts.
+            // Without its checksum, because the simulator can refuse one that the
+            // radio accepts.
             let old = with_settings(old, &[]);
             let Some((usual, old_saved)) = self.changed_in(&old, trial)? else {
                 return Ok(Some(changes));

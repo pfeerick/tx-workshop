@@ -30,6 +30,24 @@ pub(crate) fn fits_as_if_edited(file: &[u8]) -> bool {
     number != checksum(rest) && number == checksum(&edited)
 }
 
+/// Gives a new file a checksum of its own if the old one had one that fits. If
+/// not, the new one stays as it is: a radio accepts a file without a checksum.
+pub(crate) fn renewed(old: &[u8], new: Vec<u8>) -> Vec<u8> {
+    let is_right = fits(&new) == Some(true) && !fits_as_if_edited(&new);
+    if fits(old) != Some(true) || is_right {
+        return new;
+    }
+    let rest = parts(&new).map_or(&*new, |(_, rest)| rest);
+    let line = rest.split(|b| *b == b'\n').next().unwrap_or_default();
+    let ending: &[u8] = if line.ends_with(b"\r") {
+        b"\r\n"
+    } else {
+        b"\n"
+    };
+    let number = checksum(rest).to_string();
+    [FIRST, number.as_bytes(), ending, rest].concat()
+}
+
 /// The number in the first line, if it is one, and everything after that line.
 fn parts(file: &[u8]) -> Option<(Option<u16>, &[u8])> {
     let end = file.iter().position(|b| *b == b'\n').unwrap_or(file.len());
@@ -80,5 +98,35 @@ mod tests {
             assert_eq!(fits_as_if_edited(text.as_bytes()), now == "0");
             assert_eq!(fits(text.replace("t15", "t16").as_bytes()), Some(false));
         }
+    }
+
+    #[test]
+    fn a_new_file_gets_its_own_checksum() {
+        let old = b"checksum: 10673\n123456789";
+        let renewed = |old: &[u8], new: &[u8]| renewed(old, new.to_vec());
+        for new in ["board: t15\n", "board: t15\r\n", "board"] {
+            let file = renewed(old, new.as_bytes());
+            let ending = if new.contains('\r') { "\r\n" } else { "\n" };
+            let expected = format!("checksum: {}{ending}{new}", checksum(new.as_bytes()));
+            assert_eq!(file, expected.as_bytes());
+            assert!(fits(&file) == Some(true) && !fits_as_if_edited(&file));
+            assert_eq!(renewed(old, &file), file);
+        }
+        assert_eq!(renewed(old, old), old);
+        for old in ["123", "checksum: 0\n123", "checksum: 1\n123"] {
+            assert_eq!(renewed(old.as_bytes(), b"board: t15\n"), b"board: t15\n");
+        }
+
+        // One that only older firmware accepts gets another one.
+        let edited = b"manuallyEdited: 1\nboard: t15\n";
+        let old = format!(
+            "checksum: {}\nmanuallyEdited: 0\nboard: t15\n",
+            checksum(edited)
+        );
+        assert!(fits_as_if_edited(old.as_bytes()));
+        let file = renewed(old.as_bytes(), old.as_bytes());
+        assert!(fits(&file) == Some(true) && !fits_as_if_edited(&file));
+        assert!(file.ends_with(b"\nmanuallyEdited: 0\nboard: t15\n"));
+        assert_eq!(file.iter().filter(|b| **b == b'\n').count(), 3);
     }
 }
