@@ -584,6 +584,19 @@ fn keeps_comments_in_the_index() {
     assert_eq!(folder.read("labels.yml"), deleted);
 }
 
+#[test]
+fn edits_an_index_like_companions() {
+    let (card, folder) = Folder::new("companion");
+    folder.write("labels.yml", "Labels:\n  Fun: ~\n  Slope: ~\nSort: 0\n");
+    assert_eq!(card.model_list().unwrap().labels, ["Fun", "Slope"]);
+    card.rename_label("Fun", "Jet").unwrap();
+    card.add_label("New").unwrap();
+    card.move_label("Slope", 0).unwrap();
+    card.set_model_order(ModelOrder::NameDown).unwrap();
+    let index = "Labels:\n  Slope: ~\n  \"Jet\":\n  \"New\":\nSort: 2\n";
+    assert_eq!(folder.read("labels.yml"), index);
+}
+
 /// The simulated T15 did this with a text that is too long.
 #[test]
 fn accepts_that_the_radio_drops_labels_without_room() {

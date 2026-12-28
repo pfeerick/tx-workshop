@@ -27,7 +27,7 @@ use crate::radio_trial::RadioTrial;
 use crate::radios::{Hardware, RadioType};
 use crate::setup::SetupEdit;
 use crate::special_function::Module;
-use crate::storage::{read_settled, replace};
+use crate::storage::{is_blank, read_settled, replace};
 
 /// Where the radio itself puts the models that it deletes.
 const DELETED: &str = "DELETED";
@@ -183,11 +183,12 @@ impl Card {
     }
 
     /// The file with the checklist that the radio shows for a model, if there is
-    /// one.
+    /// one with anything in it.
     pub fn checklist(&self, file: &str) -> Result<Option<PathBuf>, Error> {
         let path = self.model_path(file)?;
         let bytes = fs::read(&path).map_err(|e| Error::io(&path, e))?;
-        find_checklist(&path, &Model::from_bytes(&path, bytes).name())
+        let shown = find_checklist(&path, &Model::from_bytes(&path, bytes).name())?;
+        Ok(shown.filter(|path| !fs::read(path).is_ok_and(|text| is_blank(&text))))
     }
 
     /// Those of [`model_files`](Card::model_files) that the radio takes for
