@@ -13,7 +13,8 @@ use crate::content::{Block, Cell, Drawing, Fact, Report, Section, Table, curve_l
 use crate::picture::Picture;
 use crate::text::is_number;
 
-const LOOK: &str = include_str!("web/look.css");
+/// The app's style sheet, with help for changing it.
+pub const LOOK: &str = include_str!("web/look.css");
 
 /// Text for between two tags or in an attribute with double quotes. Names come
 /// from files, so nothing in them may become a part of the page.

@@ -12,7 +12,7 @@ Development has just started. The app can already:
 - make a new transmitter without a card, with your stick mode, channel order and internal module
 - show the mixes of any model on the card. Choosing one here doesn't change which one is selected on the radio
 - choose which model the radio starts with
-- save a model or the radio's settings as a PDF report, or print it
+- look at a report of a model or of the radio's settings, choose its look and sections, and print it or save it as a PDF or a web page
 - open `.etx` files, change the models and settings in them, and make new ones from a card
 - write the models and settings of an `.etx` file to a radio's card, after showing what changes there
 - compare two models, also from two cards or different radios, and see each setting that differs

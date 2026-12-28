@@ -28,6 +28,7 @@ pub use crate::model::model_report;
 pub use crate::picture::{Picture, PictureError};
 pub use crate::preview::{PageImage, Preview, SectionPlace};
 pub use crate::radio::radio_report;
+pub use crate::web::LOOK;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
