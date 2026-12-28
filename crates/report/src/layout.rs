@@ -4,8 +4,9 @@
 
 use tx_workshop_model::CustomCurve;
 
-use crate::Paper;
-use crate::content::{Block, Cell, Drawing, Fact, Report, Row, Table};
+use crate::choices::{Choices, Colour};
+use crate::content::{Block, Cell, Drawing, Fact, Report, Row, Table, curve_line};
+use crate::picture::Picture;
 use crate::text::{ASCENT, Fonts, LINE, Shaped, Weight, is_number};
 
 /// The page's empty edges, in points. A point is 1/72 of an inch.
@@ -31,17 +32,18 @@ const TOGETHER: f32 = 240.;
 const SMALL_TABLE: f32 = 130.;
 /// How much smaller a table can be if its words don't fit otherwise.
 const TABLE_SIZES: [f32; 3] = [1., 0.9, 0.8];
+/// The most lines of a column's title.
+const HEADER_LINES: usize = 6;
+/// The most space for the model's picture, which has the shape of the radio's own
+/// ones.
+const PICTURE: (f32, f32) = (132., 78.);
 /// Titles of settings up to this width stay on one line.
 const SHORT_LABEL: f32 = 75.;
 
 const BLACK: Colour = Colour(0x1F, 0x29, 0x33);
 const GREY: Colour = Colour(0x61, 0x6E, 0x7C);
-const BLUE: Colour = Colour(0x1D, 0x4E, 0x89);
 const GROUND: Colour = Colour(0xEE, 0xF1, 0xF5);
 const RULE: Colour = Colour(0xD3, 0xD9, 0xE0);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Colour(pub u8, pub u8, pub u8);
 
 /// Something to draw. Places are in points from the top left corner.
 #[derive(Clone, Debug)]
@@ -72,12 +74,22 @@ pub enum Mark {
         radius: f32,
         colour: Colour,
     },
+    Picture {
+        picture: Picture,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    },
 }
 
 impl Mark {
     fn moved(mut self, across: f32, down: f32) -> Mark {
         match &mut self {
-            Mark::Text { x, y, .. } | Mark::Box { x, y, .. } | Mark::Dot { x, y, .. } => {
+            Mark::Text { x, y, .. }
+            | Mark::Box { x, y, .. }
+            | Mark::Dot { x, y, .. }
+            | Mark::Picture { x, y, .. } => {
                 *x += across;
                 *y += down;
             }
@@ -87,6 +99,35 @@ impl Mark {
                     *y += down;
                 }
             }
+        }
+        self
+    }
+
+    fn scaled(mut self, scale: f32) -> Mark {
+        let (places, sizes): (Vec<&mut f32>, Vec<&mut f32>) = match &mut self {
+            Mark::Text { x, y, size, .. } => (vec![x, y], vec![size]),
+            Mark::Box {
+                x,
+                y,
+                width,
+                height,
+                ..
+            }
+            | Mark::Picture {
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => (vec![x, y], vec![width, height]),
+            Mark::Line { points, width, .. } => {
+                let places = points.iter_mut().flat_map(|(x, y)| [x, y]);
+                (places.collect(), vec![width])
+            }
+            Mark::Dot { x, y, radius, .. } => (vec![x, y], vec![radius]),
+        };
+        for own in places.into_iter().chain(sizes) {
+            *own *= scale;
         }
         self
     }
@@ -126,10 +167,14 @@ struct Strip {
     bookmark: Option<String>,
 }
 
-pub fn lay_out(report: &Report, paper: Paper, fonts: &mut Fonts) -> Layout {
-    let (width, height) = paper.size();
+pub fn lay_out(report: &Report, choices: &Choices, fonts: &mut Fonts) -> Layout {
+    let (width, height) = choices.paper.size();
+    // Everything is put on a page of another size, which is then made to fit.
+    let scale = choices.text_size.scale();
+    let (width, height) = (width / scale, height / scale);
     let mut maker = Maker {
         fonts,
+        colour: choices.colour,
         width: width - 2. * SIDE,
         height: height - TOP - BOTTOM,
         strips: Vec::new(),
@@ -167,10 +212,34 @@ pub fn lay_out(report: &Report, paper: Paper, fonts: &mut Fonts) -> Layout {
     };
     layout.fill(strips, &headers);
     layout.footers(report, fonts);
-    layout
+    let layout = layout.scaled(scale);
+    let (width, height) = choices.paper.size();
+    // Without what scaling twice adds.
+    Layout {
+        width,
+        height,
+        ..layout
+    }
 }
 
 impl Layout {
+    fn scaled(self, scale: f32) -> Layout {
+        let pages = self.pages.into_iter().map(|marks| {
+            let marks = marks.into_iter();
+            marks.map(|mark| mark.scaled(scale)).collect()
+        });
+        let bookmarks = self.bookmarks.into_iter().map(|bookmark| Bookmark {
+            y: bookmark.y * scale,
+            ..bookmark
+        });
+        Layout {
+            width: self.width * scale,
+            height: self.height * scale,
+            pages: pages.collect(),
+            bookmarks: bookmarks.collect(),
+        }
+    }
+
     /// Puts strips below each other, and goes on on a new page when one is full.
     fn fill(&mut self, strips: Vec<Strip>, headers: &[Strip]) {
         let bottom = self.height - BOTTOM;
@@ -219,7 +288,8 @@ impl Layout {
     fn footers(&mut self, report: &Report, fonts: &mut Fonts) {
         let count = self.pages.len();
         let y = self.height - FOOTER;
-        let left = report.full_title(" · ");
+        // More than this is never on one line.
+        let left: String = report.full_title(" · ").chars().take(300).collect();
         for (place, page) in self.pages.iter_mut().enumerate() {
             page.push(Mark::Box {
                 x: SIDE,
@@ -296,6 +366,8 @@ const HEADER: Style = Style {
 
 struct Maker<'a> {
     fonts: &'a mut Fonts,
+    /// Of titles and curves.
+    colour: Colour,
     /// Of the page without its edges.
     width: f32,
     height: f32,
@@ -363,22 +435,51 @@ impl Maker<'_> {
             weight: Weight::Regular,
             colour: GREY,
         };
+        let picture = report.picture.as_ref().map(|picture| {
+            let (width, height) = picture.size_within(PICTURE.0, PICTURE.1);
+            let picture = picture.clone();
+            let (x, y) = (self.width - width, 0.);
+            Mark::Picture {
+                picture,
+                x,
+                y,
+                width,
+                height,
+            }
+        });
+        // The rest is beside it.
+        let whole = self.width;
+        if let Some(Mark::Picture { width, .. }) = picture {
+            self.width -= width + 2. * GAP;
+        }
         if !report.title.is_empty() {
             let strip = self.text(&report.title, title, 0.);
-            self.strips.push(strip);
+            self.tall(strip);
         }
         if !report.subtitle.is_empty() {
             let strip = self.text(&report.subtitle, subtitle, 0.);
             self.strips.push(strip);
         }
         self.facts("", &report.facts, 8.);
+        self.width = whole;
+        if let Some(Mark::Picture { height, .. }) = picture {
+            let high = |strip: &Strip| strip.space + strip.height;
+            let missing = height - self.strips.iter().map(high).sum::<f32>();
+            self.strips.push(Strip {
+                height: missing.max(0.),
+                ..Strip::default()
+            });
+        }
+        if let Some(first) = self.strips.first_mut() {
+            first.marks.extend(picture);
+        }
     }
 
     fn section(&mut self, title: &str) {
         let style = Style {
             size: 13.,
             weight: Weight::Bold,
-            colour: BLUE,
+            colour: self.colour,
         };
         let mut strip = self.text(title, style, 20.);
         strip.marks.push(Mark::Box {
@@ -386,7 +487,7 @@ impl Maker<'_> {
             y: strip.height + 2.,
             width: self.width,
             height: 0.8,
-            colour: BLUE,
+            colour: self.colour,
         });
         strip.height += 6.;
         strip.stays_with_next = true;
@@ -496,9 +597,10 @@ impl Maker<'_> {
                 marks,
                 first: first_on_page,
                 first_height: title + 2. * PADDING,
-                // The last line of a long group doesn't stand alone.
+                // The last line of a long group doesn't stand alone, and neither
+                // does a part of the title.
                 stays_with_next: place + 1 < count
-                    && (count < 8 || place == 0 || place + 2 == count),
+                    && (count < 8 || place < titles.len() || place + 2 == count),
                 ..Strip::default()
             });
         }
@@ -539,13 +641,17 @@ impl Maker<'_> {
         for mark in marks {
             let top = match &mark {
                 Mark::Text { y, size, .. } => y - size * ASCENT,
-                Mark::Box { y, .. } | Mark::Dot { y, .. } => *y,
+                Mark::Box { y, .. } | Mark::Dot { y, .. } | Mark::Picture { y, .. } => *y,
                 Mark::Line { points, .. } => points.first().map_or(0., |point| point.1),
             };
             let place = ((top / step).max(0.) as usize).min(pieces - 1);
-            parts[place]
-                .marks
-                .push(mark.moved(0., -step * place as f32));
+            let part = &mut parts[place];
+            let mark = mark.moved(0., -step * place as f32);
+            // The last line of a piece can end a little below it.
+            if let Mark::Text { y, size, .. } = &mark {
+                part.height = part.height.max(y + size * (LINE - ASCENT));
+            }
+            part.marks.push(mark);
         }
         parts[0].space = space;
         parts[0].first = first;
@@ -675,7 +781,13 @@ impl Maker<'_> {
         for (title, (x, width)) in table.columns.iter().zip(starts.iter().zip(&widths)) {
             let style = HEADER.scaled(scale);
             let gap = GAP * scale;
-            let lines = self.wrap(title, style, width - gap);
+            let mut lines = self.wrap(title, style, width - gap);
+            // It is on every page. Only names of flight modes can be too long, and
+            // those are in their own table too.
+            if lines.len() > HEADER_LINES {
+                lines.truncate(HEADER_LINES);
+                lines[HEADER_LINES - 1] = "…".into();
+            }
             let high = self.lines(&lines, style, (x + gap / 2., PADDING + 0.5), &mut marks);
             height = height.max(high);
         }
@@ -800,7 +912,7 @@ impl Maker<'_> {
             marks.append(&mut titles);
             for (column, drawing) in row.iter().enumerate() {
                 let x = (width + BETWEEN) * column as f32;
-                draw_curve(&drawing.curve, (x, below), width, &mut marks);
+                draw_curve(&drawing.curve, (x, below), width, self.colour, &mut marks);
                 let mut y = below + width + 4.;
                 for note in &drawing.notes {
                     let style = Style {
@@ -842,9 +954,13 @@ fn limited(wide: &[f32], narrow: &[f32], room: f32) -> Vec<f32> {
 }
 
 /// A curve from -100% to 100% in both directions.
-fn draw_curve(curve: &CustomCurve, (left, top): (f32, f32), size: f32, marks: &mut Vec<Mark>) {
-    /// Pieces that make a rounded line between two points.
-    const PIECES: u32 = 12;
+fn draw_curve(
+    curve: &CustomCurve,
+    (left, top): (f32, f32),
+    size: f32,
+    own: Colour,
+    marks: &mut Vec<Mark>,
+) {
     const INSIDE: f32 = 5.;
     let place = |(across, up): (f64, f64)| {
         let part = |percent: f64| (percent.clamp(-100., 100.) as f32 / 100. + 1.) / 2.;
@@ -864,30 +980,15 @@ fn draw_curve(curve: &CustomCurve, (left, top): (f32, f32), size: f32, marks: &m
         line(vec![place((-100., part)), place((100., part))], width, RULE);
         line(vec![place((part, -100.)), place((part, 100.))], width, RULE);
     }
-    let points = curve.heights.iter().enumerate();
-    let points: Vec<_> = points
-        .map(|(point, height)| (curve.position(point), f64::from(*height)))
-        .collect();
-    let mut path: Vec<(f64, f64)> = Vec::new();
-    for (across, up) in &points {
-        if let Some((from, _)) = path.last().copied()
-            && curve.smooth
-        {
-            path.extend((1..PIECES).map(|piece| {
-                let between = from + (across - from) * f64::from(piece) / f64::from(PIECES);
-                (between, curve.height_at(between))
-            }));
-        }
-        path.push((*across, *up));
-    }
-    line(path.into_iter().map(place).collect(), 1.4, BLUE);
+    let (points, path) = curve_line(curve);
+    line(path.into_iter().map(place).collect(), 1.4, own);
     marks.extend(points.into_iter().map(|point| {
         let (x, y) = place(point);
         Mark::Dot {
             x,
             y,
             radius: 1.9,
-            colour: BLUE,
+            colour: own,
         }
     }));
 }
@@ -895,6 +996,7 @@ fn draw_curve(curve: &CustomCurve, (left, top): (f32, f32), size: f32, marks: &m
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::choices::{Paper, TextSize};
     use crate::content::Section;
 
     fn words(marks: &[Mark]) -> Vec<String> {
@@ -910,17 +1012,30 @@ mod tests {
     /// Lays out one section, and checks that nothing is over an edge or on top of
     /// the footer.
     fn pages(blocks: Vec<Block>, paper: Paper) -> Vec<Vec<Mark>> {
+        let choices = Choices {
+            paper,
+            ..Choices::default()
+        };
+        pages_with(blocks, &choices)
+    }
+
+    fn pages_with(blocks: Vec<Block>, choices: &Choices) -> Vec<Vec<Mark>> {
         let report = Report {
             title: "A model with a name that is much longer than a radio allows".repeat(3),
             subtitle: "Model settings".into(),
             facts: vec![Fact::new("Radio", "Jumper T15")],
+            picture: Some(Picture::blank(192, 114)),
             sections: vec![Section {
                 title: "Part".into(),
                 blocks,
             }],
         };
-        let layout = lay_out(&report, paper, &mut Fonts::new(false));
-        let (right, bottom) = (layout.width - SIDE + 0.1, layout.height - BOTTOM + 0.1);
+        let layout = lay_out(&report, choices, &mut Fonts::new(false));
+        let (width, height) = choices.paper.size();
+        assert_eq!((layout.width, layout.height), (width, height));
+        let [side, top_edge, bottom] =
+            [SIDE, TOP, BOTTOM].map(|own| own * choices.text_size.scale());
+        let (right, bottom) = (width - side + 0.1, height - bottom + 0.1);
         let count = layout.pages.len();
         let mut pages = Vec::new();
         for (place, page) in layout.pages.into_iter().enumerate() {
@@ -943,6 +1058,13 @@ mod tests {
                         width,
                         height,
                         ..
+                    }
+                    | Mark::Picture {
+                        x,
+                        y,
+                        width,
+                        height,
+                        ..
                     } => (*x, x + width, *y, y + height),
                     Mark::Dot { x, y, radius, .. } => (*x, x + radius, *y, y + radius),
                     Mark::Line { points, .. } => {
@@ -951,11 +1073,11 @@ mod tests {
                     }
                 };
                 assert!(
-                    left >= SIDE - 0.1 && end <= right,
+                    left >= side - 0.1 && end <= right,
                     "{left} to {end}: {mark:?}"
                 );
                 assert!(
-                    top >= TOP - 0.1 && low <= bottom,
+                    top >= top_edge - 0.1 && low <= bottom,
                     "{top} to {low}: {mark:?}"
                 );
             }
@@ -1029,6 +1151,23 @@ mod tests {
     }
 
     #[test]
+    fn long_titles_go_on_on_the_next_page() {
+        // Took minutes when each line measured all that was left.
+        let title = "Ab".repeat(20_000);
+        let report = Report {
+            title: title.clone(),
+            ..Report::default()
+        };
+        let layout = lay_out(&report, &Choices::default(), &mut Fonts::new(false));
+        let lines = layout.pages.iter().flat_map(|page| {
+            // Without the footer.
+            words(&page[..page.len() - 3])
+        });
+        assert!(lines.collect::<String>() == title);
+        assert!(layout.pages.len() > 10);
+    }
+
+    #[test]
     fn everything_fits_even_if_it_is_very_long() {
         let long = "Elevator to flaps, and a_word_that_is_longer_than_a_line. ".repeat(400);
         let short = Fact::new("Weight", "100%");
@@ -1037,44 +1176,62 @@ mod tests {
             name: long.clone(),
             ..cell("CH1")
         };
-        let pages = pages(
-            vec![
-                Block::Note(long.clone()),
-                Block::Facts {
-                    title: "A long title ".repeat(20),
-                    facts: vec![
-                        short.clone(),
-                        Fact::new("Long", &long),
-                        short.clone(),
-                        Fact::new(&long[..300], "A title that is too long"),
-                        short,
-                    ],
-                },
-                Block::Table(Table {
-                    title: String::new(),
-                    columns: vec![String::new(); 30],
-                    rows: vec![Row {
-                        cells: vec![cell("abcdefghijkl"); 30],
+        // A flight mode's name, which goes above a column.
+        let mode = "Thermal and landing ".repeat(150);
+        let blocks = vec![
+            Block::Note(long.clone()),
+            Block::Facts {
+                title: "A long title ".repeat(20),
+                facts: vec![
+                    short.clone(),
+                    Fact::new("Long", &long),
+                    short.clone(),
+                    Fact::new(&long[..300], "A title that is too long"),
+                    short,
+                ],
+            },
+            Block::Table(Table {
+                title: String::new(),
+                columns: vec![String::new(); 30],
+                rows: vec![Row {
+                    cells: vec![cell("abcdefghijkl"); 30],
+                    continues: false,
+                }],
+            }),
+            Block::Table(Table {
+                title: String::new(),
+                columns: vec!["First".into(), "Second".into(), "Third".into()],
+                rows: vec![Row {
+                    cells: vec![named, cell(&long), cell("100%")],
+                    continues: false,
+                }],
+            }),
+            Block::Table(Table {
+                title: String::new(),
+                columns: vec!["Variable".into(), mode.clone(), mode.clone()],
+                rows: vec![
+                    Row {
+                        cells: vec![cell("GV1"), cell(&long), cell("100%")],
                         continues: false,
-                    }],
-                }),
-                Block::Table(Table {
-                    title: String::new(),
-                    columns: vec!["First".into(), "Second".into(), "Third".into()],
-                    rows: vec![Row {
-                        cells: vec![named, cell(&long), cell("100%")],
-                        continues: false,
-                    }],
-                }),
-            ],
-            Paper::Letter,
-        );
-        // Nothing got lost.
-        let words = pages.iter().flat_map(|page| words(page));
-        let count = words
-            .map(|text| text.matches("flaps").count())
-            .sum::<usize>();
-        assert_eq!(count, 400 * 4 + long[..300].matches("flaps").count());
+                    };
+                    2
+                ],
+            }),
+        ];
+        for text_size in TextSize::ALL {
+            let choices = Choices {
+                paper: Paper::Letter,
+                text_size,
+                ..Choices::default()
+            };
+            let pages = pages_with(blocks.clone(), &choices);
+            // Nothing got lost.
+            let words = pages.iter().flat_map(|page| words(page));
+            let count = words
+                .map(|text| text.matches("flaps").count())
+                .sum::<usize>();
+            assert_eq!(count, 400 * 6 + long[..300].matches("flaps").count());
+        }
     }
 
     /// Whether two texts are on top of each other.
@@ -1098,6 +1255,75 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_picture_is_beside_the_title() {
+        let first = |report: &Report| {
+            let choices = Choices::default();
+            lay_out(report, &choices, &mut Fonts::new(false))
+                .pages
+                .remove(0)
+        };
+        let section = Section {
+            title: "Part".into(),
+            blocks: Vec::new(),
+        };
+        // Usual ones, tiny and huge ones, and strange shapes.
+        for (width, height) in [
+            (192, 114),
+            (64, 32),
+            (1, 1),
+            (1000, 562),
+            (1000, 1),
+            (1, 1000),
+        ] {
+            for title in ["", "Glider", &"A long name ".repeat(12)] {
+                let report = Report {
+                    title: title.into(),
+                    facts: vec![Fact::new("Radio", "Jumper T15"); 5],
+                    picture: Some(Picture::blank(width, height)),
+                    sections: vec![section.clone()],
+                    ..Report::default()
+                };
+                let page = first(&report);
+                check_overlaps(std::slice::from_ref(&page));
+                let pictures = page.iter().filter_map(|mark| match mark {
+                    Mark::Picture {
+                        x,
+                        y,
+                        width,
+                        height,
+                        ..
+                    } => Some((*x, *y, x + width, y + height)),
+                    _ => None,
+                });
+                let [(left, top, right, low)] = pictures.collect::<Vec<_>>()[..] else {
+                    panic!("{page:?}");
+                };
+                assert_eq!(top, TOP);
+                assert!((right - (595.28 - SIDE)).abs() < 0.01, "{right}");
+                assert!(right - left <= PICTURE.0 + 0.01 && low - top <= PICTURE.1 + 0.01);
+                assert!(right > left && low > top);
+                for mark in &page {
+                    if let Mark::Text {
+                        text, x, y, size, ..
+                    } = mark
+                    {
+                        let is_beside = x + text.width * size < left;
+                        assert!(is_beside || y - size > low, "{mark:?}");
+                    }
+                }
+            }
+        }
+        // Without one, the rest has the whole width.
+        let mut report = Report {
+            title: "A long name ".repeat(12),
+            ..Report::default()
+        };
+        let lines = first(&report).len();
+        report.picture = Some(Picture::blank(192, 114));
+        assert!(first(&report).len() > lines + 1);
     }
 
     #[test]

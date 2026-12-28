@@ -11,8 +11,9 @@ publish.workspace = true
 fontdb = "0.24"
 harfrust = "0.12"
 jiff.workspace = true
-# Without the features for pictures and for text that isn't laid out.
-krilla = { version = "0.8", default-features = false }
+image = { workspace = true, features = ["bmp", "jpeg", "png"] }
+# Without the feature for text that isn't laid out.
+krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
 thiserror = "2"
 ttf-parser = "0.25"
 tx-workshop-describe.workspace = true

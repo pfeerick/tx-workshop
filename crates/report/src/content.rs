@@ -4,6 +4,8 @@
 
 use tx_workshop_model::CustomCurve;
 
+use crate::picture::Picture;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
     /// The model's name, for example.
@@ -12,6 +14,8 @@ pub struct Report {
     pub subtitle: String,
     /// Where it comes from, such as the radio and the file.
     pub facts: Vec<Fact>,
+    /// Beside these, if there is one.
+    pub picture: Option<Picture>,
     pub sections: Vec<Section>,
 }
 
@@ -88,6 +92,31 @@ pub struct Drawing {
     pub title: Cell,
     pub curve: CustomCurve,
     pub notes: Vec<String>,
+}
+
+/// A curve's points, and the line through them. Both are in percent, from left to
+/// right.
+#[expect(clippy::type_complexity)]
+pub fn curve_line(curve: &CustomCurve) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
+    /// Pieces that make a rounded line between two points.
+    const PIECES: u32 = 12;
+    let points = curve.heights.iter().enumerate();
+    let points: Vec<_> = points
+        .map(|(point, height)| (curve.position(point), f64::from(*height)))
+        .collect();
+    let mut line: Vec<(f64, f64)> = Vec::new();
+    for (across, up) in &points {
+        if let Some((from, _)) = line.last().copied()
+            && curve.smooth
+        {
+            line.extend((1..PIECES).map(|piece| {
+                let between = from + (across - from) * f64::from(piece) / f64::from(PIECES);
+                (between, curve.height_at(between))
+            }));
+        }
+        line.push((*across, *up));
+    }
+    (points, line)
 }
 
 impl Section {

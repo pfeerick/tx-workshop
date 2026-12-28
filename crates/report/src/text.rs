@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use harfrust::{Direction, FontRef, ShapeOptions, ShaperData, UnicodeBuffer};
-use krilla::text::{Font, GlyphId, KrillaGlyph};
+use krilla::text::{Font, Glyph as _, GlyphId, KrillaGlyph};
 use unicode_bidi::{Level, ParagraphBidiInfo};
 
 const REGULAR: &[u8] = include_bytes!("../fonts/IBMPlexSans-Regular.ttf");
@@ -19,6 +19,9 @@ pub const LINE: f32 = 1.3;
 
 /// Longer ones are names or versions rather than numbers.
 const LONGEST_NUMBER: usize = 9;
+/// In letters. Even narrow ones don't fit on a line then, so that long texts
+/// don't have to be measured again for each line.
+const LONGEST_LINE: usize = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Weight {
@@ -43,11 +46,27 @@ pub struct Run {
     /// In parts of the text's size.
     pub glyphs: Vec<KrillaGlyph>,
     pub width: f32,
+    /// Whether the font has any of it in colours. The pages have it in the colour
+    /// of the text around it.
+    pub has_colours: bool,
+}
+
+/// A part of a letter's outline, which goes on from where the one before it ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Move((f32, f32)),
+    Line((f32, f32)),
+    /// By way of one or two other points.
+    Quad((f32, f32), (f32, f32)),
+    Cubic((f32, f32), (f32, f32), (f32, f32)),
+    Close,
 }
 
 type Bytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
 struct Face {
+    /// `None` for the app's own.
+    id: Option<fontdb::ID>,
     bytes: Bytes,
     index: u32,
     shaper: ShaperData,
@@ -56,10 +75,11 @@ struct Face {
 }
 
 impl Face {
-    fn new(bytes: Bytes, index: u32) -> Option<Face> {
+    fn new(id: Option<fontdb::ID>, bytes: Bytes, index: u32) -> Option<Face> {
         let font = Font::new(bytes.clone().into(), index)?;
         let shaper = ShaperData::new(&FontRef::from_index((*bytes).as_ref(), index).ok()?);
         Some(Face {
+            id,
             units: font.units_per_em(),
             bytes,
             index,
@@ -82,6 +102,7 @@ impl Face {
             text: text.to_owned(),
             glyphs: Vec::new(),
             width: 0.,
+            has_colours: false,
         };
         // It could be read before.
         let Ok(font) = FontRef::from_index(self.data(), self.index) else {
@@ -117,7 +138,53 @@ impl Face {
                 None,
             ));
         }
+        // The app's own fonts have none.
+        run.has_colours = self.id.is_some()
+            && ttf_parser::Face::parse(self.data(), self.index).is_ok_and(|face| {
+                let ids = infos
+                    .iter()
+                    .filter_map(|info| info.glyph_id.try_into().ok());
+                ids.map(ttf_parser::GlyphId)
+                    .any(|glyph| has_colours(&face, glyph))
+            });
         run
+    }
+}
+
+struct Outline {
+    start: (f32, f32),
+    unit: f32,
+    steps: Vec<Step>,
+}
+
+impl Outline {
+    /// A font's heights go up.
+    fn place(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.start.0 + x * self.unit, self.start.1 - y * self.unit)
+    }
+}
+
+impl ttf_parser::OutlineBuilder for Outline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.steps.push(Step::Move(self.place(x, y)));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.steps.push(Step::Line(self.place(x, y)));
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        let step = Step::Quad(self.place(x1, y1), self.place(x, y));
+        self.steps.push(step);
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let step = Step::Cubic(self.place(x1, y1), self.place(x2, y2), self.place(x, y));
+        self.steps.push(step);
+    }
+
+    fn close(&mut self) {
+        self.steps.push(Step::Close);
     }
 }
 
@@ -142,6 +209,19 @@ fn can_draw(bytes: &[u8], index: u32, letter: char) -> bool {
     (face.glyph_index(letter)).is_some_and(|glyph| {
         letter.is_whitespace() || face.outline_glyph(glyph, &mut Nothing).is_some()
     })
+}
+
+/// Whether a letter has layers of colours or a picture besides its outline.
+fn has_colours(face: &ttf_parser::Face, glyph: ttf_parser::GlyphId) -> bool {
+    face.is_color_glyph(glyph)
+        || face.glyph_svg_image(glyph).is_some()
+        || face.glyph_raster_image(glyph, u16::MAX).is_some()
+}
+
+/// The same for a letter that a font has.
+fn has_letter_in_colours(bytes: &[u8], index: u32, letter: char) -> bool {
+    ttf_parser::Face::parse(bytes, index)
+        .is_ok_and(|face| (face.glyph_index(letter)).is_some_and(|glyph| has_colours(&face, glyph)))
 }
 
 /// Whether a font allows a document to have the part of it that it uses.
@@ -174,6 +254,8 @@ pub struct Fonts {
     /// `None` until a letter needs it.
     computer: Option<fontdb::Database>,
     uses_computer: bool,
+    /// Those of the computer's that can't be used.
+    left_out: Vec<fontdb::ID>,
     /// Which font to take, by its place in `faces`.
     found: HashMap<(Weight, char), usize>,
     widths: HashMap<(Weight, String), f32>,
@@ -181,18 +263,56 @@ pub struct Fonts {
 
 impl Fonts {
     pub fn new(uses_computer: bool) -> Fonts {
-        let own = [REGULAR, BOLD].map(|bytes| Face::new(Arc::new(bytes), 0));
+        let own = [REGULAR, BOLD].map(|bytes| Face::new(None, Arc::new(bytes), 0));
         Fonts {
             faces: own.into_iter().flatten().collect(),
             computer: None,
             uses_computer,
+            left_out: Vec::new(),
             found: HashMap::new(),
             widths: HashMap::new(),
         }
     }
 
+    /// Doesn't use a font of the computer any more. What was shaped before has to
+    /// be shaped again. `false` if it is none of them.
+    pub fn leave_out(&mut self, font: &Font) -> bool {
+        let face = self.faces.iter().find(|face| face.font == *font);
+        let Some(id) = face.and_then(|face| face.id) else {
+            return false;
+        };
+        self.left_out.push(id);
+        self.faces.retain(|face| face.id.is_none());
+        self.found.clear();
+        self.widths.clear();
+        true
+    }
+
     pub fn font(&self, run: &Run) -> &Font {
         &self.faces[run.face].font
+    }
+
+    /// The shapes of a run's letters on a page, if the run starts at `start`.
+    pub fn outlines(&self, run: &Run, size: f32, start: (f32, f32)) -> Vec<Vec<Step>> {
+        let face = &self.faces[run.face];
+        let Ok(face) = ttf_parser::Face::parse(face.data(), face.index) else {
+            return Vec::new();
+        };
+        let unit = size / f32::from(face.units_per_em());
+        let (mut across, y) = start;
+        let glyphs = run.glyphs.iter().map(|glyph| {
+            let mut outline = Outline {
+                start: (across + glyph.x_offset(size), y - glyph.y_offset(size)),
+                unit,
+                steps: Vec::new(),
+            };
+            across += glyph.x_advance(size);
+            if let Ok(id) = u16::try_from(glyph.glyph_id().to_u32()) {
+                face.outline_glyph(ttf_parser::GlyphId(id), &mut outline);
+            }
+            outline.steps
+        });
+        glyphs.collect()
     }
 
     /// The first font that has this letter, starting with the one for `weight`.
@@ -227,20 +347,35 @@ impl Fonts {
         });
         // Plain ones first.
         let mut faces: Vec<_> = fonts.faces().collect();
+        faces.retain(|face| !self.left_out.contains(&face.id));
         faces.sort_by_key(|face| {
             let is_slanted = face.style != fontdb::Style::Normal;
             let is_wide = face.stretch != fontdb::Stretch::Normal;
             (is_slanted, is_wide, face.weight.0.abs_diff(400))
         });
-        faces.into_iter().find_map(|face| {
+        let mut in_colours = None;
+        let plain = faces.into_iter().find_map(|face| {
             let read = |bytes: &[u8], index: u32| {
                 let is_good = can_draw(bytes, index, letter)
                     && can_embed(bytes, index)
                     && !has_only_placeholders(bytes, index);
-                is_good.then(|| Face::new(Arc::new(bytes.to_vec()), index))
+                let is_plain = !has_letter_in_colours(bytes, index, letter);
+                if !is_good || !(is_plain || in_colours.is_none()) {
+                    return None;
+                }
+                let own = Face::new(Some(face.id), Arc::new(bytes.to_vec()), index);
+                match is_plain {
+                    true => own,
+                    // For when there is no other.
+                    false => {
+                        in_colours = own;
+                        None
+                    }
+                }
             };
-            fonts.with_face_data(face.id, read)??
-        })
+            fonts.with_face_data(face.id, read)?
+        });
+        plain.or(in_colours)
     }
 
     /// Text for one line. Names can have parts that go from right to left.
@@ -326,7 +461,7 @@ impl Fonts {
                     true => word.to_owned(),
                     false => format!("{line} {word}"),
                 };
-                if self.width(&longer, weight) <= width {
+                if self.fits(&longer, weight, width) {
                     line = longer;
                     continue;
                 }
@@ -334,7 +469,7 @@ impl Fonts {
                     lines.push(std::mem::take(&mut line));
                 }
                 let mut rest = word;
-                while self.width(rest, weight) > width {
+                while !self.fits(rest, weight, width) {
                     let end = self.part_of_word(rest, weight, width);
                     if end == rest.len() {
                         break;
@@ -349,6 +484,10 @@ impl Fonts {
         lines
     }
 
+    fn fits(&mut self, line: &str, weight: Weight, width: f32) -> bool {
+        line.chars().nth(LONGEST_LINE).is_none() && self.width(line, weight) <= width
+    }
+
     /// Where to break a word that is too long, preferably after a sign such as
     /// the ones in the names of files.
     fn part_of_word(&mut self, word: &str, weight: Weight, width: f32) -> usize {
@@ -357,7 +496,7 @@ impl Fonts {
             .map(|(at, letter)| at + letter.len_utf8());
         let mut fitting = 0;
         let mut after_sign = 0;
-        for end in ends {
+        for end in ends.take(LONGEST_LINE) {
             // Something has to go on each line.
             if fitting > 0 && self.width(&word[..end], weight) > width {
                 break;
@@ -376,15 +515,132 @@ impl Fonts {
     }
 }
 
+/// Fonts for the tests, instead of what the computer happens to have.
+#[cfg(test)]
+pub mod made_up {
+    use std::collections::BTreeMap;
+
+    use super::{Fonts, REGULAR};
+
+    /// The only letter in them, which the app's own fonts lack.
+    pub const LETTER: char = '\u{5D0}';
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Kind {
+        Plain,
+        /// Can be read and drawn, but not put in a PDF.
+        Damaged,
+        /// Has the letter in red too.
+        Coloured,
+    }
+
+    /// The app's font with other tables.
+    fn font(kind: Kind) -> Vec<u8> {
+        let number = |at: usize| {
+            let bytes = REGULAR[at..at + 4].try_into();
+            u32::from_be_bytes(bytes.expect("four bytes")) as usize
+        };
+        let count = usize::from(REGULAR[5]);
+        let tables = (0..count).map(|place| {
+            let entry = 12 + place * 16;
+            let start = number(entry + 8);
+            let bytes = REGULAR[start..start + number(entry + 12)].to_vec();
+            (REGULAR[entry..entry + 4].to_vec(), bytes)
+        });
+        let mut tables: BTreeMap<Vec<u8>, Vec<u8>> = tables.collect();
+        let glyph = ttf_parser::Face::parse(REGULAR, 0)
+            .ok()
+            .and_then(|face| face.glyph_index('A'))
+            .expect("a glyph")
+            .0
+            .to_be_bytes();
+        let letter = (LETTER as u32).to_be_bytes();
+        let letters = [
+            &[0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12][..],
+            &[0, 12, 0, 0, 0, 0, 0, 28, 0, 0, 0, 0, 0, 0, 0, 1],
+            &letter,
+            &letter,
+            &[0, 0],
+            &glyph,
+        ];
+        tables.insert(b"cmap".to_vec(), letters.concat());
+        for joined in [b"GSUB", b"GPOS", b"GDEF"] {
+            tables.remove(&joined[..]);
+        }
+        match kind {
+            Kind::Plain => {}
+            Kind::Damaged => {
+                let widths = tables.get_mut(&b"hmtx"[..]).expect("widths");
+                widths.truncate(4);
+            }
+            Kind::Coloured => {
+                let layers = [
+                    &[0, 0, 0, 1, 0, 0, 0, 14, 0, 0, 0, 20, 0, 1][..],
+                    &glyph,
+                    &[0, 0, 0, 1],
+                    &glyph,
+                    &[0, 0],
+                ];
+                tables.insert(b"COLR".to_vec(), layers.concat());
+                let red = [0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 14, 0, 0, 0, 0, 0xFF, 0xFF];
+                tables.insert(b"CPAL".to_vec(), red.to_vec());
+            }
+        }
+        let mut file = REGULAR[..4].to_vec();
+        file.extend((tables.len() as u16).to_be_bytes());
+        file.extend([0; 6]);
+        let mut start = 12 + tables.len() * 16;
+        for (name, bytes) in &tables {
+            file.extend(name);
+            file.extend([0; 4]);
+            for number in [start, bytes.len()] {
+                file.extend((number as u32).to_be_bytes());
+            }
+            start += bytes.len().next_multiple_of(4);
+        }
+        for bytes in tables.values() {
+            file.extend(bytes);
+            file.resize(file.len().next_multiple_of(4), 0);
+        }
+        file
+    }
+
+    /// As on a computer that has only these.
+    pub fn fonts(kinds: &[Kind]) -> Fonts {
+        let mut computer = fontdb::Database::new();
+        for kind in kinds {
+            computer.load_font_data(font(*kind));
+        }
+        assert_eq!(computer.len(), kinds.len());
+        Fonts {
+            computer: Some(computer),
+            ..Fonts::new(true)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn takes_a_letter_in_colours_only_if_there_is_no_other() {
+        use made_up::{Kind, LETTER};
+        let has_colours = |kinds: &[Kind]| {
+            let shaped = made_up::fonts(kinds).shape(&LETTER.to_string(), Weight::Regular);
+            assert_eq!(shaped.runs[0].face, 2);
+            shaped.runs[0].has_colours
+        };
+        assert!(has_colours(&[Kind::Coloured]));
+        assert!(!has_colours(&[Kind::Coloured, Kind::Plain]));
+        assert!(!has_colours(&[Kind::Plain, Kind::Coloured]));
+    }
+
+    #[test]
     fn has_the_signs_that_reports_use() {
         let fonts = Fonts::new(false);
         for face in &fonts.faces {
-            for letter in "Aé ↑↓→Δ≥≤µ“”’–—×|·•°±äÄñßøčŻЖяΩ²~!<>#%&".chars()
+            for letter in "Aé ↑↓→Δ≥≤µ“”’…–—×|·•°±äÄñßøčŻЖяΩ²~!<>#%&".chars()
             {
                 assert!(face.has(letter), "{letter}");
             }
