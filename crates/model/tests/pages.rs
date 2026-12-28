@@ -37,6 +37,30 @@ fn shows_and_hides_pages() {
     assert_eq!(model.changed_parts(), [Part::Pages]);
 }
 
+/// The simulated T15 and GX12 read it like this (2026-12-28).
+#[test]
+fn an_older_setting_switches_global_functions_off() {
+    for newer in ["", "radioGFDisabled: ON\n", "radioGFDisabled: GLOBAL\n"] {
+        let text = format!("semver: 2.8.0\nnoGlobalFunctions: 1\n{newer}");
+        let mut model = model(&text);
+        assert_eq!(model.page(Page::GlobalFunctions), PageChoice::Hide);
+        assert_eq!(model.page(Page::Trainer), PageChoice::Radio);
+        model
+            .set_page(Page::GlobalFunctions, PageChoice::Hide)
+            .unwrap();
+        assert!(!model.has_changes());
+        model
+            .set_page(Page::GlobalFunctions, PageChoice::Show)
+            .unwrap();
+        assert_eq!(model.page(Page::GlobalFunctions), PageChoice::Show);
+        let expected = "semver: 2.8.0\nnoGlobalFunctions: 0\nradioGFDisabled: ON\n";
+        assert_eq!(model.to_bytes(), expected.as_bytes());
+        assert_eq!(model.changed_parts(), [Part::Pages]);
+    }
+    let model = model("noGlobalFunctions: 0\nradioGFDisabled: GLOBAL\n");
+    assert_eq!(model.page(Page::GlobalFunctions), PageChoice::Radio);
+}
+
 #[test]
 fn the_radio_rewriting_an_older_file_is_no_change() {
     let saved = MODEL.replace("modelGVDisabled: 1", "modelGVDisabled: GLOBAL");

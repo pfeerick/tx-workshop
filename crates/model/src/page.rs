@@ -3,6 +3,7 @@
 //! Which pages the radio's menus show for a model.
 
 use crate::codes::codes;
+use crate::item::normal_number;
 use crate::radios::RadioType;
 use crate::section::SectionKind;
 
@@ -22,6 +23,9 @@ pub(crate) const SCRIPTS: SectionKind = SectionKind::value("modelCustomScriptsDi
 pub(crate) const TELEMETRY: SectionKind = SectionKind::value("modelTelemetryDisabled", normal);
 pub(crate) const THEMES: SectionKind = SectionKind::value("radioThemesDisabled", normal);
 pub(crate) const GLOBAL_FUNCTIONS: SectionKind = SectionKind::value("radioGFDisabled", normal);
+/// Older files have `1` here for [`GLOBAL_FUNCTIONS`] `OFF`.
+pub(crate) const NO_GLOBAL_FUNCTIONS: SectionKind =
+    SectionKind::value("noGlobalFunctions", |_, text| normal_number(text));
 pub(crate) const TRAINER: SectionKind = SectionKind::value("radioTrainerDisabled", normal);
 
 /// A page that a model can show or hide.

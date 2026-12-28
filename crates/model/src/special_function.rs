@@ -374,6 +374,11 @@ impl Action {
                     ("IncDec", number) => Adjustment::Step(number.parse().ok()?),
                     ("Src", name) => Adjustment::Percent(Source::parse(name)),
                     ("SrcRaw", name) => Adjustment::Raw(Source::parse(name)),
+                    // The radio reads a bare number as the first one.
+                    ("GVar", name) if name.parse::<i32>().is_ok() => Adjustment::Variable {
+                        number: 0,
+                        inverted: false,
+                    },
                     ("GVar", name) => match Source::parse(name) {
                         Source {
                             inverted,

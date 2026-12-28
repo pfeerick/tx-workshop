@@ -98,6 +98,16 @@ fn reads_older_forms_as_the_radio_does() {
         ("PLAY_SCRIPT", "scr,1x", script(false), true),
         ("PLAY_SCRIPT", "scr,0,On", script(true), false),
         ("LOGS", "10", Action::Log { interval: 10 }, true),
+        // The first variable, whichever number it is.
+        (
+            "ADJUST_GVAR",
+            "0,GVar,2,1",
+            adjust(Adjustment::Variable {
+                number: 0,
+                inverted: false,
+            }),
+            true,
+        ),
         ("VARIO", "", vario.clone(), false),
         ("VARIO", "1", vario, true),
         // A bracket in a file's name.
@@ -119,7 +129,7 @@ fn reads_older_forms_as_the_radio_does() {
         ("HAPTIC", "2,1,x"),
         ("PLAY_SOUND", "Xyz,1,1x"),
         ("OVERRIDE_CHANNEL", "5"),
-        ("ADJUST_GVAR", "0,GVar,2,1"),
+        ("ADJUST_GVAR", "0,GVar,x,1"),
         ("ADJUST_GVAR", "0,Foo,2,1"),
         ("SET_TIMER", "Tmr4,1,1"),
         ("PUSH_CUST_SWITCH", "255,1,1"),
