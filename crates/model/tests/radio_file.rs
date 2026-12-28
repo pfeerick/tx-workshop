@@ -1519,6 +1519,86 @@ fn takes_over_what_the_simulated_radio_changed() {
 }
 
 #[test]
+fn models_keep_the_owner_id_that_their_receivers_know() {
+    let card = TestCard::new("radio-owner-id");
+    let backups = card.backups();
+    let path = |number: u8| card.0.join(format!("MODELS/model{number}.yml"));
+    let access = "header: \n   name: \"A\"\nmoduleData: \n   1:\n      type: TYPE_R9M_PXX2\n";
+    let inside = access.replace(
+        "   1:\n      type: TYPE_R9M_PXX2",
+        "   0:\n      type: TYPE_ISRM_PXX2",
+    );
+    let own = |id: &str| format!("modelRegistrationID: \"{id}\"\n");
+    // With each model as it should be after another ID was saved.
+    let models = [
+        (access.to_owned(), access.to_owned() + &own("EXAMPLE1")),
+        // The radio takes an empty one for a missing one.
+        (own("") + &inside, own("EXAMPLE1") + &inside),
+        (
+            access.to_owned() + &own("OTHER"),
+            access.to_owned() + &own("OTHER"),
+        ),
+        (
+            access.replace("R9M_PXX2", "CROSSFIRE"),
+            access.replace("R9M_PXX2", "CROSSFIRE"),
+        ),
+        (String::new(), String::new()),
+    ];
+    let write = || {
+        for (number, (before, _)) in (1..).zip(&models) {
+            fs::write(path(number), before).unwrap();
+        }
+    };
+    let read_models = || -> Vec<_> {
+        let numbers = 1..=models.len();
+        numbers
+            .map(|number| fs::read_to_string(path(number as u8)).unwrap())
+            .collect()
+    };
+    let before: Vec<_> = models.iter().map(|(before, _)| before.clone()).collect();
+    let after: Vec<_> = models.iter().map(|(_, after)| after.clone()).collect();
+    write();
+    fs::create_dir(path(9)).unwrap();
+    let mut file = card.open();
+    let save = |file: &mut RadioFile, path: &str, value: RadioValue| {
+        file.set(&[path], &value).unwrap();
+        let outcome = file.save(Overwrite::Ask, &backups, None).unwrap();
+        assert_eq!(outcome, RadioSaveOutcome::Saved);
+    };
+    save(&mut file, "imperial", choice("1"));
+    assert_eq!(read_models(), before);
+    // Nothing changes either if the radio wouldn't start with the new settings.
+    file.set(&["ownerRegistrationID"], &name("EXAMPLE2"))
+        .unwrap();
+    let outcome = file.save(Overwrite::Ask, &backups, Some(&|_| Ok(None)));
+    assert_eq!(outcome.unwrap(), RadioSaveOutcome::Refused);
+    assert_eq!(read_models(), before);
+    save(&mut file, "ownerRegistrationID", name("EXAMPLE2"));
+    assert_eq!(read_models(), after);
+
+    // An older copy can have another one too.
+    write();
+    let oldest = backups.all().unwrap().pop().unwrap();
+    file.restore(&oldest, &backups).unwrap();
+    assert!(card.text().contains("EXAMPLE1"));
+    let with_other: Vec<_> = after
+        .iter()
+        .map(|text| text.replace("EXAMPLE1", "EXAMPLE2"))
+        .collect();
+    assert_eq!(read_models(), with_other);
+
+    // A file that the radio didn't finish, with half an ID and with a whole one.
+    let whole = with_checksum(&RADIO.replace("EXAMPLE1", "EXAMPLE2"));
+    for (last, expected) in [("EXAM", &before), ("EXAMPLE2\"\ncurr", &with_other)] {
+        write();
+        let end = whole.find(last).unwrap() + last.len();
+        fs::write(card.0.join("RADIO/radio.yml"), &whole[..end]).unwrap();
+        file.restore(&oldest, &backups).unwrap();
+        assert_eq!(read_models(), *expected, "{last}");
+    }
+}
+
+#[test]
 fn a_theme_of_the_card_can_be_chosen() {
     let card = TestCard::new("radio-themes");
     let theme = |folder: &str, name: &str| {
