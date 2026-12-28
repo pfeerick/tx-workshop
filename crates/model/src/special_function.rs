@@ -8,10 +8,13 @@ use crate::codes::codes;
 use crate::error::Error;
 use crate::item::{check_name, normal_number};
 use crate::logical_switch::split_values;
+use crate::main_screen::MAIN_SCREENS;
 use crate::mix::switch_after_saving;
+use crate::model::Model;
 use crate::names::{Source, SourceKind, Stick, Support, Switch};
 use crate::radios::RadioType;
 use crate::section::{Layout, Reader, Section, SectionKind};
+use crate::telemetry_screen::TELEMETRY_SCREENS;
 
 pub const SPECIAL_FUNCTIONS: usize = 64;
 /// The longest name of a track or script, without its extension.
@@ -224,8 +227,7 @@ pub enum Action {
     Log {
         interval: u8,
     },
-    /// The screen counts from 1. See
-    /// [`Model::screens`](crate::Model::screens).
+    /// See [`RadioType::screens_to_show`] for the numbers.
     ShowScreen {
         screen: u8,
         repeat: Repeat,
@@ -646,10 +648,9 @@ impl Action {
             Action::Log { interval } => {
                 bad(*interval > 0, "a log needs a time of at least 0.1 seconds")
             }
-            Action::ShowScreen { screen, .. } => bad(
-                (1..=limits.screens).contains(screen),
-                "the model doesn't have this screen",
-            ),
+            Action::ShowScreen { screen, .. } => {
+                bad(limits.screens.contains(screen), "there is no such screen")
+            }
             Action::PressButton { button, .. } => bad(
                 (1..=limits.buttons).contains(button),
                 "the radio doesn't have this button",
@@ -693,10 +694,26 @@ fn as_override(values: &str) -> (Action, bool) {
     (Action::OverrideChannel { channel, percent }, enabled)
 }
 
+impl RadioType {
+    /// The screens that [`Action::ShowScreen`] can choose from: in a model, or in
+    /// any model for a global function.
+    ///
+    /// On a colour radio these are the main screens. On the others they are the
+    /// telemetry screens, whichever of them are set up, and 0 goes back to the
+    /// main screen.
+    pub fn screens_to_show(&self, model: Option<&Model>) -> RangeInclusive<u8> {
+        match model {
+            _ if !self.has_colour_screen => 0..=TELEMETRY_SCREENS as u8,
+            Some(model) => 1..=model.screens(),
+            None => 1..=MAIN_SCREENS as u8,
+        }
+    }
+}
+
 /// What the rest of the model allows.
 pub(crate) struct Limits {
     pub override_channel: i32,
-    pub screens: u8,
+    pub screens: RangeInclusive<u8>,
     pub sensors: u8,
     pub buttons: u8,
     /// Of all global variables.

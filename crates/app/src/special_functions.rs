@@ -46,9 +46,6 @@ pub static GLOBAL_PAGE: Page = Page {
     ..PAGE
 };
 
-/// The most screens that any model can have.
-const MOST_SCREENS: u8 = 10;
-
 fn with_repeat(action: &Action, new: Repeat) -> Action {
     let mut action = action.clone();
     if let Action::PlaySound { repeat, .. }
@@ -584,11 +581,11 @@ fn settings(document: &Document, now: &Action, set: Set) -> Vec<Control> {
             Box::new(|interval| Action::Log { interval }),
         )],
         Action::ShowScreen { screen, repeat } => {
-            let last = match document.is_global() {
-                true => MOST_SCREENS,
-                false => document.model().screens(),
-            };
-            let screens = numbers(1, last, &|n| format!("Screen {n}"));
+            let in_model = (!document.is_global()).then(|| document.model());
+            let all = model.radio.screens_to_show(in_model);
+            let screens = numbers(*all.start(), *all.end(), &|number| {
+                describe::special_functions::screen(number, model.radio)
+            });
             vec![Control::choose(
                 "Screen",
                 shown(screens, screen),
