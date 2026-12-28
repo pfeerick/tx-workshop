@@ -990,6 +990,18 @@ pub mod tests {
         std::fs::write(&file, crate::splash_files::tests::made_up_firmware()).unwrap();
         view.update(cx, |view, cx| view.choose_file(file, cx));
         cx.run_until_parked();
+        // Its splash screen can be changed first.
+        click("change-splash", cx);
+        let splash = cx.update(|_, cx| window_with::<crate::splash_window::SplashWindow>(cx));
+        splash
+            .expect("its window")
+            .update(cx, |root, window, cx| {
+                let view = root.view().clone();
+                let view = view.downcast::<crate::splash_window::SplashWindow>();
+                assert!(view.unwrap().read(cx).has_picture());
+                window.remove_window();
+            })
+            .unwrap();
         click("look", cx);
         answer("Write it without a copy", cx);
         assert!(cx.debug_bounds("unfinished-0").is_some());

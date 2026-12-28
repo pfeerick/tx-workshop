@@ -34,7 +34,7 @@ pub enum Which {
     Preferences,
     Report,
     Downloads,
-    /// The start-up picture of a radio without colour.
+    /// The splash screen of a radio without colour.
     Splash,
     /// The radio's log files.
     Logs,

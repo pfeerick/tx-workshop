@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The files of the window for the start-up picture: firmware with one in it, and
+//! The files of the window for the splash screen: firmware with one in it, and
 //! pictures.
 
 use std::fs;
@@ -11,6 +11,13 @@ use tx_workshop_firmware::{Firmware, FirmwareFile};
 use tx_workshop_model::RadioType;
 use tx_workshop_report::Picture as AnyPicture;
 use tx_workshop_splash::{Conversion, Format, Original, Picture, read_picture, write_picture};
+
+/// Whether this firmware has a splash screen that can be changed here.
+pub fn has_splash(firmware: &Firmware) -> bool {
+    let radio = RadioType::for_board(firmware.radio().board);
+    let format = radio.and_then(Format::of);
+    format.is_some_and(|format| read_picture(firmware.file(), format).is_ok())
+}
 
 /// The largest firmware has 16 MB, and is about twice that as a UF2 file.
 const LARGEST: u64 = 64 << 20;
@@ -28,13 +35,19 @@ impl Opened {
         let bytes = read_file(&path).map_err(|error| format!("it can't be read: {error}"))?;
         let file = FirmwareFile::open(bytes).map_err(|error| error.to_string())?;
         let firmware = Firmware::check(file).map_err(|error| error.to_string())?;
+        Opened::new(firmware, path)
+    }
+
+    /// With firmware that the app has already. `path` is its file, or only a name
+    /// if the person has no file of it.
+    pub fn new(firmware: Firmware, path: PathBuf) -> Result<(Opened, Picture), String> {
         let board = firmware.radio().board;
         let radio = RadioType::for_board(board)
             .ok_or_else(|| format!("TX Workshop doesn't know the radio that it is for: {board}"))?;
         let format = Format::of(radio).ok_or_else(|| {
             format!(
                 "it is for the {}, which has a colour screen. Only radios without colour have \
-                 their start-up picture in the firmware",
+                 their splash screen in the firmware",
                 radio.name
             )
         })?;
@@ -227,8 +240,8 @@ pub(crate) mod tests {
             Opened::read(path.clone()).err().unwrap()
         };
         assert!(error(&made_up("t15", 1)).contains("colour screen"));
-        assert!(error(&made_up("gx12", 2)).contains("more than one start-up picture"));
-        assert!(error(&made_up("gx12", 0)).contains("start-up picture is missing"));
+        assert!(error(&made_up("gx12", 2)).contains("more than one splash screen"));
+        assert!(error(&made_up("gx12", 0)).contains("splash screen is missing"));
         assert!(error(b"text").len() > 10);
         assert!(Opened::read(folder.clone()).is_err());
         fs::remove_dir_all(folder).unwrap();

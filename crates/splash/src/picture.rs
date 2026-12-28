@@ -6,7 +6,7 @@ use std::io::Cursor;
 use image::{GrayImage, ImageFormat, Luma};
 use tx_workshop_model::RadioType;
 
-/// What the start-up picture of a radio is like. It fills the screen.
+/// What the splash screen of a radio is like. It fills the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Format {
@@ -50,7 +50,7 @@ impl Format {
     }
 }
 
-/// A start-up picture.
+/// A splash screen.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Picture {
     format: Format,

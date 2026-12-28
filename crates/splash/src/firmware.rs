@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The start-up picture as a part of the firmware.
+//! The splash screen as a part of the firmware.
 //!
 //! All of this comes from the specification, under "Start-up picture on bw
 //! radios".
@@ -19,17 +19,17 @@ const ROOM_WITH_GREYS: usize = 3_070;
 /// Why the picture in a firmware file can't be read or replaced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NotFound {
-    #[error("there is no start-up picture in this firmware that TX Workshop can change")]
+    #[error("there is no splash screen in this firmware that TX Workshop can change")]
     None,
     /// A copy of a radio's memory can have a part of older firmware at its end.
     #[error(
-        "this firmware has more than one start-up picture, perhaps from an older version. \
+        "this firmware has more than one splash screen, perhaps from an older version. \
          Use a file that was downloaded instead"
     )]
     Several,
-    #[error("the start-up picture in this firmware is for a radio with another screen")]
+    #[error("the splash screen in this firmware is for a radio with another screen")]
     OtherScreen,
-    #[error("the start-up picture in this firmware is damaged")]
+    #[error("the splash screen in this firmware is damaged")]
     Damaged,
 }
 
@@ -58,7 +58,7 @@ pub enum CannotWrite {
     CannotReplace(#[from] CannotReplace),
 }
 
-/// Reads the start-up picture of a radio from its firmware.
+/// Reads the splash screen of a radio from its firmware.
 ///
 /// Check first that the file is for this radio: this only checks that it has
 /// one picture of the right size.

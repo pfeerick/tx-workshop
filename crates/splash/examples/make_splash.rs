@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Makes a start-up picture from a PNG, BMP or JPEG file, to see how it looks:
+//! Makes a splash screen from a PNG, BMP or JPEG file, to see how it looks:
 //!
 //!     cargo run -p tx-workshop-splash --example make_splash -- PICTURE BOARD NEW.png
 //!

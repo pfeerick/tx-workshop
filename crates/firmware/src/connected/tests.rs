@@ -187,7 +187,7 @@ fn writes_only_blocks_that_differ() {
     write(&bus, &new).unwrap();
     assert!(bus.radio().erased.is_empty());
 
-    // Like another start-up picture.
+    // Like another splash screen.
     let mut file = new.file().clone();
     file.replace(0, 0x2_4000..0x2_4004, &[1, 2, 3, 4]).unwrap();
     let changed = Firmware::check(file).unwrap();

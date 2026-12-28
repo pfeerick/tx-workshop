@@ -1,6 +1,6 @@
 [package]
 name = "tx-workshop-splash"
-description = "Makes and changes the start-up picture of radios without colour for TX Workshop"
+description = "Makes and changes the splash screen of radios without colour for TX Workshop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

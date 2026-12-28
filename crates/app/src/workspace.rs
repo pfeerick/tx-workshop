@@ -29,6 +29,7 @@ use tx_workshop_model::{
     RadioFile, RadioSettings, RadioType, SaveOutcome, SetupEdit, T15,
 };
 use tx_workshop_report::{Report, model_report, radio_report};
+use tx_workshop_splash::Format;
 
 use crate::app::{APP_NAME, Settings, open_preferences, open_window, window_with};
 use crate::backups::CardBackups;
@@ -2999,6 +3000,8 @@ impl MainWindow {
         let open = self.open.as_ref()?;
         let is_etx = open.file.is_some();
         let has_copies = open.saving.read(cx).has_model_copies();
+        let board = transmitters::board(open.radio.read(cx).settings());
+        let has_splash = board.is_some_and(|board| has_splash(&board));
         let this = cx.entity().downgrade();
         let button = Button::new("tools")
             .small()
@@ -3052,9 +3055,11 @@ impl MainWindow {
                 .item(item("Firmware…", true, |this, _, cx| {
                     this.show_firmware(cx)
                 }))
-                .item(item("Start-up picture…", true, |_, _, cx| {
-                    cx.defer(splash_window::open);
-                }))
+                .when(has_splash, |menu| {
+                    menu.item(item("Splash screen…", true, |_, _, cx| {
+                        cx.defer(splash_window::open);
+                    }))
+                })
                 .item(item("Downloads…", true, |this, _, cx| {
                     this.show_downloads(downloads::Part::Simulators, cx);
                 }))
@@ -3529,6 +3534,9 @@ impl MainWindow {
                 )
         });
         let rows: Vec<_> = rows.collect();
+        let mut boards =
+            (self.transmitters.iter()).filter_map(|entry| entry.transmitter.board.as_deref());
+        let any_splash = boards.any(has_splash);
         let open = Button::new("open-first")
             .label("Open card")
             .loading(self.loading)
@@ -3633,16 +3641,23 @@ impl MainWindow {
                             .debug_selector(|| "firmware".into())
                             .on_click(cx.listener(|this, _, _, cx| this.show_firmware(cx))),
                     )
-                    .child(
-                        Button::new("start-up-picture")
-                            .small()
-                            .ghost()
-                            .label("Start-up picture")
-                            .debug_selector(|| "start-up-picture".into())
-                            .on_click(|_, _, cx| cx.defer(splash_window::open)),
-                    ),
+                    .when(any_splash, |tools| {
+                        tools.child(
+                            Button::new("splash-screen")
+                                .small()
+                                .ghost()
+                                .label("Splash screen")
+                                .debug_selector(|| "splash-screen".into())
+                                .on_click(|_, _, cx| cx.defer(splash_window::open)),
+                        )
+                    }),
             )
     }
+}
+
+/// Whether TX Workshop can change the splash screen of these radios.
+fn has_splash(board: &str) -> bool {
+    RadioType::for_board(board).and_then(Format::of).is_some()
 }
 
 impl Open {
@@ -5902,9 +5917,23 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    async fn quitting_asks_about_the_start_up_picture(cx: &mut TestAppContext) {
-        let (_, cx) = start(cx);
-        cx.debug_bounds("start-up-picture").expect("the button");
+    async fn quitting_asks_about_the_splash_screen(cx: &mut TestAppContext) {
+        let (main, cx) = start(cx);
+        // Only with a transmitter that has one to change.
+        let mut show = |board: &str| {
+            main.update(cx, |main, cx| {
+                let folder = PathBuf::from("/nowhere");
+                main.transmitters = vec![transmitters::Entry {
+                    transmitter: Transmitter::new(Some(board.to_owned()), folder),
+                    found: Found::Nothing,
+                }];
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.debug_bounds("splash-screen").is_some()
+        };
+        assert!(!show("t15"));
+        assert!(show("gx12"));
         cx.update(|_, cx| cx.defer(splash_window::open));
         cx.run_until_parked();
         let splash = cx.update(|_, cx| window_with::<splash_window::SplashWindow>(cx));

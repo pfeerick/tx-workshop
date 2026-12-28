@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Draws on a start-up picture.
+//! Draws on a splash screen.
 
 use crate::picture::{Format, Picture};
 use crate::text::Text;
@@ -42,7 +42,7 @@ impl Shape {
     ];
 }
 
-/// A start-up picture that is being changed.
+/// A splash screen that is being changed.
 ///
 /// Places are dots, counted from the left and the top. They may be outside the
 /// picture, as the mouse can leave it while drawing.

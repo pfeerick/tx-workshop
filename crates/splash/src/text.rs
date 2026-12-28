@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Writes on a start-up picture, with letters that can be read at any size.
+//! Writes on a splash screen, with letters that can be read at any size.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::RangeInclusive;
