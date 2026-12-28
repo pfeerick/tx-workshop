@@ -1,6 +1,6 @@
 # TX Workshop
 
-TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and edits the radio's models, and runs them in a simulated radio, where you can also try other radio settings. It never writes those settings to a card that you open. It knows the 49 radios that EdgeTX has a simulator for, such as the Jumper T15, the RadioMaster TX16S and the RadioMaster GX12. It runs on Windows, Linux and macOS, on x64 and arm64.
+TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and edits the radio's models, and runs them in a simulated radio, where you can also try other radio settings. New settings are tried in the simulated radio before they go on a card. It knows the 49 radios that EdgeTX has a simulator for, such as the Jumper T15, the RadioMaster TX16S and the RadioMaster GX12. It runs on Windows, Linux and macOS, on x64 and arm64.
 
 **This is an independent project. It is not part of EdgeTX, and the EdgeTX project does not endorse or support it.** It is written from scratch and contains no code from EdgeTX, OpenTX or Companion.
 
@@ -24,7 +24,7 @@ Development has just started. The app can already:
 - set up telemetry sensors, also calculated ones, and the signal alarms and climb tones
 - ask which version to keep if the radio changed the same part of the model too
 - get EdgeTX's SD card and sound packs, and put them on a card. You see what would change first, and the app keeps a copy of each file that it replaces
-- show the radio's own settings, its global functions included, in the order of the radio's menus. You can change them for the simulated radio. Saving them works only on cards that the app made, until it has been tried on more radios. The app tries the new settings in the radio's simulator before each save, and keeps a copy of the old file on your computer, which it can put back
+- show the radio's own settings, its global functions included, in the order of the radio's menus. You can change them, and save them to the card. The app tries the new settings in the radio's simulator before each save, and keeps a copy of the old file on your computer, which it can put back
 - follow the computer's light or dark mode, or always use one of them
 - run the model in a simulated radio next to the table, with its screen, keys, sticks, switches, knobs, buttons, channel outputs and sound. It can have a window of its own, and the radio's screen can be zoomed in
 - send the edited model to the simulated radio, and take over what was changed on it

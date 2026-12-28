@@ -1083,7 +1083,6 @@ impl MainWindow {
                             let backups = radio_saving::backups(folder, cx);
                             matches!(error, Error::NotACard(_) | Error::StillChanging(_))
                                 && folder.join("RADIO").is_dir()
-                                && radio_saving::can_save(folder, cx)
                                 && backups.all().is_ok_and(|all| !all.is_empty())
                         });
                         this.look_for_transmitters(cx);
@@ -2435,10 +2434,7 @@ impl Render for MainWindow {
                 let models = open.models_now(cx);
                 let settings = open.list_settings.clone();
                 let has_some = settings.read(cx).has_some(cx);
-                let note = match open.saving.read(cx).can_save() {
-                    true => "To save changes, go to Radio settings.",
-                    false => "Changes are for the simulated radio only.",
-                };
+                let note = "To save changes, go to Radio settings.";
                 models::screen(
                     &models,
                     file.as_deref(),
@@ -3254,7 +3250,6 @@ pub(crate) mod tests {
         let on_card = || std::fs::read_to_string(&file).unwrap();
         let first = on_card();
 
-        // Any other card stays as it is.
         let (main, cx) = open(&card, cx);
         show(&main, Screen::Settings, cx);
         let radio = |main: &Entity<MainWindow>, cx: &mut VisualTestContext| {
@@ -3271,26 +3266,6 @@ pub(crate) mod tests {
             });
             cx.run_until_parked();
         };
-        set("speakerVolume", 12, cx);
-        assert!(cx.debug_bounds("save-radio-settings").is_none());
-        cx.update(|window, cx| {
-            main.update(cx, |main, cx| {
-                main.save_settings(None, window, cx);
-                assert!(!main.has_unsaved(cx));
-            });
-        });
-        cx.run_until_parked();
-        assert_eq!(on_card(), first);
-
-        // The app may save to this one.
-        std::fs::write(card.folder.join("tx-workshop-copy.txt"), "").unwrap();
-        cx.update(|window, cx| {
-            main.update(cx, |main, cx| {
-                main.open = None;
-                main.open_card(card.folder.clone(), window, cx);
-            });
-        });
-        cx.run_until_parked();
         assert!(cx.debug_bounds("restore-radio-settings").is_none());
         set("speakerVolume", 12, cx);
         // New settings are tried in the simulator first.
