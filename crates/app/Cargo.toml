@@ -23,6 +23,7 @@ tx-workshop-report.workspace = true
 tx-workshop-simulator.workspace = true
 tx-workshop-sound.workspace = true
 tx-workshop-splash.workspace = true
+tx-workshop-themes.workspace = true
 dirs.workspace = true
 image.workspace = true
 jiff.workspace = true

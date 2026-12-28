@@ -67,6 +67,8 @@ use crate::simulator_window::SimulatorWindow;
 use crate::simulators::Simulators;
 use crate::splash_window;
 use crate::telemetry_screens;
+use crate::themes::Themes;
+use crate::themes_view::ThemesView;
 use crate::to_card::{ToCard, ToCardEvent};
 use crate::transmitters::{self, Found, Transmitter};
 use crate::window_place::{Keeper, Which};
@@ -298,6 +300,9 @@ struct Open {
     /// What EdgeTX's packs can add to the card.
     packs_page: Entity<PacksView>,
     _packs_observer: Subscription,
+    /// The card's themes, if its radio has colours.
+    themes_page: Option<Entity<ThemesView>>,
+    _themes_observer: Option<Subscription>,
     /// Puts the open file on a card.
     to_card: Option<Entity<ToCard>>,
     _to_card_observer: Option<Subscription>,
@@ -416,6 +421,7 @@ pub struct MainWindow {
     _place: Entity<Keeper>,
     simulators: Entity<Simulators>,
     packs: Entity<Packs>,
+    themes: Entity<Themes>,
     loading: bool,
     saving: bool,
     /// What to do once the radio's settings are saved.
@@ -519,6 +525,7 @@ impl MainWindow {
             _place: cx.new(|cx| Keeper::new(Which::Main, window, cx)),
             simulators,
             packs: cx.new(|cx| Packs::new(cx)),
+            themes: cx.new(Themes::new),
             loading: false,
             saving: false,
             after_settings: None,
@@ -1887,13 +1894,14 @@ impl MainWindow {
         let compared = compared.map(|open| open.compare.read(cx).chosen());
         // Changes to the radio's settings stay with another model of the card.
         let new_file = contents.file.map(OpenFile::new);
-        let (radio, packs_page, saving, file, to_card) = match self.open.take() {
+        let (radio, packs_page, themes_page, saving, file, to_card) = match self.open.take() {
             Some(open) if was_there(&open) => {
                 (open.radio).update(cx, |radio, _| radio.take_from_disk(contents.radio));
                 // It may be busy with the card.
                 (
                     open.radio,
                     open.packs_page,
+                    open.themes_page,
                     open.saving,
                     open.file,
                     open.to_card,
@@ -1914,7 +1922,7 @@ impl MainWindow {
                 }
                 let to_card = (new_file.is_some())
                     .then(|| cx.new(|cx| ToCard::new(self.simulators.clone(), cx)));
-                (radio, page, saving, new_file, to_card)
+                (radio, page, None, saving, new_file, to_card)
             }
         };
         let is_etx = file.is_some();
@@ -1941,6 +1949,19 @@ impl MainWindow {
             cx.notify();
         });
         let settings = radio.read(cx).settings().clone();
+        // The card in the same place can be another radio's now.
+        let themes_page = themes_page.filter(|page| page.read(cx).is_for(radio_type));
+        let themes_page = match themes_page {
+            Some(page) => {
+                page.update(cx, |page, cx| page.read_card(cx));
+                Some(page)
+            }
+            None => (!is_etx && radio_type.has_colour_screen).then(|| {
+                let (themes, card) = (self.themes.clone(), contents.card.clone());
+                let (radio, packs) = (radio.clone(), packs_page.clone());
+                cx.new(|cx| ThemesView::of_card(themes, card, radio, packs, cx))
+            }),
+        };
         let model = contents.model.map_err(|error| sentence(&error));
         let model = model.map(|model| {
             let document = cx.new(|_| {
@@ -1973,6 +1994,11 @@ impl MainWindow {
                 |this, _, _: &CardChanged, window, cx| this.look_for_changes(window, cx),
             ),
             packs_page,
+            _themes_observer: themes_page.as_ref().map(|page| {
+                cx.subscribe_in(page, window, |this, _, _: &CardChanged, window, cx| {
+                    this.look_for_changes(window, cx);
+                })
+            }),
             _to_card_observer: to_card.as_ref().map(|page| {
                 cx.subscribe_in(page, window, |this, _, event, window, cx| {
                     this.follow_to_card(event, window, cx);
@@ -1986,7 +2012,11 @@ impl MainWindow {
             selected: contents.settings.selected_model().map(str::to_owned),
             lacks_selected: contents.lacks_selected,
             chosen: contents.chosen,
-            settings_page: cx.new(|cx| SectionPage::of_radio(&radio, saving.clone(), window, cx)),
+            settings_page: cx.new(|cx| {
+                let themes = themes_page.clone();
+                SectionPage::of_radio(&radio, saving.clone(), themes, window, cx)
+            }),
+            themes_page,
             list_settings: cx
                 .new(|cx| RadioGroup::new(radio.clone(), "Manage models", cx).only_editable()),
             _radio_observer: cx.observe_in(&radio, window, |this, _, window, cx| {
@@ -2074,6 +2104,9 @@ impl MainWindow {
             radio.set_files(contents.files.clone());
             cx.notify();
         });
+        if let Some(themes) = &open.themes_page {
+            themes.update(cx, |themes, cx| themes.read_card(cx));
+        }
         if let Ok(model) = &open.model {
             // The form shows them the next time it opens.
             let labels = open.models.list.labels.clone();
@@ -2455,6 +2488,7 @@ impl MainWindow {
     /// Shows everything that the app downloads.
     fn show_downloads(&mut self, part: downloads::Part, cx: &mut Context<Self>) {
         let (simulators, packs) = (self.simulators.clone(), self.packs.clone());
+        let themes = self.themes.clone();
         // The open card's, or one that the person has a simulator for.
         let open = self.open.as_ref();
         let board = open.and_then(|open| open.radio.read(cx).settings().board());
@@ -2475,7 +2509,7 @@ impl MainWindow {
             }
             let title = format!("{APP_NAME} Downloads");
             let opening = open_window(Which::Downloads, &title, cx, move |window, cx| {
-                DownloadsWindow::new(part, simulators, packs, radio, window, cx)
+                DownloadsWindow::new(part, simulators, packs, themes, radio, window, cx)
             });
             cx.spawn(async move |_| {
                 if let Err(error) = opening.await {
@@ -4713,6 +4747,72 @@ pub(crate) mod tests {
         view.update(cx, |view, cx| view.choose(0, "model30.yml", cx));
         cx.run_until_parked();
         assert_eq!(read(&view, cx).0, "2 differences");
+    }
+
+    #[gpui::test]
+    async fn gets_and_uses_a_theme(cx: &mut TestAppContext) {
+        let place = crate::session::tests::own_folder();
+        crate::themes::tests::seed_themes(&place.join("themes"));
+        cx.update(|cx| cx.set_global(Places::in_folder(&place)));
+        let card = TestCard::new();
+        card.change_radio("board: t15\n", "board: t15\nselectedTheme: Gone\n");
+        // The card has an older one with the same name in another folder.
+        let sky = card.folder.join("THEMES/MySky");
+        std::fs::create_dir_all(&sky).unwrap();
+        let old = crate::themes::tests::made_up_theme("Blue Sky", "FFFFFF");
+        std::fs::write(sky.join("theme.yml"), &old).unwrap();
+        let (main, cx) = open(&card, cx);
+        show(&main, Screen::Settings, cx);
+        cx.update(|window, cx| {
+            let page = main.read(cx).open.as_ref().unwrap().settings_page.clone();
+            page.update(cx, |page, cx| {
+                let titles = page.titles();
+                let themes = titles.iter().position(|(_, title)| *title == "Themes");
+                page.jump(themes.unwrap(), window, cx);
+            });
+        });
+        cx.simulate_resize(gpui::size(px(1280.), px(3000.)));
+        cx.run_until_parked();
+        let theme = |cx: &mut VisualTestContext| {
+            main.read_with(cx, |main, cx| {
+                let radio = main.open.as_ref().unwrap().radio.read(cx);
+                let setting = radio.settings().setting(&["selectedTheme"]).unwrap();
+                setting.value.clone()
+            })
+        };
+        assert!(theme(cx).starts_with("Gone"));
+        assert!(cx.debug_bounds("theme-1").is_some());
+        assert!(cx.debug_bounds("gallery-0").is_none());
+
+        click("show-collection", cx);
+        click("gallery-1", cx);
+        click("add-theme", cx);
+        let earth = card.folder.join("THEMES/Earth/theme.yml");
+        assert!(earth.exists());
+        assert!(cx.debug_bounds("add-theme").is_none());
+        click("use-theme-Brown Earth", cx);
+        assert_eq!(theme(cx), "Brown Earth");
+        // It isn't saved yet.
+        main.read_with(cx, |main, cx| assert!(main.has_unsaved(cx)));
+
+        // The old one gets the new files, and its own are kept on the computer.
+        click("back-to-themes", cx);
+        click("gallery-0", cx);
+        click("add-theme", cx);
+        let new = std::fs::read_to_string(sky.join("theme.yml")).unwrap();
+        assert!(new != old && sky.join("background.png").exists());
+        let backups = CardBackups::of(
+            &card.folder,
+            &Default::default(),
+            &Places::in_folder(&place),
+        );
+        let copies = std::fs::read_dir(backups.files()).unwrap();
+        assert_eq!(copies.count(), 1);
+        assert_eq!(theme(cx), "Brown Earth");
+        click("back-to-themes", cx);
+        click("use-theme-EdgeTX Default", cx);
+        assert_eq!(theme(cx), "EdgeTX Default");
+        let _ = std::fs::remove_dir_all(place);
     }
 
     #[gpui::test]

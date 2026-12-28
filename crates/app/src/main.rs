@@ -39,6 +39,7 @@ mod main_screens;
 mod mix_editor;
 mod mix_table;
 mod mixer_scripts;
+mod mock_up;
 mod model_copies;
 mod model_picker;
 mod model_settings;
@@ -72,6 +73,8 @@ mod telemetry;
 mod telemetry_screens;
 #[cfg(test)]
 mod test_card;
+mod themes;
+mod themes_view;
 mod timers;
 mod to_card;
 mod transmitter_form;

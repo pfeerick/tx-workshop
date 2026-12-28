@@ -4,17 +4,18 @@
 //! where a person needs it, and shows the same list there.
 
 use gpui::{
-    AnyView, App, ClickEvent, Context, Entity, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, Window, div, prelude::*, px,
+    AnyView, App, ClickEvent, Context, Entity, IntoElement, ParentElement, Render, ScrollHandle,
+    SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Selectable, Sizable,
+    ActiveTheme, Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
+    scroll::ScrollableElement,
     spinner::Spinner,
     v_flex,
 };
-use tx_workshop_model::RadioType;
+use tx_workshop_model::{RadioType, T15};
 use tx_workshop_packs::Kind;
 
 use crate::form::{conflict, hint};
@@ -22,6 +23,8 @@ use crate::job::megabytes;
 use crate::packs::Packs;
 use crate::packs_view::PacksView;
 use crate::simulators::{Simulators, SimulatorsView};
+use crate::themes::Themes;
+use crate::themes_view::{ThemesView, Turned};
 use crate::window_place::{Keeper, Which};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,16 +32,18 @@ pub enum Part {
     Simulators,
     Cards,
     Voices,
+    Themes,
 }
 
 impl Part {
-    const ALL: [Part; 3] = [Part::Simulators, Part::Cards, Part::Voices];
+    const ALL: [Part; 4] = [Part::Simulators, Part::Cards, Part::Voices, Part::Themes];
 
     fn title(self) -> &'static str {
         match self {
             Part::Simulators => "Simulators",
             Part::Cards => "SD card packs",
             Part::Voices => "Voices",
+            Part::Themes => "Themes",
         }
     }
 }
@@ -81,13 +86,92 @@ pub fn check_line<T: 'static>(
         )
 }
 
+/// The page for themes.
+struct ThemesPage {
+    themes: Entity<Themes>,
+    view: Entity<ThemesView>,
+    scroll: ScrollHandle,
+    /// Where the list was, while one theme is open.
+    before: Option<gpui::Point<gpui::Pixels>>,
+    _turning: Subscription,
+}
+
+impl ThemesPage {
+    fn new(
+        themes: Entity<Themes>,
+        radio: &'static RadioType,
+        cx: &mut Context<Self>,
+    ) -> ThemesPage {
+        let view = cx.new(|cx| ThemesView::new(themes.clone(), radio, cx));
+        let turning = cx.subscribe(&view, |this, _, event, cx| {
+            match event {
+                Turned::ToTheme => {
+                    this.before = Some(this.scroll.offset());
+                    this.scroll.set_offset(gpui::Point::default());
+                }
+                Turned::ToList => {
+                    if let Some(before) = this.before.take() {
+                        this.scroll.set_offset(before);
+                    }
+                }
+            }
+            cx.notify();
+        });
+        ThemesPage {
+            themes,
+            view,
+            scroll: ScrollHandle::new(),
+            before: None,
+            _turning: turning,
+        }
+    }
+}
+
+impl Render for ThemesPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let themes = self.themes.read(cx);
+        let ((_, bytes), is_busy) = (themes.size(), themes.job.is_some());
+        let remove = (bytes > 0).then(|| {
+            h_flex().child(
+                Button::new("remove-themes")
+                    .small()
+                    .outline()
+                    .label("Remove all themes from this computer")
+                    .debug_selector(|| "remove-themes".into())
+                    .disabled(is_busy)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.themes.update(cx, Themes::remove_all);
+                    })),
+            )
+        });
+        let content = v_flex()
+            .gap_4()
+            .p_4()
+            .child(self.view.clone())
+            .children(remove);
+        div()
+            .relative()
+            .size_full()
+            .child(
+                div()
+                    .id("themes")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(content),
+            )
+            .vertical_scrollbar(&self.scroll)
+    }
+}
+
 pub struct DownloadsWindow {
     part: Part,
     simulators: Entity<Simulators>,
     packs: Entity<Packs>,
+    themes: Entity<Themes>,
     /// In the order of [`Part::ALL`].
-    pages: [AnyView; 3],
-    _changes: [Subscription; 2],
+    pages: [AnyView; 4],
+    _changes: [Subscription; 3],
     _place: Entity<Keeper>,
 }
 
@@ -97,6 +181,7 @@ impl DownloadsWindow {
         part: Part,
         simulators: Entity<Simulators>,
         packs: Entity<Packs>,
+        themes: Entity<Themes>,
         radio: &'static RadioType,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -106,15 +191,20 @@ impl DownloadsWindow {
         let list = cx.new(|cx| SimulatorsView::new(simulators.clone(), cx));
         let [cards, voices] = [Kind::Card, Kind::Voice]
             .map(|kind| cx.new(|cx| PacksView::new(packs.clone(), kind, radio, window, cx)));
+        // Themes only change how colour screens look.
+        let colour = if radio.has_colour_screen { radio } else { &T15 };
+        let gallery = cx.new(|cx| ThemesPage::new(themes.clone(), colour, cx));
         DownloadsWindow {
             part,
-            pages: [list.into(), cards.into(), voices.into()],
+            pages: [list.into(), cards.into(), voices.into(), gallery.into()],
             _changes: [
                 cx.observe(&simulators, |_, _, cx| cx.notify()),
                 cx.observe(&packs, |_, _, cx| cx.notify()),
+                cx.observe(&themes, |_, _, cx| cx.notify()),
             ],
             simulators,
             packs,
+            themes,
             _place: cx.new(|cx| Keeper::new(Which::Downloads, window, cx)),
         }
     }
@@ -130,6 +220,7 @@ impl DownloadsWindow {
             Part::Simulators => self.simulators.read(cx).size(),
             Part::Cards => self.packs.read(cx).size(Kind::Card),
             Part::Voices => self.packs.read(cx).size(Kind::Voice),
+            Part::Themes => self.themes.read(cx).size(),
         }
     }
 
@@ -139,7 +230,9 @@ impl DownloadsWindow {
             let (count, bytes) = self.size(part, cx);
             all += bytes;
             let about = match count {
-                0 => "None yet".to_owned(),
+                0 if bytes == 0 => "None yet".to_owned(),
+                // The list of themes.
+                0 => megabytes(bytes),
                 count => format!("{count}, {}", megabytes(bytes)),
             };
             let title = part.title();
@@ -203,11 +296,11 @@ impl Render for DownloadsWindow {
 mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use gpui_component::Root;
-    use tx_workshop_model::T15;
 
     use super::*;
     use crate::packs::tests::{seed, seed_lists};
     use crate::session::Places;
+    use crate::themes::tests::seed_themes;
 
     fn click(what: &'static str, cx: &mut VisualTestContext) {
         let place = cx.debug_bounds(what).expect(what).center();
@@ -237,10 +330,13 @@ mod tests {
         });
         let simulators = cx.update(|cx| cx.new(|cx| Simulators::new(cx)));
         let packs = cx.update(|cx| cx.new(|cx| Packs::new(cx)));
+        seed_themes(&place.join("themes"));
+        let themes = cx.update(|cx| cx.new(Themes::new));
         let shown = packs.clone();
         let window = cx.add_window(|window, cx| {
             let part = Part::Simulators;
-            let view = cx.new(|cx| DownloadsWindow::new(part, simulators, shown, &T15, window, cx));
+            let view = cx
+                .new(|cx| DownloadsWindow::new(part, simulators, shown, themes, &T15, window, cx));
             Root::new(view, window, cx)
         });
         let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
@@ -263,6 +359,15 @@ mod tests {
             assert_eq!(packs.size(Kind::Voice), (0, 0));
             assert_eq!(packs.size(Kind::Card).0, 1);
         });
+
+        click("downloads-Themes", cx);
+        click("gallery-1", cx);
+        assert!(cx.debug_bounds("download-theme").is_some());
+        click("back-to-themes", cx);
+        assert!(cx.debug_bounds("gallery-0").is_some());
+        click("remove-themes", cx);
+        assert!(cx.debug_bounds("gallery-0").is_none());
+        assert!(cx.debug_bounds("remove-themes").is_none());
         let _ = std::fs::remove_dir_all(place);
     }
 }
