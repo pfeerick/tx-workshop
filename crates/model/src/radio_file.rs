@@ -24,12 +24,13 @@ use crate::model::{Model, Overwrite};
 use crate::names::{Switch, SwitchKind};
 use crate::on_card::OnCard;
 use crate::radio::{
-    MODEL_NUMBER, RadioSettings, Setting, given_names, number_of_model, with_selected_model,
+    MODEL_NUMBER, RadioSettings, Setting, given_names, is_private, number_of_model,
+    with_selected_model,
 };
 use crate::radio_backup::{RadioBackup, RadioBackups};
 use crate::radio_control::{RadioControl, RadioValue};
 use crate::radio_fields::{
-    File, Kind, NO_PAGE, NO_TWO_ALIKE, SELECTED_MODEL, Which, in_use, kind_of, port_mode,
+    File, Kind, NO_PAGE, NO_TWO_ALIKE, OWNER_ID, SELECTED_MODEL, Which, in_use, kind_of, port_mode,
     settings_of, unused_port, usual,
 };
 use crate::radio_trial::RadioTrial;
@@ -158,12 +159,29 @@ struct Facts {
 }
 
 /// A setting that differs between two copies of the radio's settings.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RadioDifference {
     pub label: String,
     /// Readable, as in [`Setting::value`].
     pub before: String,
     pub after: String,
+    /// As in [`Setting::is_private`].
+    pub(crate) is_private: bool,
+}
+
+/// Leaves out values that can identify a person.
+impl fmt::Debug for RadioDifference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = f.debug_struct("RadioDifference");
+        debug.field("label", &self.label);
+        if self.is_private {
+            return debug.finish_non_exhaustive();
+        }
+        debug
+            .field("before", &self.before)
+            .field("after", &self.after)
+            .finish()
+    }
 }
 
 /// Settings that belong together and that someone changed, such as those of one
@@ -293,6 +311,10 @@ impl RadioFile {
             return Err(Error::BadValue("this setting can't be changed"));
         };
         control.check(value)?;
+        if path == [OWNER_ID] && *value == RadioValue::Text(String::new()) {
+            let reason = "the radio would replace an empty ID with one of its own";
+            return Err(Error::BadValue(reason));
+        }
         if control.value().as_ref() == Some(value) {
             return Ok(());
         }
@@ -1159,6 +1181,7 @@ fn differences(old: &[Facts], new: &[Facts]) -> Vec<RadioChange> {
                 label: fact.label.clone(),
                 before,
                 after,
+                is_private: is_private(&fact.path),
             });
         }
         if !differences.is_empty() {
