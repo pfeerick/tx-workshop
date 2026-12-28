@@ -616,11 +616,18 @@ impl RadioGroup {
             }) => {
                 let value = moving.map(|value| number.unit.text(value));
                 let slider = Slider::new(slider).accessibility_label(name);
+                let ends = match number.unit {
+                    RadioUnit::Mix(_) => ["Colour 1", "Colour 2"].map(Some),
+                    _ => [None, None],
+                };
+                let [low, high] = ends.map(|end| end.map(|end| hint(end, cx).flex_none()));
                 area.child(
                     h_flex()
                         .min_h_6()
                         .gap_4()
+                        .children(low)
                         .child(div().w(px(SLIDER_WIDTH)).flex_none().child(slider))
+                        .children(high)
                         .child(text(value.unwrap_or_else(|| setting.value.clone()))),
                 )
                 .into_any_element()
@@ -648,9 +655,16 @@ impl RadioGroup {
                     Some(error) => hint(error.clone(), cx).text_color(cx.theme().danger),
                     None => hint(more, cx),
                 };
+                // The number is in steps, which say little.
+                let meaning = match control {
+                    RadioControl::Number(number) => (number.value)
+                        .filter(|_| matches!(number.unit, RadioUnit::Correction(_)))
+                        .map(|value| text(number.unit.text(value))),
+                    _ => None,
+                };
                 // A question would come at the first letter.
                 let caution = setting.caution.map(|caution| hint(caution, cx));
-                let row = h_flex().gap_2().child(field).child(more);
+                let row = h_flex().gap_2().child(field).children(meaning).child(more);
                 area.child(v_flex().gap_1().child(row).children(caution))
                     .into_any_element()
             }
