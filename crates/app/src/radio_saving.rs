@@ -381,7 +381,7 @@ fn ask_about_models(
 }
 
 /// Both values of each setting that differs.
-fn differences(
+pub fn differences(
     changes: &[RadioChange],
     before: &'static str,
     after: &'static str,

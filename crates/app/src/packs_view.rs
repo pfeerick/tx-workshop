@@ -147,7 +147,7 @@ impl Group {
     }
 }
 
-const ROW: gpui::Pixels = px(24.);
+pub const ROW: gpui::Pixels = px(24.);
 const MOST_ROWS: usize = 8;
 const DIALOG_HEIGHT: gpui::Pixels = px(480.);
 
@@ -164,7 +164,7 @@ pub fn tick(ticked: &mut Vec<StoredPack>, pack: &StoredPack) {
     ticked.push(pack.clone());
 }
 
-fn counted(count: usize, what: &str) -> String {
+pub fn counted(count: usize, what: &str) -> String {
     match count {
         1 => format!("1 {what}"),
         count => format!("{count} {what}s"),
@@ -1147,11 +1147,11 @@ impl OnCard {
     }
 }
 
-fn steps(reporter: &Reporter, steps: Steps) -> ControlFlow<()> {
+pub fn steps(reporter: &Reporter, steps: Steps) -> ControlFlow<()> {
     reporter.report(steps.done, Some(steps.total))
 }
 
-fn boxed(count: usize, rows: gpui::UniformList, cx: &App) -> gpui::Div {
+pub fn boxed(count: usize, rows: gpui::UniformList, cx: &App) -> gpui::Div {
     div()
         .py_1()
         .border_1()
@@ -1160,7 +1160,7 @@ fn boxed(count: usize, rows: gpui::UniformList, cx: &App) -> gpui::Div {
         .child(rows.h(ROW * count.min(MOST_ROWS) as f32))
 }
 
-fn section(title: &'static str, cx: &App) -> gpui::Div {
+pub fn section(title: &'static str, cx: &App) -> gpui::Div {
     div()
         .pt_3()
         .border_t_1()
@@ -1169,7 +1169,7 @@ fn section(title: &'static str, cx: &App) -> gpui::Div {
         .child(title)
 }
 
-fn notice(is_error: bool, cx: &App) -> gpui::Div {
+pub fn notice(is_error: bool, cx: &App) -> gpui::Div {
     let theme = cx.theme();
     let color = match is_error {
         true => theme.danger.opacity(0.12),

@@ -64,6 +64,7 @@ mod telemetry_screens;
 #[cfg(test)]
 mod test_card;
 mod timers;
+mod to_card;
 mod transmitter_form;
 mod transmitters;
 mod usb;
