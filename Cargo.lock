@@ -7482,6 +7482,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tx-workshop-archive"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "jiff 1.1.1",
+ "serde",
+ "thiserror 2.0.24",
+ "zip",
+]
+
+[[package]]
 name = "tx-workshop-describe"
 version = "0.1.0"
 dependencies = [
@@ -7513,6 +7524,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.24",
+ "tx-workshop-archive",
  "tx-workshop-download",
  "zip",
 ]

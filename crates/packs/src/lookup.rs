@@ -5,8 +5,9 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use tx_workshop_archive::{CardPath, key};
+
 use crate::error::{AtPath, Error, Result};
-use crate::path::{CardPath, key};
 
 /// Finds files on a card, where capital and small letters are the same, also if
 /// the card is a folder on a computer that tells them apart.
