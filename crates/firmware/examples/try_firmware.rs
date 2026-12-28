@@ -8,7 +8,8 @@
 //! - `read FOLDER` reads the radio's firmware and keeps it in the folder. Then it
 //!   opens the copy again.
 //! - `download BOARD FOLDER [RELEASE]` gets EdgeTX's firmware for a radio, such as
-//!   `gx12`, from the newest release or from another one, such as `v2.12.6`.
+//!   `gx12`, from the newest release or from another one, such as `v2.12.6`. With
+//!   `all` for `BOARD`, it gets that for all radios.
 
 use std::ops::ControlFlow;
 
@@ -62,7 +63,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         ["download", board, folder, ref tag @ ..] => {
-            let radio = Radio::for_board(board).ok_or("This radio isn't known.")?;
             let store = FirmwareStore::new(folder);
             let releases = store.releases(&mut show_download)?;
             let release = match tag {
@@ -70,6 +70,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 [tag, ..] => releases.all().iter().find(|release| release.tag == *tag),
             };
             let release = release.ok_or("There is no such release.")?;
+            if board == "all" {
+                let all = store.download_all(release, &mut show_download)?;
+                println!();
+                for stored in &all.stored {
+                    let version = store.open(stored)?.version().to_owned();
+                    println!("{} {version}, {} bytes", stored.board, stored.bytes);
+                }
+                let missing: Vec<_> = all.missing.iter().map(|radio| radio.board).collect();
+                println!("Nothing for: {}", missing.join(", "));
+                for (radio, why) in &all.wrong {
+                    println!("{}: {why}", radio.board);
+                }
+                return Ok(());
+            }
+            let radio = Radio::for_board(board).ok_or("This radio isn't known.")?;
             let stored = store.download(release, radio, false, &mut show_download)?;
             println!();
             let version = store.open(&stored)?.version().to_owned();
