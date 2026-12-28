@@ -391,6 +391,28 @@ pub(crate) fn clear(curves: &mut Section, numbers: &mut Section, number: u8) -> 
     Ok(())
 }
 
+/// Makes curves copies of those of another model, or of this one as it was.
+/// `places` has the number there and the one here of each, counted from 1.
+pub(crate) fn paste(
+    curves: &mut Section,
+    numbers: &mut Section,
+    from: (&Section, &Section),
+    places: &[(u8, u8)],
+) -> Result<(), Error> {
+    let before = count_numbers(curves);
+    for (theirs, ours) in places {
+        curve(curves, numbers, *ours)?;
+        let new = CustomCurve {
+            number: *ours,
+            ..curve(from.0, from.1, *theirs)?
+        };
+        put_numbers(curves, numbers, &new);
+        let entry = |number: &u8| (number - 1).to_string();
+        curves.paste_entry(&entry(ours), from.0, &entry(theirs));
+    }
+    check_count(before, count_numbers(curves))
+}
+
 fn curve(curves: &Section, numbers: &Section, number: u8) -> Result<CustomCurve, Error> {
     let mut all = read(curves, numbers).into_iter();
     all.find(|curve| curve.number == number)
@@ -398,12 +420,31 @@ fn curve(curves: &Section, numbers: &Section, number: u8) -> Result<CustomCurve,
 }
 
 /// Puts a curve's numbers in the list, and moves those of later curves if it
-/// needs more or fewer than it had.
+/// needs more or fewer than it had. Don't use the sections if this fails.
 fn write_numbers(
     curves: &Section,
     numbers: &mut Section,
     curve: &CustomCurve,
 ) -> Result<(), Error> {
+    let (before, after) = put_numbers(curves, numbers, curve);
+    check_count(before, after)
+}
+
+/// How many numbers the curves have together.
+fn count_numbers(curves: &Section) -> usize {
+    places(&curves.reader()).last().map_or(0, |last| last.end)
+}
+
+fn check_count(before: usize, after: usize) -> Result<(), Error> {
+    if after > MAX_CURVE_NUMBERS && after > before {
+        return Err(Error::TooManyCurvePoints);
+    }
+    Ok(())
+}
+
+/// Does that even if there is no room, and returns how many numbers there were
+/// and how many there are now.
+fn put_numbers(curves: &Section, numbers: &mut Section, curve: &CustomCurve) -> (usize, usize) {
     let places = places(&curves.reader());
     let end = places.last().map_or(0, |last| last.end);
     let now: Vec<_> = {
@@ -415,9 +456,6 @@ fn write_numbers(
         places[usize::from(curve.number - 1)].clone(),
         curve.numbers(),
     );
-    if new.len() > MAX_CURVE_NUMBERS && new.len() > now.len() {
-        return Err(Error::TooManyCurvePoints);
-    }
     for place in 0..now.len().max(new.len()) {
         // What comes after the last curve has no meaning, so take it as unknown
         // when a curve moves there.
@@ -432,7 +470,7 @@ fn write_numbers(
             }
         }
     }
-    Ok(())
+    (now.len(), new.len())
 }
 
 /// Whether `saved` has what the radio makes of a curve of `sent` when it saves

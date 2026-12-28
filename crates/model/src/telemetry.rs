@@ -412,6 +412,27 @@ impl Calculation {
         all.into_iter().filter(|number| *number != 0).collect()
     }
 
+    /// The same calculation from sensors with other numbers.
+    fn renumbered(mut self, number: impl Fn(u8) -> u8) -> Calculation {
+        match &mut self {
+            Calculation::Combine { sources, .. } => {
+                for source in sources {
+                    if let SensorSource::Sensor { number: own, .. } = source {
+                        *own = number(*own);
+                    }
+                }
+            }
+            Calculation::Total { sensor }
+            | Calculation::Consumption { sensor }
+            | Calculation::Cell { sensor, .. } => *sensor = number(*sensor),
+            Calculation::Distance { position, altitude } => {
+                *position = number(*position);
+                *altitude = number(*altitude);
+            }
+        }
+        self
+    }
+
     fn check(&self, now: Option<&Calculation>, radio: &RadioType) -> Result<(), Error> {
         let kept = now.map(Calculation::sensors).unwrap_or_default();
         let is_good = |number: &u8| *number <= radio.sensors || kept.contains(number);
@@ -739,6 +760,18 @@ pub(crate) fn copy(sensors: &mut Section, number: u8, radio: &RadioType) -> Resu
     let new = free_number(sensors, radio)?;
     sensors.copy_entry(&entry, &(new - 1).to_string());
     Ok(new)
+}
+
+/// Gives other numbers to the sensors that one is worked out from. All count
+/// from 1.
+pub(crate) fn renumber(sensors: &mut Section, entry: &str, number: impl Fn(u8) -> u8) {
+    let now = Sensor::read(&sensors.reader(), entry, 0);
+    if let SensorKind::Calculated(now) = now.kind {
+        let new = now.renumbered(number);
+        if new != now {
+            write_calculation(sensors, entry, Some(&now), &new);
+        }
+    }
 }
 
 /// Removes a sensor. The others keep their numbers.

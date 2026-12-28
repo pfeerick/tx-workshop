@@ -37,6 +37,8 @@ pub enum Error {
     NoSuchMix,
     /// The new value is outside what the radio accepts.
     BadValue(&'static str),
+    /// This line can't be pasted here, so none was.
+    NotPasted { line: String, source: Box<Error> },
     /// Something that is about many models failed for this one, so none was
     /// changed.
     InModel { model: String, source: Box<Error> },
@@ -93,8 +95,8 @@ impl fmt::Display for Error {
                 write!(f, "{} is empty or still being written", path.display())
             }
             Error::NotEditable(problem) => problem.fmt(f),
-            Error::TooManyMixes => f.write_str("the model already has 64 mixes"),
-            Error::TooManyInputLines => f.write_str("the model already has 64 input lines"),
+            Error::TooManyMixes => f.write_str("a model can't have more than 64 mixes"),
+            Error::TooManyInputLines => f.write_str("a model can't have more than 64 input lines"),
             Error::TooManyCurvePoints => f.write_str(
                 "the radio has no room for more curve points. Use fewer points in another curve, or \
                  space them evenly",
@@ -102,6 +104,7 @@ impl fmt::Display for Error {
             Error::NoSuchInputLine => f.write_str("the input line is no longer in the model"),
             Error::NoSuchMix => f.write_str("the mix is no longer in the model"),
             Error::BadValue(what) => f.write_str(what),
+            Error::NotPasted { line, source } => write!(f, "{line} can't be pasted here: {source}"),
             Error::InModel { model, source } => {
                 write!(f, "nothing was changed, because of {model}: {source}")
             }
@@ -145,7 +148,9 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Io { source, .. } => Some(source),
-            Error::InModel { source, .. } | Error::PartlyChanged { source, .. } => Some(source),
+            Error::NotPasted { source, .. }
+            | Error::InModel { source, .. }
+            | Error::PartlyChanged { source, .. } => Some(source),
             Error::NotTried(source) => Some(&**source),
             _ => None,
         }
