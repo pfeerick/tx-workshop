@@ -47,6 +47,22 @@ impl From<tx_workshop_download::Error> for Error {
     }
 }
 
+impl From<tx_workshop_card::Error> for Error {
+    fn from(error: tx_workshop_card::Error) -> Error {
+        use tx_workshop_card::Error as Card;
+        match error {
+            Card::Cancelled => Error::Cancelled,
+            Card::BadList(path, reason) => Error::BadList(path, reason),
+            Card::NoSpace { needed, free } => Error::NoSpace { needed, free },
+            Card::InTheWay(path) => Error::InTheWay(path),
+            Card::Changed(path) => Error::Changed(path),
+            Card::Interrupted => Error::Interrupted,
+            Card::Busy => Error::Busy,
+            Card::File { path, source } => Error::File { path, source },
+        }
+    }
+}
+
 impl From<tx_workshop_archive::BadArchive> for Error {
     fn from(problem: tx_workshop_archive::BadArchive) -> Error {
         Error::BadPack(problem.0)

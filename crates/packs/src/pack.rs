@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use tx_workshop_archive::{Archive, ArchiveFile, Limits};
+use tx_workshop_card::Contents;
 
 use crate::error::Result;
-use crate::lookup::Contents;
 
 /// Far above what a real pack has.
 const LIMITS: Limits = Limits {
@@ -26,12 +26,10 @@ pub struct Pack(Archive);
 /// compiled copy.
 pub type PackFile = ArchiveFile;
 
-impl From<&PackFile> for Contents {
-    fn from(file: &PackFile) -> Contents {
-        Contents {
-            size: file.size,
-            crc: file.crc,
-        }
+pub(crate) fn contents_of(file: &PackFile) -> Contents {
+    Contents {
+        size: file.size,
+        crc: file.crc,
     }
 }
 
