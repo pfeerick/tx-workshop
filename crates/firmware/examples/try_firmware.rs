@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Tries the library on firmware files, or on a radio that is plugged in. It never
+//! writes to a radio.
+//!
+//! - `check FILE...` says which radio each file is for.
+//! - `find` says which radio is in DFU mode, or which one shows its UF2 drive.
+//! - `read FOLDER` reads the radio's firmware and keeps it in the folder. Then it
+//!   opens the copy again.
+
+use std::ops::ControlFlow;
+
+use tx_workshop_firmware::{
+    Backups, ConnectedRadio, Error, Firmware, FirmwareFile, LINUX_RULE, Progress, Uf2Drive,
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    match words[..] {
+        ["check", ref files @ ..] => {
+            for file in files {
+                println!("{file}: {}", check(file));
+            }
+        }
+        ["find"] => {
+            for drive in Uf2Drive::find() {
+                let (board, version) = (drive.radio.board, drive.bootloader);
+                println!(
+                    "{}: UF2 drive of {board}, {version}",
+                    drive.folder.display()
+                );
+            }
+            match find()? {
+                Some(_) => println!("Unplug it when you are done. Nothing was changed."),
+                None => println!("Nothing is in DFU mode."),
+            }
+        }
+        ["read", folder] => {
+            let file;
+            let radio = if let Some(drive) = Uf2Drive::find().first() {
+                file = drive.read(&mut show)?;
+                drive.radio
+            } else {
+                let mut connected = find()?.ok_or("Nothing is in DFU mode.")?;
+                file = connected.read(&mut show)?;
+                connected.radio().ok_or(Error::UnknownRadio)?
+            };
+            println!();
+            let backup = Backups::new(folder).keep(radio, &file, jiff::Timestamp::now())?;
+            let version = backup.open()?.version().to_owned();
+            println!("{}: {} {version}", backup.path.display(), radio.board);
+        }
+        _ => println!("Use: check FILE..., find, or read FOLDER"),
+    }
+    Ok(())
+}
+
+fn check(file: &str) -> String {
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(error) => return error.to_string(),
+    };
+    let file = match FirmwareFile::open(bytes) {
+        Ok(file) => file,
+        Err(error) => return error.to_string(),
+    };
+    match Firmware::check(file) {
+        Ok(firmware) => format!("{} {}", firmware.radio().board, firmware.version()),
+        Err(error) => error.to_string(),
+    }
+}
+
+fn find() -> Result<Option<ConnectedRadio>, Error> {
+    let found = ConnectedRadio::find();
+    if let Err(Error::NoPermission) = found {
+        println!("Linux needs this in /etc/udev/rules.d/70-tx-workshop.rules:\n{LINUX_RULE}");
+    }
+    let found = found?;
+    if let Some(radio) = &found {
+        match (radio.name(), radio.radio()) {
+            (Some(name), Some(_)) => println!("In DFU mode: {} {}", name.board, name.version),
+            (Some(name), None) => println!("In DFU mode, with another processor: {name:?}"),
+            _ => println!("In DFU mode, without the name of an EdgeTX radio"),
+        }
+    }
+    Ok(found)
+}
+
+fn show(progress: Progress) -> ControlFlow<()> {
+    let Progress {
+        stage, done, total, ..
+    } = progress;
+    print!("\r{stage:?}: {done} of {total}     ");
+    ControlFlow::Continue(())
+}

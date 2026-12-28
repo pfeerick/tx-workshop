@@ -115,6 +115,32 @@ TMPDIR=/Volumes/TESTCARD cargo test -p tx-workshop-card
 hdiutil detach /Volumes/TESTCARD
 ```
 
+The tests of `crates/firmware` use a stand-in for a radio, and never look for a real one. To try it with a radio, run its example, which only reads. It finds a radio in DFU mode, or one whose bootloader shows its `EDGETX_UF2` drive, and saves a copy of its firmware in a folder:
+
+```sh
+cargo run --release -p tx-workshop-firmware --example try_firmware -- find
+cargo run --release -p tx-workshop-firmware --example try_firmware -- read target/firmware
+```
+
+[EdgeTX's manual](https://manual.edgetx.org/) says how to start DFU mode on each radio. What the computer needs for it:
+
+- **macOS** needs nothing.
+- **Linux** needs a rule that lets you use the radio. Save this line as `/etc/udev/rules.d/70-tx-workshop.rules`, run `sudo udevadm control --reload`, and plug the radio in again:
+
+  ```
+  SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="df11", TAG+="uaccess"
+  ```
+
+- **Windows** needs the WinUSB driver for the device `STM32 BOOTLOADER`. [Zadig](https://zadig.akeo.ie/) can install it while the radio is in DFU mode.
+
+If you change what `crates/firmware` accepts, also check it with the files of an [EdgeTX release](https://github.com/EdgeTX/edgetx/releases). Unpack the release's firmware zip outside this repository, and never add a file from it. Each line should name the same radio as the file does:
+
+```sh
+cargo run --release -p tx-workshop-firmware --example try_firmware -- check path/to/files/*
+```
+
+Never write to a radio to test a change unless you know how to get it going again. The specification says how for each kind of radio.
+
 To look at the reports that `crates/report` makes without starting the app, run its example with a radio's settings file, a model file and an existing folder. It writes `radio.pdf` and `model.pdf` to the folder, and the same reports as web pages. A picture for the model can follow the folder:
 
 ```sh
