@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::labels::LabelLanguage;
 use crate::model_list::LabelMatch;
 use crate::names::{Source, SourceKind, SourceNames};
+use crate::on_card::OnCard;
 use crate::page::Page;
 use crate::radio_control::RadioControl;
 use crate::radio_fields::{File, NOT_SHOWN, Which, groups};
@@ -25,6 +26,25 @@ pub(crate) const MODEL_NUMBER: &str = "currModel";
 /// The file with this number on a radio without colour.
 pub(crate) fn numbered_model(number: u8) -> String {
     format!("model{number:02}.yml")
+}
+
+/// Whether a radio that selects its model by the file's name can select this one.
+/// It ignores files with another name, and cuts off longer ones.
+pub(crate) fn is_model_name(file: &str) -> bool {
+    let file = file.to_ascii_lowercase();
+    let number = file
+        .strip_prefix("model")
+        .and_then(|n| n.strip_suffix(".yml"));
+    number.is_some_and(|n| (1..=8).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// How many models such a radio can have.
+pub(crate) const NUMBERED_MODELS: u8 = 60;
+
+/// The number that such a radio has for a file, if it can select it.
+pub(crate) fn number_of_model(file: &str) -> Option<u8> {
+    let mut numbers = 0..NUMBERED_MODELS;
+    numbers.find(|number| numbered_model(*number).eq_ignore_ascii_case(file))
 }
 
 /// One setting, or a group of nested ones.
@@ -125,13 +145,14 @@ pub struct RadioSettings {
 impl RadioSettings {
     /// Reads the contents of `radio.yml`.
     pub fn from_bytes(bytes: &[u8]) -> RadioSettings {
-        RadioSettings::read(&split_lines(bytes), Which::InFile, &|_| false)
+        RadioSettings::read(&split_lines(bytes), None, Which::InFile, &|_| false)
     }
 
     /// `can_edit` says whether a setting at the top of the file, with those
     /// inside it, can be changed.
     pub(crate) fn read(
         lines: &[Line],
+        card: Option<&OnCard>,
         which: Which,
         can_edit: &dyn Fn(&str) -> bool,
     ) -> RadioSettings {
@@ -147,6 +168,7 @@ impl RadioSettings {
             lines,
             nodes: &nodes,
             names: &names,
+            card,
         };
         let set = |list: &str, control: &str, setting: &str| {
             in_each(lines, &nodes, list, setting)

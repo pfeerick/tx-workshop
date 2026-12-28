@@ -3401,7 +3401,7 @@ pub(crate) mod tests {
         // A list that the Manage models screen shares with the settings.
         show(&main, Screen::Models, cx);
         assert!(cx.debug_bounds("radio-labelMultiMode").is_some());
-        assert!(cx.debug_bounds("radio-currModelFilename").is_none());
+        assert!(cx.debug_bounds("radio-currModelFilename").is_some());
 
         // A slider, with the mouse and then the keyboard.
         show(&main, Screen::Settings, cx);
