@@ -6,7 +6,7 @@
 use crate::button::{COLOURS, PARTS};
 use crate::module_type::{Bluetooth, ModuleType};
 use crate::names::{Source, SourceKind, SourceNames, SwitchLetter};
-use crate::on_card::{BUILT_IN_THEME, OnCard, THEME_NAME_BYTES};
+use crate::on_card::OnCard;
 use crate::page::Page;
 use crate::radio::{
     MODEL_NUMBER, Setting, SettingGroup, goes_by_number, is_model_name, number_of_model,
@@ -16,6 +16,7 @@ use crate::radio_control::{RadioChoice, RadioControl, RadioNumber, RadioUnit, Ra
 use crate::radio_support::{Screen, StatusLight};
 use crate::radios::{KnobType, RadioType, SwitchType};
 use crate::text::{Line, Node, find};
+use crate::theme::{BUILT_IN_THEME, theme_in_use};
 
 /// Longest name of a switch, knob or stick.
 pub(crate) const CONTROL_NAME_BYTES: usize = 3;
@@ -133,8 +134,7 @@ fn usual_form(file: &File, path: &[&str], raw: &str) -> String {
         }
         // And shows 0 as the first step.
         (["lightAutoOff"], "0") if file.radio.has_colour_screen => "1",
-        (["selectedTheme"], "") => BUILT_IN_THEME,
-        (["selectedTheme"], _) => &raw[..raw.floor_char_boundary(THEME_NAME_BYTES)],
+        (["selectedTheme"], _) => theme_in_use(raw),
         (["currModelFilename"], _) => {
             let mut models = file.card.iter().flat_map(|card| &card.models);
             let same = models.find(|model| model.file.eq_ignore_ascii_case(raw));
