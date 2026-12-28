@@ -217,9 +217,15 @@ fn closing_quote(value: &[u8]) -> Option<usize> {
     if value.first() != Some(&b'"') {
         return None;
     }
-    (1..value.len())
-        .find(|&i| value[i] == b'"' && value[i - 1] != b'\\')
-        .or_else(|| (1..value.len()).rev().find(|&i| value[i] == b'"'))
+    let mut i = 1;
+    while i < value.len() {
+        match value[i] {
+            b'"' => return Some(i),
+            b'\\' => i += 2,
+            _ => i += 1,
+        }
+    }
+    (1..value.len()).rev().find(|&i| value[i] == b'"')
 }
 
 /// What the radio makes of the rest of a line, which can differ from
@@ -269,6 +275,7 @@ pub(crate) fn decode(raw: &[u8]) -> Vec<u8> {
             [b'\\', b'n', ..] => Some(b'\n'),
             [b'\\', b'f', ..] => Some(0x0c),
             [b'\\', b'r', ..] => Some(b'\r'),
+            [b'\\', byte @ (b'"' | b'\\'), ..] => Some(byte),
             [b'\\', b'x', high, low, ..] => {
                 let hex = |b: u8| (b as char).to_digit(16);
                 if let (Some(high), Some(low)) = (hex(high), hex(low)) {
@@ -692,6 +699,8 @@ mod tests {
         }
         let (lines, nodes) = tree("a: \"x: y\"  \n");
         assert_eq!(nodes[0].text(&lines), "x: y");
+        let (lines, nodes) = tree(r#"a: "My \"Big\" \\" # "x""#);
+        assert_eq!(nodes[0].text(&lines), r#"My "Big" \"#);
     }
 
     #[test]
