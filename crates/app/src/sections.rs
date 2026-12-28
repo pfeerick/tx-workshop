@@ -13,7 +13,7 @@ use crate::entry_table::{EntryTable, Page};
 use crate::form;
 use crate::global_functions::GlobalFunctions;
 use crate::radio_document::RadioDocument;
-use crate::radio_group::{self, RadioGroup};
+use crate::radio_group::{self, RadioGroup, Search};
 use crate::radio_saving::RadioSaving;
 use crate::session::Places;
 use gpui::{
@@ -21,7 +21,10 @@ use gpui::{
     SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Sizable, h_flex, scroll::ScrollableElement, v_flex,
+    ActiveTheme, Icon, IconName, Sizable, h_flex,
+    input::{Escape, Input, InputEvent, InputState},
+    scroll::ScrollableElement,
+    v_flex,
 };
 
 const MODEL: &str = "model";
@@ -70,9 +73,13 @@ pub struct SectionPage {
     radio: Option<Entity<RadioDocument>>,
     /// Above the radio's settings.
     saving: Option<Entity<RadioSaving>>,
+    /// The field to look for a setting, on the page with the radio's settings.
+    field: Option<Entity<InputState>>,
+    search: Search,
     sections: Vec<Section>,
     scroll: ScrollHandle,
     _observer: Subscription,
+    _typing: Option<Subscription>,
 }
 
 /// The open sections. A file that isn't there is from before the first change.
@@ -114,14 +121,24 @@ impl SectionPage {
     pub fn of_radio(
         radio: &Entity<RadioDocument>,
         saving: Entity<RadioSaving>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SectionPage {
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Find a setting"));
+        let typing = cx.subscribe_in(&field, window, |this, field, event, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                let search = Search::new(&field.read(cx).value());
+                this.look_for(search, window, cx);
+            }
+        });
         let observer = cx.observe(radio, |this, _, cx| {
             this.follow_radio(cx);
             cx.notify();
         });
         let mut this = SectionPage::new(RADIO, Some(radio.clone()), Vec::new(), observer, cx);
         this.saving = Some(saving);
+        this.field = Some(field);
+        this._typing = Some(typing);
         this.follow_radio(cx);
         this
     }
@@ -187,9 +204,12 @@ impl SectionPage {
             name,
             radio,
             saving: None,
+            field: None,
+            search: Search::default(),
             sections,
             scroll: ScrollHandle::new(),
             _observer: observer,
+            _typing: None,
         }
     }
 
@@ -214,6 +234,54 @@ impl SectionPage {
             (page, section.title)
         });
         titles.collect()
+    }
+
+    #[cfg(test)]
+    pub fn search_field(&self) -> Option<Entity<InputState>> {
+        self.field.clone()
+    }
+
+    fn look_for(&mut self, search: Search, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search == search {
+            return;
+        }
+        self.search = search;
+        self.scroll.set_offset(gpui::Point::default());
+        for index in 0..self.sections.len() {
+            // What it finds is open.
+            if !self.search.is_empty() && self.is_found(index, cx) {
+                self.get_ready(index, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn stop_searching(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = &self.field {
+            field.update(cx, |field, cx| field.set_value("", window, cx));
+        }
+        self.look_for(Search::default(), window, cx);
+    }
+
+    /// What is left to find inside a section, after the words in its own name.
+    fn search_in(&self, index: usize) -> Search {
+        let section = &self.sections[index];
+        let search = self.search.without(long_title(section.title));
+        match section.page {
+            // It would find most of the settings.
+            None | Some(RADIO_SETUP) => search,
+            Some(page) => search.without(page),
+        }
+    }
+
+    fn is_found(&self, index: usize, cx: &App) -> bool {
+        let search = self.search_in(index);
+        match &self.sections[index].body {
+            Body::Settings(group) => search.finds_any(group.read(cx).settings(cx)),
+            Body::Table(table) | Body::Functions { table, .. } => {
+                search.is_empty() || search.without(&table.read(cx).summary(cx).0).is_empty()
+            }
+        }
     }
 
     fn key(&self, index: usize) -> String {
@@ -255,6 +323,7 @@ impl SectionPage {
     /// Opens a section and brings it to the top.
     pub fn jump(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.sections.len() {
+            self.stop_searching(window, cx);
             if !self.is_open(index, cx) {
                 self.set_open(index, true, window, cx);
             }
@@ -306,7 +375,8 @@ impl SectionPage {
         // A page with one section of the same name needs no heading above it.
         let is_whole_page = section.page == Some(title);
         let heading = heading.filter(|_| !is_whole_page);
-        let open = self.is_open(index, cx);
+        let is_search = !self.search.is_empty();
+        let open = is_search || self.is_open(index, cx);
         let muted = cx.theme().muted_foreground;
         let (summary, warnings) = match &section.body {
             Body::Table(table) | Body::Functions { table, .. } => {
@@ -360,16 +430,19 @@ impl SectionPage {
                     .gap_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .cursor_pointer()
-                    .tab_index(0)
                     .aria_label(label)
-                    .aria_expanded(open)
-                    .hover(|row| row.bg(cx.theme().accent.opacity(0.6)))
-                    .focus_visible(|row| row.bg(cx.theme().accent))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_open(index, !open, window, cx);
-                    }))
-                    .child(Icon::new(chevron).small().text_color(muted))
+                    // A search shows all that it finds.
+                    .when(!is_search, |row| {
+                        row.cursor_pointer()
+                            .tab_index(0)
+                            .aria_expanded(open)
+                            .hover(|row| row.bg(cx.theme().accent.opacity(0.6)))
+                            .focus_visible(|row| row.bg(cx.theme().accent))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.set_open(index, !open, window, cx);
+                            }))
+                            .child(Icon::new(chevron).small().text_color(muted))
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -395,13 +468,45 @@ impl SectionPage {
 
 impl Render for SectionPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let titles = self.titles().into_iter().enumerate();
-        let sections = titles.map(|(index, (heading, _))| self.section(index, heading, cx));
-        let sections: Vec<_> = sections.collect();
+        let mut sections = Vec::new();
+        let mut last = None;
+        for index in 0..self.sections.len() {
+            if !self.search.is_empty() && !self.is_found(index, cx) {
+                continue;
+            }
+            let search = self.search_in(index);
+            let section = &self.sections[index];
+            let page = section.page;
+            if let Body::Settings(group) = &section.body {
+                group.update(cx, |group, cx| group.search(search, cx));
+            }
+            let heading = page.filter(|page| last != Some(*page));
+            last = page;
+            sections.push(self.section(index, heading, cx));
+        }
+        if sections.is_empty() && !self.search.is_empty() {
+            let none = div().debug_selector(|| "nothing-found".into()).p_3();
+            let none = none.text_color(cx.theme().muted_foreground);
+            sections.push(none.child("No setting has this name.").into_any_element());
+        }
+        let field = self.field.as_ref().map(|field| {
+            let icon = Icon::new(IconName::Search).small();
+            let input = Input::new(field).small().cleanable(true).prefix(icon);
+            let bar = div()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(cx.theme().border);
+            bar.on_action(cx.listener(|this, _: &Escape, window, cx| {
+                this.stop_searching(window, cx);
+            }))
+            .child(div().w(px(280.)).child(input.aria_label("Find a setting")))
+        });
         v_flex()
             .size_full()
             .min_w_0()
             .children(self.saving.clone())
+            .children(field)
             .child(
                 div()
                     .relative()
