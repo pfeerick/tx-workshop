@@ -434,6 +434,35 @@ fn usual_button_colors_are_not_a_change() {
     assert!(!model(NEW).has_same_part(Part::Buttons, &colors(255, 9)));
 }
 
+#[test]
+fn edits_button_colors() {
+    let mk3 = RadioType::for_board("tx16smk3").unwrap();
+    let mut new = model(NEW);
+    let colors = |model: &Model, radio| {
+        let button = model.buttons(radio)[1].clone();
+        (button.on_colour, button.off_colour)
+    };
+    assert_eq!(colors(&new, &T15), (None, None));
+    assert!(new.edit_button(2, ButtonEdit::OnColour(1), &T15).is_err());
+    assert_eq!(colors(&new, mk3), (Some(0xFF_FFFF), Some(0)));
+    new.edit_button(2, ButtonEdit::OnColour(0xFF_FFFF), mk3)
+        .unwrap();
+    assert!(!new.has_changes());
+    assert!(
+        new.edit_button(2, ButtonEdit::OnColour(1 << 24), mk3)
+            .is_err()
+    );
+    new.edit_button(2, ButtonEdit::OnColour(0xFF_80_00), mk3)
+        .unwrap();
+    new.edit_button(2, ButtonEdit::OffColour(0x00_00_09), mk3)
+        .unwrap();
+    assert!(text(&new).contains("onColor:\n         r: 255\n         g: 128\n         b: 0\n"));
+    // Another radio's file can have them too.
+    let again = model(&text(&new));
+    assert_eq!(colors(&again, &T15), (Some(0xFF_80_00), Some(9)));
+    assert_eq!(new.changed_parts(), [Part::Buttons]);
+}
+
 /// Whether a button is on isn't a setting.
 #[test]
 fn a_pressed_button_is_not_a_change() {

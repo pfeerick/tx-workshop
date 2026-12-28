@@ -5,13 +5,14 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, IntoElement, ParentElement, Pixels,
-    Render, SharedString, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, Hsla, IntoElement, ParentElement,
+    Pixels, Render, Rgba, SharedString, Styled, Subscription, Window, div, prelude::*, px, rgb,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable,
     button::{Button, ButtonGroup, ButtonVariants},
     checkbox::Checkbox,
+    color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect},
     h_flex,
     input::{Input, InputEvent, InputState},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
@@ -183,6 +184,46 @@ pub fn labelled(title: impl Into<SharedString>, control: impl IntoElement, cx: &
                 .child(title.into()),
         )
         .child(control)
+}
+
+/// What a colour picker works on, for a colour as `0xRRGGBB`.
+pub fn colour_state<E: 'static>(
+    colour: u32,
+    window: &mut Window,
+    cx: &mut Context<E>,
+    pick: impl Fn(&mut E, u32, &mut Window, &mut Context<E>) + 'static,
+) -> (Entity<ColorPickerState>, Subscription) {
+    let state = cx.new(|cx| ColorPickerState::new(window, cx).default_value(rgb(colour)));
+    let picked = cx.subscribe_in(&state, window, move |this, state, event, window, cx| {
+        let ColorPickerEvent::Change(Some(colour)) = event else {
+            return;
+        };
+        // A light can't be see-through.
+        if colour.a < 1. {
+            let solid = Hsla { a: 1., ..*colour };
+            state.update(cx, |state, cx| state.set_value(solid, window, cx));
+        }
+        pick(this, number_of(*colour), window, cx);
+    });
+    (state, picked)
+}
+
+fn number_of(colour: Hsla) -> u32 {
+    let colour = Rgba::from(colour);
+    let part = |part: f32| (part.clamp(0., 1.) * 255.).round() as u8;
+    u32::from_be_bytes([0, part(colour.r), part(colour.g), part(colour.b)])
+}
+
+/// A field that opens a colour picker.
+pub fn colour_field(state: &Entity<ColorPickerState>, name: impl Into<SharedString>) -> gpui::Div {
+    // A light mixes these best. Black is off.
+    const LIGHTS: [u32; 10] = [
+        0xFF_0000, 0xFF_8000, 0xFF_FF00, 0x00_FF00, 0x00_FFFF, 0x00_00FF, 0x80_00FF, 0xFF_00FF,
+        0xFF_FFFF, 0x00_0000,
+    ];
+    let lights = LIGHTS.map(|colour| rgb(colour).into()).to_vec();
+    let field = ColorSelect::new(state).small().featured_colors(lights);
+    div().w(px(132.)).child(field.accessibility_label(name))
 }
 
 pub fn hint(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
@@ -925,6 +966,14 @@ pub fn side_by_side<T>(groups: Vec<Vec<T>>, count: usize) -> Vec<Vec<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colours_stay_the_same() {
+        for step in 0..4096 {
+            let colour = step * 4099 % 0x100_0000;
+            assert_eq!(number_of(rgb(colour).into()), colour);
+        }
+    }
 
     #[test]
     fn only_some_switches_have_an_opposite() {

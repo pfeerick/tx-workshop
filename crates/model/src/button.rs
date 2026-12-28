@@ -100,7 +100,14 @@ pub struct Button {
     /// Pressing a button turns the others in its group off. 0 is no group.
     pub group: Option<u8>,
     pub start: Option<ButtonStart>,
+    /// What its light shows while it is on, as `0xRRGGBB`. `None` if the radio
+    /// has no such lights.
+    pub on_colour: Option<u32>,
+    pub off_colour: Option<u32>,
 }
+
+const COLOURS: [&str; 2] = ["onColor", "offColor"];
+const PARTS: [&str; 3] = ["r", "g", "b"];
 
 /// The name in the file.
 fn entry(number: u8, switch: Option<SwitchLetter>) -> String {
@@ -120,7 +127,20 @@ impl Button {
             (None, 1) => ("2POS", "1", "START_ON"),
             (None, _) => ("2POS", "1", "START_OFF"),
         };
+        let has_colours = radio.has_button_colours()
+            || !buttons.get(&[&entry, "onColor", "r"]).is_empty()
+            || !buttons.get(&[&entry, "offColor", "r"]).is_empty();
+        let colour = |key, usual: u8| {
+            let part = |part| match buttons.get(&[&entry, key, part]) {
+                text if text.is_empty() => Some(usual),
+                text => text.parse().ok(),
+            };
+            let [red, green, blue] = PARTS.map(part);
+            has_colours.then(|| Some(u32::from_be_bytes([0, red?, green?, blue?])))?
+        };
         Button {
+            on_colour: colour("onColor", 255),
+            off_colour: colour("offColor", 0),
             number,
             switch,
             name: text("name", ""),
@@ -152,6 +172,9 @@ pub enum ButtonEdit {
     /// Only one button of a group can start on, and either all or none start as
     /// they were. The rest of the group changes with it.
     Start(ButtonStart),
+    /// As `0xRRGGBB`.
+    OnColour(u32),
+    OffColour(u32),
 }
 
 pub(crate) fn read(buttons: &Section, radio: &RadioType) -> Vec<Button> {
@@ -207,6 +230,15 @@ pub(crate) fn edit(
             button.group = Some(*group);
         }
         ButtonEdit::Start(start) => button.start = Some(*start),
+        ButtonEdit::OnColour(colour) | ButtonEdit::OffColour(colour) => {
+            if now.on_colour.is_none() && now.off_colour.is_none() || *colour > 0xFF_FFFF {
+                return Err(Error::BadValue("the radio doesn't have this colour"));
+            }
+            match edit {
+                ButtonEdit::OnColour(_) => button.on_colour = Some(*colour),
+                _ => button.off_colour = Some(*colour),
+            }
+        }
     }
     if after == before {
         return Ok(());
@@ -259,6 +291,16 @@ pub(crate) fn edit(
                 && old.1.as_ref() != Some(&new)
             {
                 buttons.set(&[&entry, key], &new);
+            }
+        }
+        let colours = |button: &Button| [button.on_colour, button.off_colour];
+        for ((key, old), new) in COLOURS.into_iter().zip(colours(before)).zip(colours(after)) {
+            if let Some(new) = new
+                && old != Some(new)
+            {
+                for (part, value) in PARTS.into_iter().zip(&new.to_be_bytes()[1..]) {
+                    buttons.set(&[&entry, key, part], &value.to_string());
+                }
             }
         }
     }
