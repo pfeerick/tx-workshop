@@ -127,8 +127,8 @@ pub use module_setup::{
 pub use module_type::{Access, Bluetooth, ModuleBay, ModuleSupport, ModuleType, SpeedOrder};
 pub use multi_protocol::{MultiProtocol, ProtocolOption};
 pub use names::{
-    Knob, Position, Reading, Source, SourceKind, SourceNames, Stick, Support, Switch, SwitchKind,
-    SwitchLetter, TrimButton,
+    Knob, Numbered, Position, Reading, Source, SourceKind, SourceNames, Stick, Support, Switch,
+    SwitchKind, SwitchLetter, TrimButton,
 };
 pub use new_card::NewCard;
 pub use output::{

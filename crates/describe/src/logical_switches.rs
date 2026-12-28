@@ -161,14 +161,18 @@ pub fn condition(condition: &Condition, model: &Described) -> String {
             }
         }
         Condition::Timer { on, off } => format!("On for {} s, off for {} s", time(*on), time(*off)),
-        other => function(other, model.radio),
+        other => function(other, model.words()),
     }
 }
 
 pub fn summary(logical: &LogicalSwitch, model: &Described) -> String {
     let mut parts = vec![match &logical.condition {
         Condition::None | Condition::Unknown(_) => condition(&logical.condition, model),
-        known => format!("{}: {}", sign(known, model.radio), condition(known, model)),
+        known => format!(
+            "{}: {}",
+            sign(known, model.words()),
+            condition(known, model)
+        ),
     }];
     if !logical.and_switch.is_none() {
         parts.push(format!("and {}", switch(&logical.and_switch, model)));

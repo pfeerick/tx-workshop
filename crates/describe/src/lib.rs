@@ -12,6 +12,7 @@ pub mod features;
 pub mod flight_modes;
 pub mod global_variables;
 pub mod heli;
+mod item;
 pub mod logical_switches;
 pub mod main_screens;
 pub mod mixer_scripts;
@@ -26,15 +27,18 @@ pub mod timers;
 pub mod times;
 pub mod usb;
 
+use std::sync::Arc;
+
 use tx_workshop_model::{
     Amount, BUTTON_GROUPS, Button, Curve, CurveFunction, CustomCurve, DEFAULT_CENTER,
     FailsafePosition, FlightMode, GlobalVariable, Hardware, Helicopter, InputLine, InputTrim,
     Limit, LogicalSwitch, MainScreen, Mix, MixerScript, Model, ModelSetup, Module, ModuleSetup,
-    Multiplex, Output, Page, PageChoice, Part, PreflightChecks, RadioType, Sensor, Side, Source,
-    SourceKind, SourceNames, SpecialFunction, Support, Switch, TelemetryScreen, TelemetrySetup,
-    TimeUnit, Timer, TopBarPlace, Trainer, UsbSetup,
+    Multiplex, Numbered, Output, Page, PageChoice, Part, PreflightChecks, RadioType, Sensor, Side,
+    Source, SourceKind, SourceNames, SpecialFunction, Support, Switch, T15, TelemetryScreen,
+    TelemetrySetup, TimeUnit, Timer, TopBarPlace, Trainer, UsbSetup, WidgetTypes,
 };
 
+pub use crate::item::{Item, ItemId, ItemKind, Key, Setting};
 use crate::times::seconds;
 
 /// Everything that the app shows of a model.
@@ -79,18 +83,89 @@ pub struct Described {
     pub radio: &'static RadioType,
     /// The same with how it is set up.
     pub hardware: Hardware,
+    /// The names of the inputs, which are a setting of the model.
+    input_names: Vec<(u32, String)>,
+    /// What is known about widgets, if there is more than what the radio has
+    /// itself.
+    widget_types: Option<Arc<WidgetTypes>>,
+    /// Made by [`Described::neutral`].
+    is_neutral: bool,
 }
 
 impl Described {
     /// `radio_names` are the ones in the radio's settings.
     pub fn new(model: &Model, radio_names: &SourceNames, hardware: &Hardware) -> Described {
+        Described::with_names(model, model.source_names(radio_names), hardware, false)
+    }
+
+    /// In words to compare two models with, which can be for two radios. It has
+    /// the same items as [`Described::new`], with the same settings in the same
+    /// order. These are different:
+    ///
+    /// - What a person called an input, a sensor and so on is only in the item
+    ///   itself, and not wherever something refers to it.
+    /// - `renumber` gives the numbers for those references, for things that have
+    ///   another number in the other model. It gets the kind of item and the
+    ///   number of its [`ItemId`], for inputs, curves, flight modes, global
+    ///   variables, logical switches, timers, sensors and scripts. The items keep
+    ///   their own numbers.
+    /// - Every radio has the same words for the same thing. The controls keep the
+    ///   labels that they have on the radio.
+    pub fn neutral(
+        model: &Model,
+        hardware: &Hardware,
+        renumber: &dyn Fn(ItemKind, u32) -> u32,
+    ) -> Described {
+        let mut names = SourceNames::own(hardware.radio);
+        names.renumber(|what, number| renumber(what.into(), number));
+        Described::with_names(model, names, hardware, true)
+    }
+
+    /// With the widgets of the scripts on a card, so that their settings have
+    /// names.
+    pub fn with_widget_types(mut self, types: Arc<WidgetTypes>) -> Described {
+        self.widget_types = Some(types);
+        self
+    }
+
+    /// The radio whose words to use.
+    fn words(&self) -> &'static RadioType {
+        match self.is_neutral {
+            true => &T15,
+            false => self.radio,
+        }
+    }
+
+    /// A flight mode that something refers to.
+    fn flight_mode(&self, number: u8) -> String {
+        let shown = self.names.number(Numbered::FlightMode, number.into());
+        let name = (self.flight_modes.get(usize::from(number)))
+            .map(|mode| mode.name.trim())
+            .filter(|name| !name.is_empty() && !self.is_neutral);
+        with_name(&format!("FM{shown}"), name)
+    }
+
+    fn with_names(
+        model: &Model,
+        names: SourceNames,
+        hardware: &Hardware,
+        is_neutral: bool,
+    ) -> Described {
         let radio = hardware.radio;
-        let names = model.source_names(radio_names);
         let curves = model.custom_curves();
-        let mixes = lines(model, &names, &curves, radio);
+        let named_curves = if is_neutral { &[] } else { &curves[..] };
+        let mixes = lines(model, &names, named_curves, radio);
+        let own_names = model.source_names(&SourceNames::own(radio));
+        let input_names = (0..tx_workshop_model::INPUTS).filter_map(|number| {
+            let kind = SourceKind::Input(u8::try_from(number).ok()?);
+            Some((number, own_names.get(&kind)?.to_owned()))
+        });
         Described {
-            inputs: input_rows(model, &names, &curves),
-            outputs: output_rows(model, &names, &mixes, &curves),
+            inputs: input_rows(model, &names, named_curves),
+            outputs: output_rows(model, &names, &mixes, named_curves),
+            input_names: input_names.collect(),
+            widget_types: None,
+            is_neutral,
             curves,
             mixes,
             names,
@@ -148,6 +223,8 @@ pub struct Line {
     pub curve: Option<String>,
     /// The condition. `None` if the mix is always on.
     pub switch: Option<String>,
+    /// `None` if the mix works in every flight mode.
+    pub flight_modes: Option<String>,
     /// The radio stops at an earlier mix, which has no source.
     pub unreached: bool,
 }
@@ -192,6 +269,7 @@ fn lines(
             offset: amount(&mix.offset),
             curve: (!mix.curve.is_none()).then(|| curve(&mix.curve, names, curves)),
             switch: (!mix.switch.is_none()).then(|| names.switch_label(&mix.switch)),
+            flight_modes: flight_modes(&mix.flight_modes, names),
             unreached: unreached.iter().any(|other| other.id == mix.id),
             mix,
         })
@@ -210,6 +288,8 @@ pub struct InputRow {
     pub curve: Option<String>,
     /// The condition. `None` if the line is always on.
     pub switch: Option<String>,
+    /// `None` if the line works in every flight mode.
+    pub flight_modes: Option<String>,
     /// The trim it uses, if that isn't the stick's own.
     pub trim: Option<String>,
     /// An earlier line of the input always applies when this one would.
@@ -228,6 +308,7 @@ fn input_rows(model: &Model, names: &SourceNames, curves: &[CustomCurve]) -> Vec
             offset: amount_text(&line.offset, names),
             curve: (!line.curve.is_none()).then(|| curve(&line.curve, names, curves)),
             switch: (!line.switch.is_none()).then(|| names.switch_label(&line.switch)),
+            flight_modes: flight_modes(&line.flight_modes, names),
             trim: match line.trim {
                 InputTrim::OwnStick => None,
                 InputTrim::None => Some("No trim".into()),
@@ -258,12 +339,17 @@ pub fn trim(number: u8, names: &SourceNames) -> String {
 /// One of the model's own curves by the name that the radio shows, and the
 /// one that the person gave it.
 pub fn custom_curve(number: i32, curves: &[CustomCurve]) -> String {
+    curve_label(number, number.unsigned_abs(), curves)
+}
+
+/// The same with another number to show.
+fn curve_label(number: i32, shown: u32, curves: &[CustomCurve]) -> String {
     let place = number.unsigned_abs();
     let given = (curves.iter())
         .find(|curve| u32::from(curve.number) == place)
         .map(|curve| curve.name.trim())
         .filter(|name| !name.is_empty());
-    let label = with_name(&format!("CV{place}"), given);
+    let label = with_name(&format!("CV{shown}"), given);
     match number {
         0 => "None".into(),
         1.. => label,
@@ -294,12 +380,17 @@ pub fn function_help(function: CurveFunction) -> &'static str {
     }
 }
 
+fn own_curve(number: i32, names: &SourceNames, curves: &[CustomCurve]) -> String {
+    let shown = names.number(Numbered::Curve, number.unsigned_abs());
+    format!("Curve {}", curve_label(number, shown, curves))
+}
+
 fn curve(curve: &Curve, names: &SourceNames, curves: &[CustomCurve]) -> String {
     match curve {
         Curve::Differential(amount) => format!("Diff {}", amount_text(amount, names)),
         Curve::Expo(amount) => format!("Expo {}", amount_text(amount, names)),
         Curve::Function(which) => format!("Curve {}", function(*which)),
-        Curve::Custom(number) => format!("Curve {}", custom_curve(*number, curves)),
+        Curve::Custom(number) => own_curve(*number, names, curves),
         Curve::Unknown { kind, value } => format!("Curve {kind} {value}"),
     }
 }
@@ -319,7 +410,7 @@ pub fn input_extras(row: &InputRow) -> Vec<String> {
     let line = &row.line;
     let mut extras = Vec::new();
     extras.extend(row.curve.clone());
-    extras.extend(flight_modes(&line.flight_modes));
+    extras.extend(row.flight_modes.clone());
     extras.extend(row.trim.clone());
     if line.scale != 0 {
         extras.push(format!("Scale {}", line.scale));
@@ -399,8 +490,7 @@ fn output_rows(
             min: limit(&output.min),
             max: limit(&output.max),
             subtrim: limit(&output.subtrim),
-            curve: (output.curve != 0)
-                .then(|| format!("Curve {}", custom_curve(output.curve, curves))),
+            curve: (output.curve != 0).then(|| own_curve(output.curve, names, curves)),
             used: (mixes.iter()).any(|line| line.mix.channel == Some(output.channel)),
             output,
         })
@@ -461,7 +551,7 @@ pub fn extras(line: &Line) -> Vec<String> {
     let mix = &line.mix;
     let mut extras = Vec::new();
     extras.extend(line.curve.clone());
-    extras.extend(flight_modes(&mix.flight_modes));
+    extras.extend(line.flight_modes.clone());
     let pair = |name, up, down, unit: TimeUnit| {
         let part = |label, time| (time != 0).then(|| format!("{label} {} s", seconds(time, unit)));
         let parts: Vec<_> = [part("up", up), part("down", down)]
@@ -481,13 +571,15 @@ pub fn extras(line: &Line) -> Vec<String> {
     extras
 }
 
-/// `None` if the mix works in every flight mode.
-fn flight_modes(modes: &[bool]) -> Option<String> {
+/// `None` for something that works in every flight mode.
+fn flight_modes(modes: &[bool], names: &SourceNames) -> Option<String> {
     let list = |wanted: bool| -> Vec<String> {
-        (modes.iter().enumerate())
-            .filter(|(_, on)| **on == wanted)
-            .map(|(mode, _)| format!("FM{mode}"))
-            .collect()
+        let modes = (0..).zip(modes).filter(|(_, on)| **on == wanted);
+        let mut numbers: Vec<_> = modes
+            .map(|(mode, _)| names.number(Numbered::FlightMode, mode))
+            .collect();
+        numbers.sort_unstable();
+        numbers.iter().map(|mode| format!("FM{mode}")).collect()
     };
     let (on, off) = (list(true), list(false));
     if off.is_empty() {

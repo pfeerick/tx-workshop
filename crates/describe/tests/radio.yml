@@ -1,0 +1,23 @@
+# Written by hand for the tests of this project. Nothing in it comes from a radio.
+semver: 2.12.0
+board: tx16smk3
+stickMode: 1
+switchConfig:
+   SA:
+      type: 3POS
+      name: "Mode"
+   SB:
+      type: 3POS
+   SF:
+      type: 2POS
+      name: "Mot"
+   SH:
+      type: TOGGLE
+sticksConfig:
+   LH:
+      name: "Yaw"
+potsConfig:
+   P1:
+      type: without_detent
+   P2:
+      type: with_detent

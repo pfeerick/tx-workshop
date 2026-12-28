@@ -3,8 +3,8 @@
 //! Sensors, and what applies to all of them, in words.
 
 use tx_workshop_model::{
-    BatteryCell, COMBINED_SOURCES, Calculation, Reading, Sensor, SensorCombination, SensorKind,
-    SensorSource, SourceKind, Unit,
+    BatteryCell, COMBINED_SOURCES, Calculation, Numbered, Reading, Sensor, SensorCombination,
+    SensorKind, SensorSource, SourceKind, Unit,
 };
 
 use crate::Described;
@@ -75,7 +75,8 @@ pub fn sensor_name(number: u8, model: &Described) -> String {
         return NONE.into();
     };
     if find(number, model).is_none() {
-        return format!("Sensor {number} (missing)");
+        let shown = model.names.number(Numbered::Sensor, number.into());
+        return format!("Sensor {shown} (missing)");
     }
     let kind = SourceKind::Telemetry {
         sensor: index,
@@ -103,10 +104,14 @@ pub fn calculation(calculation: &Calculation, model: &Described) -> String {
         Calculation::Combine { how, sources } => {
             let used = used_sources(*how);
             let sources = sources.iter().take(used);
-            let sources: Vec<_> = sources
+            let mut sources: Vec<_> = sources
                 .filter(|source| **source != SensorSource::None)
                 .map(|source| source_name(*source, model))
                 .collect();
+            if model.is_neutral {
+                // The order makes no difference.
+                sources.sort_unstable();
+            }
             match sources.is_empty() {
                 true => format!("{formula}: nothing yet"),
                 false => format!("{formula}: {}", sources.join(", ")),
