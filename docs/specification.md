@@ -626,6 +626,62 @@ A rising or falling tone starts again from its first pitch each time. Three sett
 
 The tones have some overtones, so a plain sine wave sounds a little softer than the radio.
 
+### SD log files
+
+`LOGS` writes a text file with commas between the values into the card’s `LOGS` folder. The first line has the headings, and each later line has one moment. The columns were seen in the simulator for the `t15`, `gx12`, `mt12` and `nb4p` (R). The rest is S. Older versions were only read, not run. Those are 2.8.0 to 2.12.6 and 3.0.0-rc2.
+
+**Columns, in this order:**
+
+1. `Date` and `Time`, such as `2026-12-28` and `06:17:34.780`. The last digit of the time is always 0.
+2. The telemetry sensors that have `logs` set to 1. The heading is the sensor’s name and its unit, such as `RxBt(V)`. A sensor without a unit has only its name.
+3. The sticks, then the knobs and sliders, from -1024 to 1024.
+4. The switches: -1 is up, 0 is the middle and 1 is down. The heading is the person’s own name for the switch, if it has one.
+5. `LSW`, all 64 logical switches as one number in hex. The lowest bit is `L1`.
+6. `CH1(us)` to `CH32(us)`, the channels in microseconds.
+7. `TxBat(V)`, the transmitter’s battery.
+
+**The file’s name** is the model’s name, the date and the time, such as `MODEL01-2026-12-28-061734.csv`. A model without a name is called `MODEL01`, with the word for “model” in the firmware’s language, such as `MODELL01` or `模型01`.
+
+**Without a clock:** only the `commando8` has none, in every version checked. Its files are named only after the model, so each later flight is added to the same file. There is no `Date` column. `Time` counts hundredths of a second since the radio was switched on, so it starts again within the file.
+
+**What changed between versions:**
+
+| What | Older | Newer |
+| --- | --- | --- |
+| Stick headings | 2.8 and 2.9: in the firmware’s language, see below | From 2.10: `Rud`, `Ele`, `Thr`, `Ail` in every language. Car radios have `ST`, `TH` |
+| Knobs and sliders | 2.8 and 2.9: all that the radio type can have, even if they are missing or turned off. Names are those on the radio, such as `S1`, `6P` or `LS` | From 2.10: only those that are present and turned on. Names are those in the model file, such as `P1` or `SL1` |
+| Buttons `SW1` to `SW6` | 2.10, 2.11: no column. 2.8 and 2.9 had them on the `tpro` | From 2.12: a column each |
+| No connection, or a sensor’s value is too old | Up to 2.10: the last value is written again | From 2.11: 0 or empty, also for calculated sensors |
+| One file a day (`oneLogPerDay`) | Not there | 2.11.6 and later 2.11 versions, and from 2.12.1. Not in 2.12.0. The name then has no time |
+| Characters in the model’s name | Up to 2.10.1: written as they are | From 2.10.2: `" : \ / < > ? *` become `_` |
+| Milliseconds and microseconds | 2.8: `mS`, `uS` | From 2.9: `ms`, `us`. The Taiwanese firmware still has `mS`, `uS` |
+| While USB is connected | 2.8 and 2.9.0: keeps logging | From 2.9.1: stops |
+
+The date, the time, the values and the order of the columns are the same in all these versions.
+
+**Languages:** `Date`, `Time`, `LSW`, `CH1(us)` and `TxBat(V)` are never translated. In 2.8 and 2.9 the sticks are. These names were read from 2.8.5, in the order rudder, elevator, throttle, aileron:
+
+| Language | Stick headings |
+| --- | --- |
+| Czech | `Smě`, `Výš`, `Pln`, `Kři` |
+| Danish | `Sid`, `Høj`, `Gas`, `Kræ` |
+| French | `Dir`, `Prf`, `Gaz`, `Ail` |
+| German | `Sei`, `Höh`, `Gas`, `Que` |
+| Italian | `Dir`, `Ele`, `Mot`, `Ale` |
+| Polish | `SK`, `SW`, `Gaz`, `Lot` |
+| Portuguese | `Lem`, `Pfd`, `Mot`, `Ail` |
+| Swedish | `Rod`, `Hjd`, `Gas`, `Ske` |
+| All others | `Rud`, `Ele`, `Thr`, `Ail` |
+
+A unit is cut to its first 3 bytes. French firmware from 2.9 has `km/` for km/h. Ukrainian firmware has a cut-off letter for knots, so its heading isn’t valid UTF-8. Read such a file anyway. Japanese 2.8 and 2.9.0 write `@C`, `@F` and `@` for degrees.
+
+**Reading a file safely, in every version:**
+
+- The headings are written only when the file is empty. If a sensor appears, or its `logs` setting changes, while the file is open, later lines have other columns than the headings.
+- Radios add to a file that already exists. With one file a day, or without a clock, one file can hold several flights with different columns.
+- So compare the number of values in each line with the number of headings. If they differ, count from the end: from the sticks onward the columns stay the same, unless the hardware settings changed. Equal numbers don’t prove that the sensors are the same.
+- A GPS sensor is one column with latitude, a space and longitude, and is empty without a position. A text sensor is in double quotes, and a quote inside it isn’t marked.
+
 ## Mixer scripts
 
 A mixer script is a Lua program that reads inputs and gives outputs, which mixes can use as sources. The files are in `SCRIPTS/MIXES`. The model lists its scripts in `scriptsData`. The points marked R were seen in the simulated T15 and Boxer. None was tested on a real radio.
@@ -1470,6 +1526,21 @@ Numbers 0 to 13 follow the theme. The colours here are the built-in theme’s, w
 | 12 | `QM_FG`, text of the quick menu | `0xFFFFFF` |
 | 13 | None. Scripts can change it. | `0xAA5500` |
 
+**Where the radio itself uses them.** All but `DISABLED` were seen in the simulated T15, TX16S, TX16S MK3, EL18 and PA01, by swapping one colour at a time (R). The list has the main places, not every one.
+
+- **`PRIMARY1`:** labels and the text of lists.
+- **`PRIMARY2`:** fields, buttons and the text on the top bar.
+- **`PRIMARY3`:** signal bars that are off.
+- **`SECONDARY1`:** the top bar, the text in fields and buttons, and trims.
+- **`SECONDARY2`:** edges.
+- **`SECONDARY3`:** the page.
+- **`FOCUS`:** the ring around the chosen item, and the page arrow.
+- **`EDIT`:** the field being changed.
+- **`ACTIVE`:** active lines, and switches that are on.
+- **`WARNING`:** warnings.
+- **`QM_BG` and `QM_FG`:** the quick menu.
+- **`DISABLED`:** the background of the on-screen keyboard, unused logical switches on the page that shows them all, and the value widget when its sensor’s value is too old (S).
+
 Numbers 14 to 33 are fixed and don’t change with the theme (R):
 
 | Number | Colour | Number | Colour |
@@ -1504,10 +1575,12 @@ colors:
   PRIMARY2: 0x202020
 ```
 
-- **Colours** use the names in the table above. A value is `0xRRGGBB` or `RGB(160,160,160)`. A name that is missing gets the built-in colour. The four themes in the SD card download have no `QM_BG` or `QM_FG`.
+- **Colours** use the names in the table above. A value is `0xRRGGBB` or `RGB(160,160,160)`. A name that is missing gets the built-in colour. A value that can’t be read becomes black (R). After 0x the radio reads up to the first character that isn’t hex, and only the lowest 24 bits count (R). If a name is there twice, the last one counts (R). The four themes in the SD card download have no `QM_BG` or `QM_FG`.
 - **Lengths:** `name` up to 26 characters, `author` 50 and `info` 255.
 - **Which theme is in use:** `selectedTheme` in `radio.yml` holds the theme’s `name`, not its folder. If no theme has that name, the radio uses the built-in one. The built-in theme has no `theme.yml`.
 - **Background picture:** the theme’s `background_480x320.png` for a screen of that size, then its `background.png`, then the picture in `THEMES/EdgeTX`.
+- **The picture in `THEMES/EdgeTX`:** for another theme that has no picture, the radio looks there only for `background.png`. When the built-in theme itself is in use, it takes `background_480x320.png` from that folder first. Both were seen in the simulated T15 (R).
+- **Folder and theme names:** a folder name longer than 64 bytes isn’t found (R). The radio sorts themes by name. If two have the same name, the first in the folder’s own order counts (R).
 - `logo.png` and `screenshot1.png` and so on are only previews.
 
 ### Script widgets
@@ -1616,7 +1689,7 @@ The app shows the settings in `RADIO/radio.yml`, and can’t change them in the 
 | `adjustRTC`, `gpsFormat` | Set the clock from GPS. Coordinates as 0 degrees, minutes and seconds, or 1 NMEA. | R |
 | `USBMode` | 0 ask, 1 joystick, 2 storage, 3 serial | R |
 | `rotEncMode` | Scroll wheel: 0 normal, 1 inverted | R |
-| `splashMode` | Start-up picture. From -4 to 3: 15, 10, 8, 6, 4, 3, 2 and 1 seconds. | R |
+| `splashMode` | Start-up picture. From -4 to 3: 15, 10, 8, 6, 4, 3, 2 and 1 seconds. For the picture itself, see Start-up picture on bw radios. | R |
 | `pwrOffSpeed` | How long to hold the power button to switch off. From -2 to 2: 0.5, 3, 2, 1 and 0 seconds. | R |
 | `pwrOffIfInactive` | Switch off after this many idle minutes. 0 to 255, where 0 is never. | R, 0 S |
 | `switchesDelay` | Wait before a switch’s middle position counts, for sounds. Add 15 and multiply by 10 for milliseconds. From -15 to 85, which is 0 to 1000 ms. | R |
@@ -2088,7 +2161,7 @@ Moving a model between radios needs a check of every switch, knob, trim and glob
 
 - **What they add** is mostly wiring, such as which pin each switch uses. The useful extras are the processor, which two keys lock the keys, and whether the radio has AUX ports, Bluetooth, GPS or a wheel.
 - **What they leave out:** the module types a radio accepts, module settings, and how many global variables, sensors and models there are. How long names can be and which special functions are offered aren’t there either.
-- **Where they are:** only in EdgeTX’s source code, and inside EdgeTX Companion. No separate download was found on 27 December 2026. The firmware downloads have a JSON file too, but it only lists radio names. EdgeTX also has a web page for people to read, with each radio’s processor and hardware: https://edgetx.org/Radio-hardware-specifications-for-EdgeTX/
+- **Where they are:** only in EdgeTX’s source code, and inside EdgeTX Companion. No separate download was found on 27 December 2026. The firmware downloads have a JSON file too, but it only lists radio names and the start of each file name (see Firmware downloads). EdgeTX also has a web page for people to read, with each radio’s processor and hardware: https://edgetx.org/Radio-hardware-specifications-for-EdgeTX/
 - **Licence:** they have no licence of their own, so EdgeTX’s GPLv2 covers them. Don’t copy them into the app, and don’t read them from the source code.
 
 So download `radios.json` for inputs, switches, trims, keys and screen, and use this specification for the rest.
@@ -2240,6 +2313,288 @@ The `mt12` and `nb4p` have a wheel and a trigger instead of sticks. This was tes
 | EXIT, Enter | 1, 2 | R |
 | PAGE | 4 | R |
 | MDL, TELE, SYS | 11, 12, 13 | R |
+
+## Firmware files, reading and writing
+
+**Nothing here was tried on a real radio.** No radio was connected over DFU or USB for this section. A wrong write can leave a radio that doesn’t start, so test each step on the `gx12` first, reading before writing. This section uses two more letters:
+
+- **F**: read from EdgeTX’s own release files: 2.8.5, 2.10.6, 2.11.0, 2.11.5, 2.12.0, 2.12.6, 3.0.0-rc2 and the nightly build of commit 55c0344. Every firmware file in those eight zips was checked by a script.
+- **D**: from public documents or reports, linked where used
+
+Radio names are used here because memory follows the processor, and not the screen.
+
+### Which radio takes what
+
+| Group | Radios | Processor | File | DFU | UF2 drive |
+| --- | --- | --- | --- | --- | --- |
+| F4, 1 MB | `gx12`, `boxer`, `bumblebee`, `mt12`, `t12max`, `t14`, `t20v2`, `tpros`, `v14`, `v14lcd` | STM32F407, 1 MB | `.bin` | Yes, the processor’s own | No |
+| F4, 512 KB | `commando8`, `pocket`, `t20`, `tprov2`, `tx12mk2`, `x7access`, `x9d+2019`, `x9e`, `zorro` | STM32F407, 512 KB | `.bin` | Yes, the processor’s own | No |
+| F4, 2 MB | `el18`, `f16`, `nb4p`, `nv14`, `pl18`, `pl18ev`, `pl18u`, `t15`, `t16`, `t18`, `tx16s`, `v16`, `x10`, `x10express`, `x12s` | STM32F429, 2 MB | `.bin` | Yes, the processor’s own | No |
+| H5 | `n14` | STM32H562, 2 MB | `.bin` | Yes, the processor’s own | No |
+| H7 | `c14`, `gx10`, `gx15`, `h17`, `pa01`, `st16`, `t15h7`, `t15pro`, `t18h7`, `t22`, `tx15`, `tx16smk3`, `v12`, `v15` | STM32H750, with the firmware in a separate memory chip | `.uf2` | Yes, in two stages | Yes |
+
+Processors are S. File types are F.
+
+- **From which version:** the processor’s own DFU is in the chip, so it doesn’t depend on EdgeTX’s version (D). The UF2 drive and EdgeTX’s own DFU have been in every EdgeTX `.uf2` file since the first one, `st16` in 2.11.0 (F).
+- **First seen as `.uf2` (F):** `st16` in 2.11.0, `pa01` in 2.11.5, `t15pro`, `tx15` and `tx16smk3` in 2.12.0, and the other nine in 2.12.6. Releases between those eight were not checked. `gx12` is in 2.11.0 and not in 2.10.6. `n14` and `v14lcd` are first in 3.0.0-rc2.
+- **Trap, `v12`:** up to 2.12.0’s source it was a radio with an STM32F407, and 2.11.0 and 2.11.5 have a `.bin` for it. In 2.12.6 it is an H7 radio with a `.uf2`. The two files have the same radio name but don’t fit the same hardware (S, F). Always check the file type and processor as well as the name.
+- The other way to update a radio with a `.bin` is without DFU: copy the file to `FIRMWARE` on the SD card, and choose it in the radio’s bootloader menu. That leaves the bootloader as it is (S). It is the gentlest way to write a `gx12`.
+
+### Memory
+
+| Group | Bootloader | Firmware | Biggest whole `.bin` |
+| --- | --- | --- | --- |
+| F4, 1 MB (`gx12`) | `0x08000000`, 32 KB | `0x08008000`, up to 992 KB | 1,048,576 bytes |
+| F4, 512 KB | `0x08000000`, 32 KB | `0x08008000`, up to 480 KB | 524,288 bytes |
+| F4, 2 MB | `0x08000000`, 128 KB | `0x08020000`, up to 1,920 KB | 2,097,152 bytes |
+| H5 | `0x08000000`, 64 KB | `0x08010000`, up to 1,984 KB | 2,097,152 bytes |
+| H7 | `0x08000000`, 64 KB in the processor | `0x90000000` in the separate chip, up to 8,126 KB from a UF2 file | Not a `.bin` |
+
+This is S. The start addresses match every release file (F). A `.bin` starts with the bootloader, so its first byte belongs at `0x08000000` on every group that has one. The `gx12` file of 3.0.0-rc2 is 552,080 bytes.
+
+- **Erase blocks on F4:** four of 16 KB, one of 64 KB, then seven of 128 KB. The 512 KB chips stop after three of the 128 KB ones. The 2 MB chips have the whole 1 MB pattern twice. A block can only be erased whole.
+- **The separate chip on H7** is set up as 8 MB on `c14`, `pa01`, `st16` and `v12`, and as 16 MB on the other ten (S). EdgeTX’s DFU offers only the first 8 MB, in blocks of 64 KB.
+- **Models and settings are not in these areas.** They are on the SD card, or in another chip on radios without a card. A firmware write doesn’t touch them (S).
+
+**The app must never:**
+
+1. Send a mass erase, which is the DFU erase command without an address.
+2. Send the “read unprotect” command (`0x92`). The chip then [erases all its memory](https://www.st.com/resource/en/application_note/an3156-how-to-use-the-usb-dfu-protocol-in-the-bootloader-on-stm32-mcus-stmicroelectronics.pdf) (D).
+3. Write to any DFU memory other than the first one, “Internal Flash” or “External Flash”. The others hold option bytes and one-time memory, and a wrong value there may not be repairable.
+4. Write outside the areas in the table, or a file bigger than the radio’s limit.
+5. Write a `.bin` to an H7 radio, or the contents of a `.uf2` to any other.
+
+### Which radio a file is for
+
+Use the exact radio name, called the board name here. It is the name used in this document, such as `gx12`. The only difference in file names today is `x9d+2019`, whose file starts with `x9dp2019-`.
+
+**A `.bin`** says it in three places (F). All three agreed in every file checked:
+
+| Place | bw, such as `gx12` | colourlcd |
+| --- | --- | --- |
+| Within the first 1,024 bytes, in the bootloader | `edgetx-gx12-3.0.0 (651ae129)` | `edgetx-t15-v3.0.0-rc2 (651ae129)` |
+| Within 1,024 bytes of the start of the firmware | The same text | The same text |
+| Near the end of the file, once | `FW` + `1F 1B` + `: edgetx-gx12` | `FW` + `1F 1B` + `: edgetx-t15` |
+
+- `1F 1B` are two bytes in hexadecimal. After them come a colon and a space.
+- The first text ends with a zero byte. The board name is between the first and second `-`, and no board name has a `-` in it.
+- In the `gx12` file of 3.0.0-rc2 the three are at `0x18E`, `0x8190` and `0x804F0`. The offsets move between versions, so search and don’t use fixed places.
+- On colourlcd in the later releases, a web address starting `edgetx-user-manual/` is also in the file. Only accept `edgetx-` + name + `-` + version + space + `(` + 8 hexadecimal digits + `)`.
+- `VERS` + `1F 1B` + `: v3.0.0-rc2` gives the full version. On bw the short text leaves out `-rc2`, so use `VERS`. On colourlcd, `VERS` also has the release’s nickname in quotes. `DATE`, and on colourlcd `TIME`, are written the same way. On bw the date and time are together in `DATE`.
+- On bw these markers end with `1E` or a zero byte. On colourlcd each ends with a zero byte.
+- **Same from 2.8 to 3.1?** Yes for all of the above, except that 2.8.5 has a second full text in each part, starting the same way and followed by a line break. The order of the colourlcd markers also changes.
+- The six bytes `BOOT10` are also in the first 1,024 bytes. EdgeTX uses `BOOT` to recognise a file with a bootloader (S).
+- Files built by a radio’s maker may have a suffix after the version, such as `-RM` (S). None was checked.
+
+**A `.uf2`** says it in every block: see the next part. The name and version are also in the contents, as on colourlcd.
+
+**Names that are not what they seem:**
+
+- `x9e` and `x9e-hall` both say `x9e` inside. `x9e-hall` was a separate file until 2.12.6, for radios with hall sticks. An app can’t tell which of the two a radio needs, so it must ask (F).
+- `x10-access` and `x7-access` are the older file names, up to 2.10, of `x10express` and `x7access`. The name inside was already the new one (F).
+- `tx16s` is also for the Mark II. No other two radios share a file in 3.0.
+- Compare the whole name. `t15`, `t15pro` and `t15h7` are three different radios, and so are `t20` and `t20v2`, `x9d+` and `x9d+2019`, and `pl18` and `pl18ev`.
+
+**Refuse a file** if any of these is true: the names in it differ from each other or from the radio’s, a name is missing, the type is wrong for the group, it is too big, or a `.bin` has no `BOOT` in its first 1,024 bytes.
+
+### Checksums, lengths and checks
+
+- **There is no checksum and no signature** over a firmware file, in either type (S). So nothing has to be redone after changing the start-up picture.
+- **A `.bin` has no length** in it either.
+- **On H7** the firmware part starts with four 32-bit numbers: stack address, start address, length in bytes, and the address of the version text (F). The length was right in every file, and the file’s last block is filled up with `FF`.
+- **The bootloader menu for `.bin` files** only checks that the first three numbers of the firmware part look like addresses. It doesn’t compare the radio name or the size. Each page is read back after writing (S).
+- **The radio’s own file list** can write just the bootloader from a `.bin`. It checks the radio name and `BOOT` (S).
+- **The UF2 drive** checks each block’s own markers and its address, but not the radio name (S).
+- **At start-up nothing is checked.** The bootloader jumps to the firmware, even if it is damaged or missing, unless the bootloader keys are held (S).
+
+So only the app can stop a file for another radio.
+
+### What is in a UF2 file
+
+This is the same in all 50 `.uf2` files checked (F). One file holds the bootloader and the firmware, in this order:
+
+1. **Bootloader:** 256 blocks for `0x08000000` to `0x0800FFFF`
+2. **One restart block:** address `0x2001FFFC`, 4 bytes of data, `BDFU` in ASCII
+3. **Firmware:** from `0x90000000` on, without gaps
+
+| Field | Value |
+| --- | --- |
+| Block size | 512 bytes, with 256 bytes of data |
+| Flags | `0x8000`, which means that notes follow the data. The restart block has `0x8001`, which adds “not for flash memory”. |
+| Family ID | None. The field is 0 and its flag is off. |
+| Block numbers | From 0, in order, counting all three parts together |
+| Note `0x650D9D` | Board name, such as `tx15` |
+| Note `0x9FC7BC` | Version, such as `edgetx-v3.0.0-rc2 (651ae129)` |
+| Note `0xE60835` | Only in the restart block: the 4-byte address to start from, `0x08000000` |
+
+- Notes start right after the data. Each has one length byte, which counts the 4 bytes of length and type too, then three bytes of type, then the content. The next note starts at a multiple of 4. A zero length ends the list.
+- In 2.11 the version note was written differently, for example `edgetx-2.11.0- (8369a2e2)`.
+- The restart address was the same on all H7 radios and versions checked, but read it from the file.
+
+### Telling which radio is connected over DFU
+
+DFU itself never gives the radio’s name while the processor’s own DFU is running. Two kinds of DFU can appear, and both use USB vendor `0483` and product `DF11`:
+
+|  | Processor’s own DFU | EdgeTX’s DFU, only on H7 |
+| --- | --- | --- |
+| Product name | `STM32 BOOTLOADER`, perhaps with extra spaces (D) | Radio name + `  DFU `, such as `RadioMaster TX15 DFU` (F) |
+| Maker | `STMicroelectronics` (from memory, not checked) | `OpenTX` (S) |
+| First memory text | See below | `@External Flash   /0x90000000/128*064Kg` (F) |
+
+First memory text of the processor’s own DFU, from other boards with the same chips (D):
+
+| Processor | Text |
+| --- | --- |
+| STM32F407 | `@Internal Flash  /0x08000000/04*016Kg,01*064Kg,07*128Kg` ([example](https://www.hackster.io/PsySc0rpi0n/stm32f407vet6-diymore-cc-board-programming-2af289)) |
+| STM32F429 | The same list, but with the three parts given twice ([example](https://github.com/opentx/opentx/issues/7456)) |
+| STM32H750 | `@Internal Flash   /0x08000000/16*128Kg` ([example](https://nuttx.apache.org/docs/latest/platforms/arm/stm32h7/boards/weact-stm32h750/index.html)) |
+| STM32H562 | Not known |
+
+- **The text gives the family, not the size.** The F407 example is a 512 KB chip that claims 1 MB, and the H750 has 128 KB but claims 2 MB. Take the size from the table under Memory.
+- Spaces in these texts vary, so ignore them when comparing.
+- **How to find the radio:** read the first 1,024 bytes at `0x08000000` and look for the `edgetx-` text. All groups have it there, H7 too (F). This reads only the bootloader, and takes a moment.
+- If there is no such text, the radio has other firmware, has been wiped, or can’t be read. The app can’t know the radio then. It should say so, and ask the person to choose it and confirm.
+- Don’t use EdgeTX’s USB product name to decide. In 2.8.5 the `nv14` called itself `Flysky EL18`, and in 2.11.0 the `v16` called itself `FrSky X10` (F).
+- If more than one DFU device is connected, stop and ask for the others to be unplugged.
+
+**Windows:** the processor’s DFU needs a driver there. An app that uses WinUSB needs the WinUSB driver, which people [often install with Zadig](https://ggmaniack.github.io/radio-dfu-reboot/) (D). EdgeTX’s DFU has nothing in it that makes Windows choose WinUSB by itself (S), so expect to need a driver for it too. It has the same numbers, so the same driver may be picked, but Windows may treat it as a new device. Not tested. macOS and Linux need no driver, though Linux may need a permission rule.
+
+**Other USB numbers:** the SD card drive and the UF2 drive are `0483:5720`, the joystick is `1209:4F54`, and the serial port is `0483:5740` (S).
+
+**How people start DFU** differs by radio. The [manual lists it](https://manual.edgetx.org/edgetx-how-to/access-dfu-and-bootloader-mode) (D):
+
+- `gx12`: with the radio off, plug in USB, hold SG, press the power button briefly, then let go of SG.
+- `gx10`, `gx15`, `tx15` and `tx16smk3`: with the radio off, plug in USB, then press SYS briefly.
+- Many others have a DFU button to hold while plugging in, or go to DFU as soon as USB is plugged in while they are off. Link to the manual.
+
+### Writing over DFU: `.bin` radios
+
+1. Read the first 1,024 bytes and compare the radio with the file.
+2. Read the whole memory and keep it as a backup.
+3. Erase only the blocks that the file covers, one at a time by address.
+4. Write the file from `0x08000000`. Fill the last part with `FF` up to the transfer size, and on the `n14` at least to a multiple of 16 bytes.
+5. Read it all back and compare.
+6. Ask the person to unplug the cable and start the radio.
+
+- Companion does steps 3 and 4 and then sends the DFU “leave” command, which starts the program (S). EdgeTX’s own [recovery guide](https://edgetx.org/edgetx/latest/troubleshooting/unbrick/) says to verify and not to start the program afterwards (D).
+- Use the transfer size that the device reports. An address must be set before “leave”.
+- **If the cable is pulled out** in steps 3 to 5, the firmware is incomplete and the radio won’t start properly. The processor’s DFU isn’t affected, so start again from step 1. The name may be gone, so the app should remember which radio it was writing.
+
+### Writing over DFU: H7 radios
+
+The processor’s DFU can’t reach the separate chip. So a program that writes one file in one go can’t work, and that is what the manual means. EdgeTX’s bootloader has a DFU of its own for that chip. Companion does it in this order (S):
+
+1. Find the processor’s DFU and read the old bootloader, 64 KB at `0x08000000`, as a backup. Get the radio’s name from it.
+2. Erase and write the new bootloader there, from the first part of the `.uf2`.
+3. Handle the restart block: write its 4 bytes, `BDFU`, to its address in RAM. Don’t erase anything for this. Then set the address to `0x08000000` and leave.
+4. The new bootloader starts, sees `BDFU`, and starts EdgeTX’s DFU. The radio drops off USB and comes back. Companion waits 0.5 seconds, then looks every 0.2 seconds until it is there. Then it resets the DFU state, and tries that again if it fails.
+5. Check that this device’s memory text is `@External Flash`. Then read the old firmware as a backup.
+6. Erase and write the firmware at `0x90000000`, in blocks of 64 KB.
+7. Read back and compare, then leave. The radio restarts.
+
+| Cable pulled out during | State of the radio |
+| --- | --- |
+| Step 1 | Unchanged |
+| Step 2 | No working bootloader, so the radio doesn’t start. The old firmware is still in the other chip. Only the processor’s DFU is left. |
+| Step 3 or 4, or before 6 | New bootloader and old firmware. Whether that pair runs isn’t known. The bootloader and its UF2 drive should work. |
+| Step 6 | New bootloader and incomplete firmware. The radio won’t start normally, but the bootloader keys, the UF2 drive and DFU should work. EdgeTX’s DFU restarts the radio when the cable is pulled out. |
+| Step 7 | Everything is written |
+
+These states follow from the source and were not tried. After any of them, start again from step 1 in the processor’s DFU.
+
+[A public report](https://github.com/EdgeTX/edgetx/discussions/6964) describes a `tx15` that a program tried to write in one go. It got “outside of memory map”, and the radio was then left without firmware. EdgeTX’s developers answered that only Companion 2.12 or later could do both stages (D).
+
+### Reading over DFU
+
+- **`.bin` radios:** the processor’s DFU can read all its memory, unless reading is blocked. `gx12`: 1 MB from `0x08000000`.
+- **Where it ends:** nothing in the memory says so. Keep the whole area. Cutting off the `FF` at the end isn’t reliable, because a shorter firmware can leave the end of an older, longer one in place. For the same reason a marker can be there twice. Use the first name text after the start of the firmware.
+- A whole-area copy is a good backup, and can be written back as it is. It isn’t the same as the file that was written. To edit the start-up picture, prefer a file from a download.
+- **H7:** two reads are needed. The processor’s DFU gives the bootloader. EdgeTX’s DFU gives the separate chip, but starting it over USB needs `BDFU` as in steps 3 and 4, which works only if the bootloader in the radio is EdgeTX’s own and new enough. Writing those 4 bytes to RAM changes nothing for good. The easier way is `CURRENT.UF2` on the UF2 drive.
+- The third number of the H7 firmware gives its length. Trust it only if it is more than 16 and at most 8,126 KB, and the start address, with its lowest bit cleared, lies inside that length.
+- **Reading blocked:** nothing in EdgeTX blocks reading (S). Whether any radio is sold that way isn’t known. With the block on, the chip refuses to read, write or erase, and answers with the DFU state error and the status “vendor” ([ST’s document](https://www.st.com/resource/en/application_note/an3156-how-to-use-the-usb-dfu-protocol-in-the-bootloader-on-stm32-mcus-stmicroelectronics.pdf), D). The app should then stop and explain. Lifting the block wipes the chip, so the app must not offer it.
+
+### The UF2 drive
+
+Only the 14 H7 radios have it. People start the bootloader by holding the bootloader keys while switching on, and then plug in USB. The keys are in the manual page linked above.
+
+The drive is called `EDGETX_UF2` and holds three files (S):
+
+| File | Contents |
+| --- | --- |
+| `INFO_UF2.TXT` | Three lines ending in CR LF: ` UF2 Bootloader  ` + version, ` Board-ID:  ` + board name, ` Date:  ` + date |
+| `INDEX.HTM` | A page that opens edgetx.org |
+| `CURRENT.UF2` | The bootloader, a restart block and the firmware, made while it is read |
+
+- **Reading:** yes, copy `CURRENT.UF2`. It is built like a release file and carries the same notes. Its length comes from the third number of the firmware. If that number makes no sense, the file is about 16 MB and holds whatever is in the chip.
+- **Another radio’s file is not refused.** The drive writes it. Before copying, the app must compare `Board-ID` with note `0x650D9D` in the file.
+- `Board-ID` tells which bootloader is in the radio, not which hardware it is. If someone has already written the wrong bootloader, it is wrong too.
+- **What it ignores:** blocks without the UF2 markers, and those with an address outside the bootloader or firmware. It gives no message for them.
+- **Success:** the radio’s screen shows that it is done when every block number has arrived. The radio then restarts when the cable is unplugged. On the computer, nothing on the drive says so. The app can plug in again, read `CURRENT.UF2` and compare. An operating system can answer from its own copy of the drive, so eject and reconnect first.
+- A finished copy on the computer doesn’t prove that the radio wrote it. Flush the file and eject the drive before saying that it is done.
+- **Free space:** the drive claims about 32 MB in current versions and about 16 MB in 2.11.0. In the public report above, a `tx15` with broken firmware showed 15.8 MB with none free, so the computer refused to copy. DFU was the way out.
+- **Cable pulled out while writing:** like steps 2 and 6 above, because the bootloader is written first. The bootloader that is running overwrites itself, so pulling out the cable early can leave only the processor’s DFU.
+
+### Ways back after a bad write
+
+| What is broken | `gx12` and other `.bin` radios | H7 radios |
+| --- | --- | --- |
+| Only the firmware | Bootloader keys, then choose a file from the SD card. Or DFU. | Bootloader keys, then the UF2 drive. Or DFU in two stages. |
+| The bootloader | The processor’s DFU | The processor’s DFU, in two stages |
+| Firmware for another radio | The same as above. The keys may not work, because its bootloader may look at the wrong pins. Then use DFU. | The same |
+
+- `gx12` bootloader keys: both horizontal trims towards each other while switching on (S and D).
+- **Can DFU always be reached?** EdgeTX’s guide says that the processor’s DFU can’t be erased (D). Nothing in EdgeTX’s source starts it, so it must be started by the radio’s hardware, whatever is in the memory (S). For the `gx12`’s SG method that is a conclusion, not a test. Before the first write, check that the radio can be put into DFU mode, unplugged and started again.
+- Don’t connect a radio with firmware for another one longer than needed. Wrong firmware can switch pins in ways its hardware wasn’t made for. We don’t know of a case where that did harm.
+- **What can be damaged for good:** the option bytes and the one-time memory, which are separate DFU memories. Writing only to the first memory doesn’t touch them. Option bytes can set a read block that can never be lifted.
+- EdgeTX itself sets one option byte, the voltage below which the chip resets, on `.bin` radios with an F4 chip (S). The app needn’t.
+- **Factory data:** none was found in the areas that a firmware write covers (S). Stick calibration is in the radio’s settings. Whether a maker keeps anything of its own there isn’t known, which is one more reason to read the whole area first.
+
+### Firmware downloads
+
+Each release has a zip such as `edgetx-firmware-v2.12.6.zip`. In it are one file for each radio, `fw.json` and `LICENSE`.
+
+- A file is called board name + `-` + the first 7 characters of the commit + `.bin` or `.uf2`, such as `gx12-651ae12.bin` and `tx15-651ae12.uf2` in 3.0.0-rc2 (F). The only name that differs is `x9dp2019-` for `x9d+2019`. The 14 H7 radios have `.uf2` and the other 35 have `.bin`.
+- **`fw.json`** has two things. `targets` is a list of pairs: the name to show and the start of the file name, such as `["RadioMaster GX12", "gx12-"]`. `changelog` is one text, `- Major initial bug fixes` in every release looked at. It has no version, size, processor, file type or checksum. Match the start of a file name with its `-`, or `t15-` and `t15pro-` get mixed up.
+- **Checksum:** none in the zip. GitHub’s release API gives a `digest` for each download, `sha256:` and 64 characters. It was there for 2.11.5, 2.12.x, 3.0.0-rc2 and the nightly, and missing for 2.8.5 and 2.10.6. For 3.0.0-rc2 and the nightly it matched the downloaded zip. It covers the zip, not each file.
+
+### Start-up picture on bw radios
+
+This is the same on all 20 bw radios, `n14` included, and in all eight releases checked, for every bw file (F). The `gx12` and `x9d+2019` forms were also tested in the simulator: a random picture on the `gx12`, and one with all 16 greys on the `x9d+2019`, were put into the module. Both were shown dot for dot (R).
+
+**Finding it:** it sits between two markers. There is no table with its address, and its place changes with every version.
+
+| Part | bw128 | bw212 |
+| --- | --- | --- |
+| Start marker | `SPS` and a zero byte | The same |
+| Width and height, one byte each | 128, 64 (`80 40`) | 212, 64 (`D4 40`) |
+| Picture | 1,024 bytes, not compressed | 3,070 bytes: the compressed picture, then zero bytes |
+| End marker | `SPE` and a zero byte | The same |
+
+In the `gx12` file of 3.0.0-rc2 the start marker is at byte 537,777, and in 2.12.6 at 538,953. It needn’t be at an even address.
+
+**Refuse the file** unless the start marker is there exactly once, the width and height fit the radio’s screen type, and the end marker is exactly 1,024 or 3,070 bytes after them. Every bw file passed this. Never change the length of the file, the markers, or the width and height.
+
+**Dots on bw128:** each byte is 8 dots in a column, with the lowest bit at the top. The first 128 bytes are the top 8 rows from left to right, then come the next 8 rows, and so on. For the dot at `x`, `y`, use byte `(y / 8) * 128 + x`, rounded down, and bit `y % 8`. A 1 is a drawn dot, which is black on an ordinary screen.
+
+**Dots on bw212:** each byte is two dots, one above the other. The low 4 bits are the upper dot. The first 212 bytes are the top 2 rows from left to right, and so on, 6,784 bytes in all. For the dot at `x`, `y`, use byte `(y / 2) * 212 + x`, rounded down, and the low half if `y` is even. 0 is white and 15 is black. All 16 greys work, though EdgeTX’s own picture uses only 0 and 15.
+
+**Compression on bw212** is applied to those 6,784 bytes:
+
+1. Write a byte. If the next one is different, go on with that.
+2. If the next one is the same, write it too, and then one byte with how many more times it follows, from 0 to 255.
+3. Then start again at step 1, even if the same value goes on.
+
+So `07 07 07 07 09` becomes `07 07 02 09`, and two equal bytes become three bytes.
+
+- The new picture may be shorter or longer than the old one, up to 3,070 bytes. Fill the rest with zero bytes. Nothing else has to change. EdgeTX’s picture takes 802.
+- An all-white picture takes 81 bytes. A busy one with many greys can be too long. Refuse it, and suggest fewer greys or less detail.
+- bw128 pictures always take exactly 1,024 bytes.
+
+**Where it is used:** it is in the file once, in the firmware part and not in the bootloader (F). It is shown only at start-up, not when switching off or charging (S).
+
+**On bw128 it is always black and white**, 128 by 64. On bw212 it is 212 by 64.
+
+**Other radios:** no colourlcd file has these markers (F), so this doesn’t apply to them, whether `.bin` or `.uf2`.
 
 ## Rules for builders
 
