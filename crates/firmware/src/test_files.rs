@@ -78,3 +78,102 @@ pub fn uf2(blocks: &[TestBlock]) -> Vec<u8> {
         .flat_map(|(block, number)| block.write(number, total))
         .collect()
 }
+
+/// Bytes that follow no pattern, the same for each `seed`. They never have
+/// anything in them that could be taken for a name.
+fn noise(seed: u32, length: usize) -> Vec<u8> {
+    let mut state = seed | 1;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as u8
+    };
+    (0..length).map(|_| next()).collect()
+}
+
+/// Made-up firmware for one radio, with the names where EdgeTX has them.
+#[derive(Clone, Copy)]
+pub struct TestFirmware {
+    pub board: &'static str,
+    pub version: &'static str,
+    /// Makes the rest differ.
+    pub seed: u32,
+    /// Of the part after the bootloader.
+    pub length: usize,
+}
+
+impl TestFirmware {
+    pub fn new(board: &'static str) -> TestFirmware {
+        TestFirmware {
+            board,
+            version: "2.12.6",
+            seed: 7,
+            length: 150_001,
+        }
+    }
+
+    fn put(bytes: &mut [u8], at: usize, text: &str) {
+        bytes[at..at + text.len()].copy_from_slice(text.as_bytes());
+    }
+
+    fn name(&self) -> String {
+        format!("edgetx-{}-{} (0123abcd)\0", self.board, self.version)
+    }
+
+    pub fn bootloader(&self, length: usize) -> Vec<u8> {
+        let mut bytes = noise(self.seed, length);
+        bytes[..8].copy_from_slice(&[0, 0, 2, 0x20, 0x01, 0x02, 0, 0x08]);
+        TestFirmware::put(&mut bytes, 0x100, "BOOT10");
+        TestFirmware::put(&mut bytes, 0x1a0, &self.name());
+        bytes
+    }
+
+    /// The part after the bootloader. `start` is where it goes.
+    pub fn program(&self, start: u32) -> Vec<u8> {
+        let mut bytes = noise(self.seed + 1000, self.length);
+        let numbers = [
+            0x2002_0000,
+            start + 0x401,
+            self.length as u32,
+            start + 0x190,
+        ];
+        for (index, number) in numbers.into_iter().enumerate() {
+            bytes[4 * index..4 * index + 4].copy_from_slice(&number.to_le_bytes());
+        }
+        TestFirmware::put(&mut bytes, 0x190, &self.name());
+        let end = format!(
+            "FW\x1f\x1b: edgetx-{}\x1eVERS\x1f\x1b: v{}-rc1\x1e",
+            self.board, self.version
+        );
+        let at = bytes.len() - 200;
+        TestFirmware::put(&mut bytes, at, &end);
+        bytes
+    }
+
+    pub fn bin(&self, bootloader: usize) -> Vec<u8> {
+        let mut bytes = self.bootloader(bootloader);
+        bytes.extend(self.program(0x0800_0000 + bootloader as u32));
+        bytes
+    }
+
+    pub fn uf2_blocks(&self) -> Vec<TestBlock> {
+        let mut program = self.program(0x9000_0000);
+        program.resize(program.len().next_multiple_of(256), 0xff);
+        let mut blocks = run(0x0800_0000, &self.bootloader(0x1_0000));
+        blocks.push(restart(0x2001_fffc, b"BDFU", 0x0800_0000));
+        blocks.extend(run(0x9000_0000, &program));
+        let version = format!("edgetx-{} (0123abcd)", self.version);
+        for block in &mut blocks {
+            // The names come before the restart.
+            let restart = std::mem::take(&mut block.tags);
+            *block = block.clone().named(self.board, &version);
+            block.tags.extend(restart);
+        }
+        blocks
+    }
+
+    pub fn uf2(&self) -> Vec<u8> {
+        uf2(&self.uf2_blocks())
+    }
+}

@@ -34,6 +34,12 @@ INCLUDED = [
         "OFL-1.1",
         "crates/report/fonts/LICENSE.txt",
     ),
+    (
+        "rs-dfu",
+        "https://github.com/EdgeTX/rs-dfu",
+        "MIT",
+        "crates/firmware/LICENSE-rs-dfu",
+    ),
 ]
 
 # Words that show a file holds this licence. The order says which standard text

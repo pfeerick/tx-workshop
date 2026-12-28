@@ -1,6 +1,6 @@
 [package]
 name = "tx-workshop-firmware"
-description = "Opens and saves firmware files, for TX Workshop"
+description = "Opens firmware files, and reads and writes a radio's firmware over USB, for TX Workshop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,4 +8,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+nusb = "0.2"
 thiserror = "2"
+
+[dev-dependencies]
+tx-workshop-model.workspace = true

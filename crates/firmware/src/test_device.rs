@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A stand-in for a radio in DFU mode. It follows ST's AN3156 strictly, so a
+//! request at the wrong time fails like it would there.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use crate::dfu::{Port, RequestError};
+use crate::error::{Error, Result};
+use crate::memory::Memory;
+use crate::radio::{EXTERNAL, INTERNAL};
+use crate::usb::{Bus, Device};
+
+pub const F4: &str = "@Internal Flash  /0x08000000/04*016Kg,01*064Kg,07*128Kg";
+pub const F4_LARGE: &str = "@Internal Flash  \
+    /0x08000000/04*016Kg,01*064Kg,07*128Kg,04*016Kg,01*064Kg,07*128Kg";
+pub const H7: &str = "@Internal Flash   /0x08000000/16*128Kg";
+pub const EXTERNAL_TEXT: &str = "@External Flash   /0x90000000/128*064Kg";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Idle = 2,
+    DownloadSync = 3,
+    Busy = 4,
+    DownloadIdle = 5,
+    ManifestSync = 6,
+    UploadIdle = 9,
+    Error = 10,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The processor's own DFU mode.
+    Processor,
+    /// EdgeTX's DFU mode for the separate memory chip.
+    EdgeTx,
+    /// Off USB until the clock says so. Then it is in this mode.
+    Away {
+        until: Duration,
+        external: bool,
+    },
+    /// It runs its firmware.
+    Runs,
+    Unplugged,
+}
+
+enum Work {
+    SetAddress(u32),
+    Erase(u32),
+    Write(u32, Vec<u8>),
+    Leave,
+}
+
+/// Everything about the radio. The tests change it to make things go wrong.
+pub struct Radio {
+    pub text: String,
+    pub internal: Vec<u8>,
+    pub external: Vec<u8>,
+    pub mode: Mode,
+    pub piece: u16,
+    /// The processor refuses to read, write and erase.
+    pub is_locked: bool,
+    /// Doesn't answer while it erases, like some devices.
+    pub is_silent: bool,
+    /// Keeps its old value whatever is written.
+    pub bad_cell: Option<u32>,
+    /// The cable comes out at this request, counted from 0.
+    pub unplug_at: Option<usize>,
+    /// Never comes back after a restart.
+    pub stays_away: bool,
+    pub problem: Option<Error>,
+    /// Other devices in DFU mode.
+    pub others: usize,
+
+    pub requests: usize,
+    /// The first address of each erased block.
+    pub erased: Vec<u32>,
+    pub clock: Duration,
+    working: HashMap<u32, u8>,
+    connections: usize,
+    state: State,
+    status: u8,
+    address: u32,
+    work: Option<Work>,
+    busy_until: Duration,
+}
+
+impl Radio {
+    fn set_error(&mut self, status: u8) {
+        self.state = State::Error;
+        self.status = status;
+        self.work = None;
+    }
+
+    fn is_external(&self) -> bool {
+        self.mode == Mode::EdgeTx
+    }
+
+    /// The memory at a place, if it has some there.
+    fn memory(&mut self, place: &Range<u32>) -> Option<&mut [u8]> {
+        let (start, bytes) = match self.is_external() {
+            true => (EXTERNAL, &mut self.external),
+            false => (INTERNAL, &mut self.internal),
+        };
+        let first = place.start.checked_sub(start)? as usize;
+        bytes.get_mut(first..first + place.len())
+    }
+
+    fn text(&self) -> &str {
+        match self.is_external() {
+            true => EXTERNAL_TEXT,
+            false => &self.text,
+        }
+    }
+
+    fn block(&self, address: u32) -> Option<Range<u32>> {
+        let memory = Memory::parse(self.text()).unwrap();
+        let blocks = memory.to_erase(&(address..address + 1))?;
+        (blocks[0].start == address).then(|| blocks[0].clone())
+    }
+
+    /// Does what it was asked to do last.
+    fn run(&mut self, work: Work) {
+        match work {
+            Work::SetAddress(address) => self.address = address,
+            Work::Erase(_) | Work::Write(..) if self.is_locked => self.set_error(0x0b),
+            Work::Erase(address) => {
+                let Some(block) = self.block(address) else {
+                    return self.set_error(1);
+                };
+                let Some(bytes) = self.memory(&block) else {
+                    return self.set_error(1);
+                };
+                bytes.fill(0xff);
+                self.erased.push(address);
+            }
+            Work::Write(address, new) => {
+                let place = address..address + new.len() as u32;
+                if (0x2000_0000..0x2002_0000).contains(&address) && !self.is_external() {
+                    self.working.extend(place.zip(new));
+                    return;
+                }
+                let bad = self.bad_cell;
+                let Some(bytes) = self.memory(&place) else {
+                    return self.set_error(1);
+                };
+                for ((byte, new), address) in bytes.iter_mut().zip(new).zip(place) {
+                    // Writing can only clear bits. What isn't erased ends up wrong.
+                    if bad != Some(address) {
+                        *byte &= new;
+                    }
+                }
+            }
+            Work::Leave => self.leave(),
+        }
+    }
+
+    fn leave(&mut self) {
+        let message: Option<Vec<u8>> = (0x2001_fffc..0x2002_0000)
+            .map(|address| self.working.remove(&address))
+            .collect();
+        self.working.clear();
+        let has_bootloader = self.internal.starts_with(&[0, 0, 2, 0x20]);
+        self.mode = match (&message, self.address) {
+            (Some(message), INTERNAL) if message == b"BDFU" && has_bootloader => Mode::Away {
+                until: self.clock + Duration::from_millis(1500),
+                external: true,
+            },
+            _ => Mode::Runs,
+        };
+        self.state = State::Idle;
+    }
+
+    fn arrive(&mut self) {
+        if let Mode::Away { until, external } = self.mode
+            && self.clock >= until
+            && !self.stays_away
+        {
+            self.mode = if external { Mode::EdgeTx } else { Mode::Runs };
+            self.connections += 1;
+            self.state = State::Idle;
+            self.status = 0;
+        }
+    }
+
+    /// Whether requests of a connection still reach it.
+    fn check(&mut self, connection: usize) -> Result<(), RequestError> {
+        if self.unplug_at == Some(self.requests) {
+            self.mode = Mode::Unplugged;
+        }
+        self.requests += 1;
+        match self.mode {
+            Mode::Processor | Mode::EdgeTx if self.connections == connection => Ok(()),
+            _ => Err(RequestError::Gone),
+        }
+    }
+
+    fn refuse<T>(&mut self) -> Result<T, RequestError> {
+        self.set_error(0x0f);
+        Err(RequestError::Refused)
+    }
+
+    fn send(&mut self, request: u8, value: u16, data: &[u8]) -> Result<(), RequestError> {
+        match (request, self.state) {
+            // Clear status, and abort.
+            (4, State::Error) => {
+                self.state = State::Idle;
+                self.status = 0;
+            }
+            (6, State::Idle | State::DownloadIdle | State::UploadIdle) => self.state = State::Idle,
+            (1, State::Idle | State::DownloadIdle) => {
+                let address = || u32::from_le_bytes(data[1..5].try_into().unwrap());
+                self.work = Some(match (value, data) {
+                    (0, []) => Work::Leave,
+                    (0, [0x21, _, _, _, _]) => Work::SetAddress(address()),
+                    (0, [0x41, _, _, _, _]) => Work::Erase(address()),
+                    (0, _) => panic!("this command must never be sent: {data:02x?}"),
+                    (1, _) => return self.refuse(),
+                    _ => {
+                        assert!(data.len() <= self.piece.into());
+                        let start = u32::from(value - 2) * u32::from(self.piece);
+                        Work::Write(self.address + start, data.to_vec())
+                    }
+                });
+                self.state = match self.work {
+                    Some(Work::Leave) => State::ManifestSync,
+                    _ => State::DownloadSync,
+                };
+            }
+            _ => return self.refuse(),
+        }
+        Ok(())
+    }
+
+    fn status(&mut self) -> Result<Vec<u8>, RequestError> {
+        let mut pause = 0u32;
+        match self.state {
+            State::DownloadSync => {
+                self.state = State::Busy;
+                pause = match self.work {
+                    Some(Work::Erase(_)) => 800,
+                    _ => 2,
+                };
+                self.busy_until = self.clock + Duration::from_millis(pause.into());
+            }
+            State::Busy if self.clock < self.busy_until => {
+                if self.is_silent {
+                    self.clock += Duration::from_secs(5);
+                    return Err(RequestError::NoAnswer);
+                }
+                return self.refuse();
+            }
+            State::Busy => {
+                self.state = State::DownloadIdle;
+                if let Some(work) = self.work.take() {
+                    self.run(work);
+                }
+            }
+            State::ManifestSync => {
+                self.work = None;
+                self.run(Work::Leave);
+                return Ok(vec![0, 0, 0, 0, 7, 0]);
+            }
+            _ => (),
+        }
+        let [first, second, third, _] = if self.is_silent { 0 } else { pause }.to_le_bytes();
+        Ok(vec![self.status, first, second, third, self.state as u8, 0])
+    }
+
+    fn receive(&mut self, request: u8, value: u16, length: u16) -> Result<Vec<u8>, RequestError> {
+        match (request, self.state) {
+            (3, _) => self.status(),
+            (2, State::Idle | State::UploadIdle) => {
+                assert!(length <= self.piece && value >= 2);
+                if self.is_locked {
+                    self.set_error(0x0b);
+                    return Err(RequestError::Refused);
+                }
+                let start = self.address + u32::from(value - 2) * u32::from(self.piece);
+                let place = start..start + u32::from(length);
+                let Some(bytes) = self.memory(&place).map(|bytes| bytes.to_vec()) else {
+                    self.set_error(1);
+                    return Err(RequestError::Refused);
+                };
+                self.state = State::UploadIdle;
+                Ok(bytes)
+            }
+            _ => self.refuse(),
+        }
+    }
+}
+
+/// The computer that the radio is plugged into.
+#[derive(Clone)]
+pub struct TestBus(Arc<Mutex<Radio>>);
+
+impl TestBus {
+    /// A radio in DFU mode with this at the start of its memory.
+    pub fn new(text: &str, internal: &[u8], external: &[u8]) -> TestBus {
+        let filled = |bytes: &[u8], size| {
+            let mut filled = bytes.to_vec();
+            filled.resize(size, 0xff);
+            filled
+        };
+        let size = match text {
+            F4 => 1024 * 1024,
+            // It has less than it says.
+            H7 => 128 * 1024,
+            _ => 2048 * 1024,
+        };
+        TestBus(Arc::new(Mutex::new(Radio {
+            text: text.to_owned(),
+            internal: filled(internal, size),
+            // Enough for the tests, which are slow with all of it.
+            external: filled(external, 256 * 1024),
+            mode: Mode::Processor,
+            piece: 2048,
+            is_locked: false,
+            is_silent: false,
+            bad_cell: None,
+            unplug_at: None,
+            stays_away: false,
+            problem: None,
+            others: 0,
+            requests: 0,
+            erased: Vec::new(),
+            clock: Duration::ZERO,
+            working: HashMap::new(),
+            connections: 0,
+            state: State::Idle,
+            status: 0,
+            address: 0,
+            work: None,
+            busy_until: Duration::ZERO,
+        })))
+    }
+
+    pub fn radio(&self) -> MutexGuard<'_, Radio> {
+        self.0.lock().unwrap()
+    }
+
+    /// The person plugs it in again and starts the processor's DFU mode.
+    pub fn start_dfu_again(&self) {
+        let mut radio = self.radio();
+        radio.unplug_at = None;
+        radio.mode = Mode::Processor;
+        radio.connections += 1;
+        radio.state = State::Idle;
+        radio.status = 0;
+        radio.work = None;
+        radio.address = 0;
+        radio.working.clear();
+        radio.requests = 0;
+        radio.erased.clear();
+    }
+}
+
+impl Bus for TestBus {
+    fn devices(&self) -> Result<Vec<Device>> {
+        let mut radio = self.radio();
+        radio.arrive();
+        let mut devices = Vec::new();
+        for other in 0..radio.others {
+            devices.push(Device {
+                problem: None,
+                memory: Memory::parse(F4),
+                can_read: true,
+                can_write: true,
+                id: format!("other {other}"),
+                interface: 0,
+                setting: 0,
+                piece: 2048,
+            });
+        }
+        if matches!(radio.mode, Mode::Processor | Mode::EdgeTx) {
+            devices.push(Device {
+                problem: radio.problem.clone(),
+                memory: Memory::parse(radio.text()),
+                can_read: true,
+                can_write: true,
+                id: radio.connections.to_string(),
+                interface: 0,
+                setting: 0,
+                piece: radio.piece,
+            });
+        }
+        Ok(devices)
+    }
+
+    fn open(&self, device: &Device) -> Result<Box<dyn Port>> {
+        let radio = self.radio();
+        if radio.connections.to_string() != device.id {
+            return Err(Error::Gone);
+        }
+        Ok(Box::new(TestPort {
+            bus: self.clone(),
+            connection: radio.connections,
+        }))
+    }
+
+    fn pause(&self, time: Duration) {
+        self.radio().clock += time;
+    }
+}
+
+struct TestPort {
+    bus: TestBus,
+    connection: usize,
+}
+
+impl Port for TestPort {
+    fn send(&mut self, request: u8, value: u16, data: &[u8]) -> Result<(), RequestError> {
+        let mut radio = self.bus.radio();
+        radio.check(self.connection)?;
+        radio.send(request, value, data)
+    }
+
+    fn receive(&mut self, request: u8, value: u16, length: u16) -> Result<Vec<u8>, RequestError> {
+        let mut radio = self.bus.radio();
+        radio.check(self.connection)?;
+        radio.receive(request, value, length)
+    }
+
+    fn select(&mut self, setting: u8) -> Result<()> {
+        assert_eq!(setting, 0, "the other memories must never be used");
+        Ok(())
+    }
+
+    fn pause(&mut self, time: Duration) {
+        self.bus.radio().clock += time;
+    }
+}
