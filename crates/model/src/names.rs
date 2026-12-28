@@ -348,9 +348,14 @@ impl Source {
     ///
     /// [`SourceNames::label`] adds the name that the person gave it.
     pub fn label(&self, radio: &RadioType) -> String {
+        self.label_with(radio, |_, number| number)
+    }
+
+    fn label_with(&self, radio: &RadioType, renumber: impl Fn(Numbered, u32) -> u32) -> String {
+        let place = |what, number: u8| renumber(what, u32::from(number));
         let name = match &self.kind {
             SourceKind::None => "---".to_owned(),
-            SourceKind::Input(n) => format!("I{:02}", n + 1),
+            SourceKind::Input(n) => format!("I{:02}", place(Numbered::Input, n + 1)),
             SourceKind::Stick(stick) => stick.code().to_owned(),
             SourceKind::Knob(knob) => {
                 let label = (radio.knob(*knob)).map_or(knob.code(), |place| place.label);
@@ -369,16 +374,21 @@ impl Source {
                 None => format!("Trim T{n}"),
             },
             SourceKind::Channel(n) => format!("CH{}", n + 1),
-            SourceKind::GlobalVariable(n) => format!("GV{}", n + 1),
-            SourceKind::LogicalSwitch(n) => format!("L{n:02}"),
+            SourceKind::GlobalVariable(n) => {
+                format!("GV{}", place(Numbered::GlobalVariable, n + 1))
+            }
+            SourceKind::LogicalSwitch(n) => format!("L{:02}", place(Numbered::LogicalSwitch, *n)),
+            SourceKind::Timer(n) => format!("Tmr{}", place(Numbered::Timer, *n)),
             SourceKind::Battery => "Batt".to_owned(),
             SourceKind::Clock => "Time".to_owned(),
             SourceKind::Telemetry { sensor, reading } => {
-                format!("Sensor {}{}", sensor + 1, reading.sign())
+                let sensor = place(Numbered::Sensor, sensor + 1);
+                format!("Sensor {sensor}{}", reading.sign())
             }
             // As on radios without colour, for a script that isn't there.
             SourceKind::ScriptOutput { script, output } => {
-                format!("LUA{}{}", script + 1, char::from(b'a' + output))
+                let script = place(Numbered::Script, script + 1);
+                format!("LUA{script}{}", char::from(b'a' + output))
             }
             SourceKind::Min
             | SourceKind::Max
@@ -386,7 +396,6 @@ impl Source {
             | SourceKind::FlexSwitch(_)
             | SourceKind::Button(_)
             | SourceKind::Cyclic(_)
-            | SourceKind::Timer(_)
             | SourceKind::Unknown(_) => self.kind.to_string(),
         };
         if self.inverted {
@@ -410,6 +419,34 @@ impl Source {
 /// The most telemetry sensors that a model can have on any radio.
 pub(crate) const MOST_SENSORS: u8 = 99;
 
+/// What a model has several of, so that other settings refer to one by its
+/// number. The numbers here are as in the radio's own names, so I01 has 1 and
+/// FM0 has 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Numbered {
+    Input,
+    Curve,
+    FlightMode,
+    GlobalVariable,
+    LogicalSwitch,
+    Timer,
+    Sensor,
+    Script,
+}
+
+impl Numbered {
+    const ALL: [Numbered; 8] = [
+        Numbered::Input,
+        Numbered::Curve,
+        Numbered::FlightMode,
+        Numbered::GlobalVariable,
+        Numbered::LogicalSwitch,
+        Numbered::Timer,
+        Numbered::Sensor,
+        Numbered::Script,
+    ];
+}
+
 /// The names that a person gave to sources, such as `Roll` for an input.
 /// The radio's settings have those of switches, knobs and sticks. A model has
 /// the others.
@@ -418,6 +455,8 @@ pub struct SourceNames {
     /// It decides what the radio's own names are.
     pub(crate) radio: &'static RadioType,
     given: HashMap<SourceKind, String>,
+    /// The numbers that [`SourceNames::renumber`] changed.
+    numbers: HashMap<(Numbered, u32), u32>,
     /// Those on the card, for the names of their outputs. `None` if they aren't
     /// known.
     pub(crate) script_files: Option<Arc<[ScriptFile]>>,
@@ -438,10 +477,34 @@ impl SourceNames {
         let mut all = SourceNames {
             radio,
             given: HashMap::new(),
+            numbers: HashMap::new(),
             script_files: None,
         };
         all.extend(names);
         all
+    }
+
+    /// Only the radio's own names.
+    pub fn own(radio: &'static RadioType) -> SourceNames {
+        SourceNames::new(radio, [])
+    }
+
+    /// Puts other numbers in the radio's own names. To compare two models in
+    /// which a thing has different numbers, give it the same one in both.
+    pub fn renumber(&mut self, number: impl Fn(Numbered, u32) -> u32) {
+        let all = (Numbered::ALL.into_iter())
+            .flat_map(|what| (0..=u32::from(u8::MAX)).map(move |old| (what, old)));
+        let changed = all.filter_map(|(what, old)| {
+            let new = number(what, old);
+            (new != old).then_some(((what, old), new))
+        });
+        self.numbers = changed.collect();
+    }
+
+    /// The number to show for one of these.
+    pub fn number(&self, what: Numbered, number: u32) -> u32 {
+        let changed = self.numbers.get(&(what, number));
+        changed.copied().unwrap_or(number)
     }
 
     pub(crate) fn extend(&mut self, names: impl IntoIterator<Item = (SourceKind, String)>) {
@@ -473,7 +536,7 @@ impl SourceNames {
 
     /// The source's own name, such as `-SA`.
     pub fn own_label(&self, source: &Source) -> String {
-        source.label(self.radio)
+        source.label_with(self.radio, |what, number| self.number(what, number))
     }
 
     /// Both names, such as `-SA Flp`, or only the source's own if the person
@@ -501,7 +564,7 @@ impl SourceNames {
             }),
             _ => None,
         };
-        let own = switch.label_on(self.radio);
+        let own = switch.label_with(self.radio, |what, number| self.number(what, number));
         match source.and_then(|source| self.get(&source).map(str::to_owned)) {
             Some(name) => format!("{own} {name}"),
             None => own,
@@ -790,10 +853,11 @@ impl Switch {
     /// The name that the radio shows, such as `SA↓` or `!L03`. This is for a T15.
     /// Use [`SourceNames::switch_label`] for other radios.
     pub fn label(&self) -> String {
-        self.label_on(&T15)
+        self.label_with(&T15, |_, number| number)
     }
 
-    fn label_on(&self, radio: &RadioType) -> String {
+    fn label_with(&self, radio: &RadioType, renumber: impl Fn(Numbered, u32) -> u32) -> String {
+        let place = |what, number: u8| renumber(what, u32::from(number));
         let arrow = |position: &Position| match position {
             Position::Up => "↑",
             Position::Middle => "-",
@@ -818,13 +882,14 @@ impl Switch {
                 format!("SW{number}{}", if *on { "↓" } else { "↑" })
             }
             SwitchKind::Trim(trim) => trim.label(radio.sticks),
-            SwitchKind::Logical(n) => format!("L{n:02}"),
+            SwitchKind::Logical(n) => format!("L{:02}", place(Numbered::LogicalSwitch, *n)),
+            SwitchKind::FlightMode(n) => format!("FM{}", place(Numbered::FlightMode, *n)),
             // The radio's own words, with what they mean.
             SwitchKind::Once => "One (at start)".to_owned(),
             SwitchKind::Telemetry => "Telemetry".to_owned(),
             SwitchKind::Activity => "Act (radio in use)".to_owned(),
             SwitchKind::Trainer => "Trn (trainer signal)".to_owned(),
-            SwitchKind::Sensor(n) => format!("Sensor {n}"),
+            SwitchKind::Sensor(n) => format!("Sensor {}", place(Numbered::Sensor, *n)),
             kind => kind.to_string(),
         };
         if self.inverted {
@@ -1165,6 +1230,34 @@ mod tests {
         assert_eq!(support("6P15", "tx16s"), Support::Available);
         assert_eq!(support("6P16", "tx16s"), Support::Unknown);
         assert_eq!(support("6P80", "t15"), Support::Unknown);
+    }
+
+    #[test]
+    fn labels_can_have_other_numbers() {
+        let mut names = SourceNames::new(&T15, [(SourceKind::Input(2), "Roll".into())]);
+        names.renumber(|what, number| match (what, number) {
+            (Numbered::Input, 3) => 1000,
+            (Numbered::LogicalSwitch, 1) => 5,
+            (Numbered::FlightMode, 0) => 8,
+            (Numbered::Sensor, 2) => 1,
+            (Numbered::Script, 1) => 2,
+            (_, number) => number,
+        });
+        for (source, label) in [
+            ("!I2", "-I1000 Roll"),
+            ("I3", "I04"),
+            ("ls(1)", "L05"),
+            ("tele(+1)", "Sensor 1+"),
+            ("lua(0,1)", "LUA2b"),
+            ("Tmr1", "Tmr1"),
+        ] {
+            assert_eq!(names.label(&Source::parse(source)), label);
+        }
+        for (switch, label) in [("!L1", "!L05"), ("FM0", "FM8"), ("T2", "Sensor 1")] {
+            assert_eq!(names.switch_label(&Switch::parse(switch)), label);
+        }
+        assert_eq!(names.number(Numbered::Input, 3), 1000);
+        assert_eq!(names.number(Numbered::Curve, 3), 3);
     }
 
     #[test]

@@ -148,6 +148,19 @@ pub fn channel_range(first: i32, count: i32) -> String {
     format!("CH{} to CH{}", first + 1, first + count)
 }
 
+/// What a setting of a module is.
+pub fn value_text(setting: ModuleSetting, values: &SettingValues, setup: &ModuleSetup) -> String {
+    match (values, setup.value(setting)) {
+        (SettingValues::OnOff, Some(0)) => "No".into(),
+        (SettingValues::OnOff, Some(_)) => "Yes".into(),
+        (SettingValues::Choices(choices), Some(value)) => (choices.iter())
+            .find(|(choice, _)| *choice == value)
+            .map_or(UNKNOWN.into(), |(_, name)| name.clone()),
+        (SettingValues::Range(_), Some(value)) => number(setting, value, setup),
+        (_, None) => UNKNOWN.into(),
+    }
+}
+
 /// Everything about a module that is on, the most important first.
 pub fn details(setup: &ModuleSetup, model: &Described) -> Vec<String> {
     let mut parts = Vec::new();
@@ -158,15 +171,14 @@ pub fn details(setup: &ModuleSetup, model: &Described) -> Vec<String> {
         let text = match (&values, value) {
             (SettingValues::OnOff, Some(0)) => continue,
             (SettingValues::OnOff, Some(_)) => title.to_owned(),
-            (SettingValues::Choices(choices), Some(value)) => (choices.iter())
-                .find(|(choice, _)| *choice == value)
-                .map_or(format!("{title} {UNKNOWN}"), |(_, name)| name.clone()),
-            (SettingValues::Range(_), Some(value)) => number(setting, value, setup),
-            (_, None) => UNKNOWN.into(),
+            _ => value_text(setting, &values, setup),
         };
         match setting {
             ModuleSetting::Variant | ModuleSetting::Protocol | ModuleSetting::Subtype => {
-                parts.push(text);
+                parts.push(match text.as_str() {
+                    UNKNOWN => format!("{title} {UNKNOWN}"),
+                    _ => text,
+                });
             }
             ModuleSetting::ArmsWithSwitch => {
                 let switch = model.names.switch_label(&setup.arming_switch);

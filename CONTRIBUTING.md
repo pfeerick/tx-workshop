@@ -143,7 +143,7 @@ cargo deny check licenses bans sources
 | --- | --- |
 | `crates/app` | The app itself, package `tx-workshop` |
 | `crates/model` | Reads and edits model files, and reads the radio's settings. No user interface. |
-| `crates/describe` | Puts the parts of a model in words, for the screens, reports and comparisons. No user interface. |
+| `crates/describe` | Puts the settings of a model in words, for the screens, reports and comparisons. No user interface. |
 | `crates/download` | Downloads a file, for the other library crates |
 | `crates/packs` | Gets EdgeTX's SD card and sound packs, and puts them on a card, without a user interface |
 | `crates/simulator` | Loads and runs the simulator module, without a user interface |
