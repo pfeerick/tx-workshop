@@ -1,0 +1,152 @@
+# Written by hand for the tests of this project. Nothing in it comes from a radio.
+semver: 2.12.0
+header:
+   name: "FIVEINCH"
+   labels: "Quads"
+timers:
+   0:
+      mode: THR_START
+      swtch: "SW12"
+      start: 240
+      countdownBeep: 1
+      countdownStart: -1
+inputNames:
+   0:
+      val: "Rol"
+expoData:
+ -
+   chn: 0
+   srcRaw: Ail
+   mode: 3
+   weight: 100
+ -
+   chn: 1
+   srcRaw: Ele
+   mode: 3
+   weight: 100
+ -
+   chn: 2
+   srcRaw: Thr
+   mode: 3
+   weight: 100
+ -
+   chn: 3
+   srcRaw: Rud
+   mode: 3
+   weight: 100
+mixData:
+ -
+   destCh: 0
+   srcRaw: I0
+   weight: 100
+   mltpx: ADD
+ -
+   destCh: 1
+   srcRaw: I1
+   weight: 100
+   mltpx: ADD
+ -
+   destCh: 2
+   srcRaw: I2
+   weight: 100
+   mltpx: ADD
+ -
+   destCh: 3
+   srcRaw: I3
+   weight: 100
+   mltpx: ADD
+ -
+   destCh: 4
+   srcRaw: SW1
+   weight: 100
+   mltpx: ADD
+   name: "Arm"
+ -
+   destCh: 5
+   srcRaw: SB
+   weight: 100
+   mltpx: ADD
+   name: "Mode"
+customFn:
+   0:
+      swtch: "SW12"
+      func: PLAY_TRACK
+      def: "armed,1,1x"
+   1:
+      swtch: "SB2"
+      func: BACKLIGHT
+      def: "S1,1"
+customSwitches:
+   SW1:
+      type: 2POS
+      group: 0
+      start: START_OFF
+      state: 1
+      name: "Arm"
+      onColor:
+         r: 255
+         g: 128
+         b: 0
+   SW2:
+      type: 2POS
+      group: 1
+      start: START_ON
+   SW3:
+      type: 2POS
+      group: 1
+      start: START_OFF
+telemetrySensors:
+   0:
+      type: TYPE_CUSTOM
+      id1:
+         id: 20
+      label: "RQly"
+      unit: 13
+   1:
+      type: TYPE_CUSTOM
+      id1:
+         id: 8
+      label: "RxBt"
+      unit: 1
+      prec: 1
+moduleData:
+   0:
+      type: TYPE_CROSSFIRE
+      channelsStart: 0
+      channelsCount: 8
+screens:
+   0:
+      type: VALUES
+      u:
+         lines:
+            0:
+               sources:
+                  0:
+                     val: tele(1)
+                  1:
+                     val: Tmr1
+            1:
+               sources:
+                  0:
+                     val: tele(0)
+   1:
+      type: BARS
+      u:
+         bars:
+            0:
+               source: tele(1)
+               barMin: 132
+               barMax: 168
+usbJoystickExtMode: 1
+usbJoystickCh:
+   0:
+      mode: CH_AXIS
+      param: 0
+   1:
+      mode: CH_AXIS
+      param: 1
+   4:
+      mode: CH_BUTTON
+      param: 0
+      btn_num: 0
+      switch_npos: 0

@@ -29,12 +29,15 @@ pub fn input_name(input: &ScriptInput, index: usize) -> &str {
 }
 
 pub fn input_text(input: &ScriptInput, index: usize, model: &Described) -> String {
-    let name = input_name(input, index);
+    format!("{} {}", input_name(input, index), input_value(input, model))
+}
+
+pub fn input_value(input: &ScriptInput, model: &Described) -> String {
     match &input.value {
-        ScriptValue::Number { value, .. } => format!("{name} {value}"),
-        ScriptValue::Source(source) => format!("{name} {}", model.names.label(source)),
-        ScriptValue::NumberedSource(number) => format!("{name} source number {number}"),
-        ScriptValue::Stored(number) => format!("{name} {number}"),
+        ScriptValue::Number { value, .. } => value.to_string(),
+        ScriptValue::Source(source) => model.names.label(source),
+        ScriptValue::NumberedSource(number) => format!("source number {number}"),
+        ScriptValue::Stored(number) => number.to_string(),
     }
 }
 

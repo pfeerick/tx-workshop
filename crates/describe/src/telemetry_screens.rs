@@ -2,7 +2,7 @@
 
 //! Telemetry screens in words.
 
-use tx_workshop_model::{TelemetryScreen, TelemetryScreenKind};
+use tx_workshop_model::{TelemetryBar, TelemetryScreen, TelemetryScreenKind};
 
 use crate::Described;
 use crate::number::Format;
@@ -25,16 +25,7 @@ pub fn contents(screen: &TelemetryScreen, model: &Described) -> String {
         }
         TelemetryScreen::Bars(bars) => {
             let bars = bars.iter().filter(|bar| !bar.source.is_none());
-            bars.map(|bar| {
-                let format = Format::of_source(&bar.source, model);
-                format!(
-                    "{} from {} to {}",
-                    model.names.label(&bar.source),
-                    format.with_unit(bar.left),
-                    format.with_unit(bar.right)
-                )
-            })
-            .collect()
+            bars.map(|bar| bar_text(bar, model)).collect()
         }
         TelemetryScreen::Script(file) if !file.is_empty() => vec![file.clone()],
         _ => Vec::new(),
@@ -43,6 +34,16 @@ pub fn contents(screen: &TelemetryScreen, model: &Described) -> String {
         true => "---".into(),
         false => texts.join(", "),
     }
+}
+
+pub fn bar_text(bar: &TelemetryBar, model: &Described) -> String {
+    let format = Format::of_source(&bar.source, model);
+    format!(
+        "{} from {} to {}",
+        model.names.label(&bar.source),
+        format.with_unit(bar.left),
+        format.with_unit(bar.right)
+    )
 }
 
 pub fn summaries(model: &Described) -> Vec<(u8, String, String)> {

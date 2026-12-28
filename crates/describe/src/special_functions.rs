@@ -182,6 +182,20 @@ pub fn repeat_of(action: &Action) -> Option<Repeat> {
 
 /// What the function does, starting with the radio's name for it.
 pub fn action(action: &Action, model: &Described) -> String {
+    match action {
+        Action::None => return "---".into(),
+        Action::Unknown { function, values } => return format!("Unknown: {function} {values}"),
+        _ => {}
+    }
+    let (name, _) = function(action, model.words());
+    match settings(action, model).as_str() {
+        "" => name.into(),
+        settings => format!("{name}: {settings}"),
+    }
+}
+
+/// What the function does it with. Empty if it has nothing to set.
+pub fn settings(action: &Action, model: &Described) -> String {
     let source = |source: &Source| match source.is_none() {
         true => "---".to_owned(),
         false => model.names.label(source),
@@ -195,9 +209,8 @@ pub fn action(action: &Action, model: &Described) -> String {
         false => format!("{} once", file(name)),
     };
     let tenths = |tenths: u8| number::seconds(tenths.into());
-    let settings = match action {
-        Action::None => return "---".into(),
-        Action::Unknown { function, values } => return format!("Unknown: {function} {values}"),
+    match action {
+        Action::Unknown { values, .. } => values.clone(),
         Action::OverrideChannel { channel, percent } => {
             let channel = crate::channel(Some((*channel).into()));
             format!("{channel} with {percent}%")
@@ -262,11 +275,6 @@ pub fn action(action: &Action, model: &Described) -> String {
             tenths(*time)
         ),
         _ => String::new(),
-    };
-    let (name, _) = function(action, model.radio);
-    match settings.as_str() {
-        "" => name.into(),
-        settings => format!("{name}: {settings}"),
     }
 }
 
