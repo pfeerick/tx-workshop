@@ -16,13 +16,15 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{
-    Amount, INPUTS, InputLineId, MAX_INPUT_LINES, Part, RadioType, Side, Source, SourceKind,
+    Amount, InputLineId, LineId, LineKind, MAX_INPUT_LINES, Part, PastePlace, RadioType, Side,
+    Source, SourceKind,
 };
 
 use crate::describe::{self, InputRow};
 use crate::document::Document;
 use crate::form::{self, Closed};
 use crate::input_editor::InputEditor;
+use crate::lines::{self, LineTable, Selection};
 use crate::mix_table::weight;
 
 const INPUT_WIDTH: Pixels = px(84.);
@@ -35,6 +37,7 @@ const SWITCH_WIDTH: Pixels = px(108.);
 pub struct InputTable {
     document: Entity<Document>,
     editor: Option<(Entity<InputEditor>, Subscription)>,
+    selection: Selection,
     scroll: ScrollHandle,
     _observer: Subscription,
 }
@@ -45,6 +48,7 @@ impl InputTable {
         InputTable {
             document,
             editor: None,
+            selection: Selection::default(),
             scroll: ScrollHandle::new(),
             _observer: observer,
         }
@@ -72,6 +76,7 @@ impl InputTable {
 
     /// Fills the open form again after the lines changed outside it.
     pub fn refresh_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selection.clear();
         if let Some(id) = self.open_line(cx) {
             self.open(id, window, cx);
         }
@@ -101,16 +106,7 @@ impl InputTable {
                     return menu;
                 };
                 let document = open.read(cx).document.read(cx);
-                let labels = (0..INPUTS).filter_map(|input| {
-                    let kind = SourceKind::Input(u8::try_from(input).ok()?);
-                    let name = document.source_names().label(&kind.into());
-                    let mut lines = document.inputs().iter();
-                    Some(match lines.any(|row| row.line.input == Some(input)) {
-                        true => (input, name),
-                        false => (input, format!("{name} (unused)")),
-                    })
-                });
-                let labels: Vec<_> = labels.collect();
+                let labels = lines::groups(LineKind::InputLine, document);
                 (labels.into_iter()).fold(
                     menu.scrollable(true).max_h(px(320.)),
                     |menu, (input, label)| {
@@ -123,13 +119,7 @@ impl InputTable {
             })
     }
 
-    fn row(
-        &self,
-        index: usize,
-        row: &InputRow,
-        open: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn row(&self, index: usize, row: &InputRow, open: bool, cx: &mut Context<Self>) -> AnyElement {
         let line = &row.line;
         let id = line.id;
         let muted = cx.theme().muted_foreground;
@@ -144,7 +134,7 @@ impl InputTable {
         );
         let radio = self.document.read(cx).hardware().radio;
 
-        h_flex()
+        let row = h_flex()
             .id(("input-line", index))
             .debug_selector(move || format!("input-line-{index}"))
             .min_h(px(36.))
@@ -156,7 +146,10 @@ impl InputTable {
             .hover(|row| row.bg(cx.theme().accent.opacity(0.6)))
             .focus_visible(|row| row.bg(cx.theme().accent))
             .when(open, |row| row.bg(cx.theme().accent))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, event, window, cx| {
+                if lines::click(this, LineId::InputLine(id), event, cx) {
+                    return;
+                }
                 if this.open_line(cx) == Some(id) {
                     this.editor = None;
                     cx.notify();
@@ -201,6 +194,11 @@ impl InputTable {
                     .gap_1()
                     .children(tags),
             )
+            .child(lines::button(
+                &format!("input-line-{index}"),
+                LineId::InputLine(id),
+                cx,
+            ))
             .child(
                 Icon::new(if open {
                     IconName::ChevronUp
@@ -209,7 +207,34 @@ impl InputTable {
                 })
                 .small()
                 .text_color(muted),
-            )
+            );
+        lines::row(self, row, LineId::InputLine(id), cx)
+    }
+
+    /// Pastes to any channel or input, also one that has no lines yet.
+    fn paste_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let copied = lines::count(lines::copied(LineKind::InputLine, cx)?.lines());
+        let table = cx.entity().downgrade();
+        let button = Button::new("paste")
+            .small()
+            .outline()
+            .icon(IconName::Copy)
+            .label(format!("Paste {copied}"))
+            .debug_selector(|| "paste".into())
+            .dropdown_menu(move |menu, _, cx| {
+                let Some(open) = table.upgrade() else {
+                    return menu;
+                };
+                let groups = lines::groups(LineKind::InputLine, open.read(cx).document.read(cx));
+                let own = lines::paste_item("In their own inputs", &table, PastePlace::Own);
+                let menu = menu.scrollable(true).max_h(px(320.)).item(own).separator();
+                groups.into_iter().fold(menu, |menu, (group, label)| {
+                    let position = usize::MAX;
+                    let place = PastePlace::In { group, position };
+                    menu.item(lines::paste_item(label, &table, place))
+                })
+            });
+        Some(button)
     }
 
     fn input(
@@ -231,6 +256,7 @@ impl InputTable {
                         .border_color(cx.theme().border.opacity(0.6))
                 })
                 .child(self.row(*index, row, is_open, cx))
+                .children(lines::notes(self, LineId::InputLine(row.line.id), cx))
                 .children(editor)
         });
         let lines: Vec<_> = lines.collect();
@@ -273,6 +299,48 @@ impl InputTable {
     }
 }
 
+impl LineTable for InputTable {
+    fn document(&self) -> &Entity<Document> {
+        &self.document
+    }
+
+    fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    fn selection_mut(&mut self) -> &mut Selection {
+        &mut self.selection
+    }
+
+    fn lines(&self, cx: &App) -> Vec<LineId> {
+        let rows = self.document.read(cx).inputs().iter();
+        rows.map(|row| LineId::InputLine(row.line.id)).collect()
+    }
+
+    fn open_form(&mut self, line: LineId, window: &mut Window, cx: &mut Context<Self>) {
+        if let LineId::InputLine(id) = line {
+            self.open(id, window, cx);
+        }
+    }
+
+    fn reveal(&self, line: LineId, cx: &App) {
+        let document = self.document.read(cx);
+        let mut groups = document
+            .inputs()
+            .chunk_by(|a, b| a.line.input == b.line.input);
+        let is_it = |one: &InputRow| LineId::InputLine(one.line.id) == line;
+        if let Some(place) = groups.position(|group| group.iter().any(is_it)) {
+            self.scroll.scroll_to_item(place);
+        }
+    }
+
+    fn refill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.open_line(cx) {
+            self.open(id, window, cx);
+        }
+    }
+}
+
 impl Render for InputTable {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let document = self.document.read(cx);
@@ -301,7 +369,13 @@ impl Render for InputTable {
                         "{} of {MAX_INPUT_LINES} lines. An input uses its first line that applies.",
                         rows.len()
                     )))
-                    .child(self.add_menu(full, cx)),
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_2()
+                            .children(self.paste_menu(cx))
+                            .child(self.add_menu(full, cx)),
+                    ),
             )
             .child(
                 h_flex()

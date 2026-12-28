@@ -3,7 +3,7 @@
 //! The Telemetry screen: the model's sensors, and what applies to all of them.
 
 use tx_workshop_model::{
-    BatteryCell, CLIMB_CENTERS, CLIMB_SPEEDS, COMBINED_SOURCES, Calculation, MAX_PRECISION,
+    BatteryCell, CLIMB_CENTERS, CLIMB_SPEEDS, COMBINED_SOURCES, Calculation, LineId, MAX_PRECISION,
     MAX_SENSOR_NAME_BYTES, MAX_SENSOR_NUMBER, MAX_SIGNAL_ALARM, Model, Part, Sensor,
     SensorCombination, SensorEdit, SensorKind, SensorSource, TelemetryEdit, Unit,
 };
@@ -32,6 +32,7 @@ pub static PAGE: Page = Page {
         is_full,
         add: |model, radio| model.add_sensor("Calc", empty(SensorCombination::Sum), radio),
     }),
+    line: Some(LineId::Sensor),
 };
 
 // Past the most sensors that a radio can have.
@@ -336,15 +337,22 @@ fn sensor_form(sensor: &Sensor, document: &Document) -> Layout {
             parts::names(&uses)
         ));
     }
+    let hardware = document.hardware().clone();
     Layout {
         rows,
         notes,
         buttons: vec![
             Action::new(
-                "Copy",
+                "Duplicate",
                 "Adds a sensor with the same settings.",
                 is_full(document),
-                move || move |model: &mut Model| model.copy_sensor(number, radio).map(|_| ()),
+                move || {
+                    let hardware = hardware.clone();
+                    move |model: &mut Model| {
+                        let lines = [LineId::Sensor(number)];
+                        model.duplicate_lines(&lines, &hardware).map(|_| ())
+                    }
+                },
             ),
             Action::new(
                 "Delete sensor",

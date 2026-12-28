@@ -28,6 +28,7 @@ mod input_editor;
 mod input_table;
 mod job;
 mod labels;
+mod lines;
 mod logical_switches;
 mod main_screens;
 mod mix_editor;

@@ -41,6 +41,7 @@ pub static SCREEN: Page = Page {
     },
     form: screen_form,
     add: None,
+    line: None,
 };
 
 /// What is in one place. See [`Place::number`].
@@ -61,6 +62,7 @@ pub static WIDGET: Page = Page {
     },
     form: widget_form,
     add: None,
+    line: None,
 };
 
 fn row(number: u8) -> Row {

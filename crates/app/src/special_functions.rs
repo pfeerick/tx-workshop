@@ -5,9 +5,9 @@
 use std::rc::Rc;
 
 use tx_workshop_model::{
-    Action, Adjustment, CHANNELS, FileKind, MAX_HAPTIC_PATTERN, Model, Module, Part, PlainAction,
-    Reading, Repeat, ResetTarget, Sound, Source, SourceKind, SpecialFunction, SpecialFunctionEdit,
-    TelemetryScreen, TrainerControl,
+    Action, Adjustment, CHANNELS, FileKind, LineId, MAX_HAPTIC_PATTERN, Model, Module, Part,
+    PlainAction, Reading, Repeat, ResetTarget, Sound, Source, SourceKind, SpecialFunction,
+    SpecialFunctionEdit, TelemetryScreen, TrainerControl,
 };
 
 use crate::describe;
@@ -37,6 +37,7 @@ pub static PAGE: Page = Page {
     rows,
     form,
     add: None,
+    line: Some(LineId::Function),
 };
 
 /// The radio's own functions, which work with every model.

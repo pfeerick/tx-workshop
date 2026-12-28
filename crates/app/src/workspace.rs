@@ -5156,7 +5156,7 @@ pub(crate) mod tests {
         type_in("field-Name", "Total", cx);
         choose("choice-Formula", "average", cx);
         choose("choice-Source 1", "Volt", cx);
-        click("action-Copy", cx);
+        click("action-Duplicate", cx);
         type_in("field-Name", "Two", cx);
         click("telemetry-2", cx);
         click("action-Delete sensor", cx);

@@ -336,7 +336,7 @@ fn refuses_what_the_radio_can_not_do() {
     }
     let total = Calculation::Total { sensor: 1 };
     assert!(model.add_sensor("", total, &T15).is_err());
-    assert!(model.delete_sensor(5).is_err() && model.copy_sensor(5, &T15).is_err());
+    assert!(model.delete_sensor(5).is_err());
     assert!(!model.has_changes());
     // The MK3 has more of both.
     model.edit_sensor(3, combine(of(61)), &TX16S_MK3).unwrap();
@@ -346,7 +346,12 @@ fn refuses_what_the_radio_can_not_do() {
 #[test]
 fn copies_and_deletes_sensors() {
     let mut edited = model(RADIO);
-    assert_eq!(edited.copy_sensor(2, &T15).unwrap(), 5);
+    let second = [LineId::Sensor(2)];
+    let hardware = RadioSettings::from_bytes(b"board: t15\n")
+        .hardware()
+        .clone();
+    let copied = edited.duplicate_lines(&second, &hardware).unwrap();
+    assert_eq!(copied.lines, [LineId::Sensor(5)]);
     let copy = "   4:\n      id1:\n         id: 21\n      label: \"Cur\"\n      unit: 2\n      \
                 prec: 1\n      futureSetting: 7\n";
     let expected = with(&[("   7:\n", &format!("{copy}   7:\n"))]);
@@ -365,7 +370,15 @@ fn copies_and_deletes_sensors() {
         assert_eq!(full.add_sensor("Tot", total, &T15).unwrap(), number);
     }
     assert!(full.add_sensor("Tot", total, &T15).is_err());
-    assert_eq!(full.copy_sensor(1, &TX16S_MK3).unwrap(), 61);
+    let copied = full
+        .duplicate_lines(&[LineId::Sensor(1)], &hardware)
+        .unwrap_err();
+    assert_eq!(copied.to_string(), "the radio has no room for more sensors");
+    let mk3 = RadioSettings::from_bytes(b"board: tx16smk3\n")
+        .hardware()
+        .clone();
+    let copied = full.duplicate_lines(&[LineId::Sensor(1)], &mk3).unwrap();
+    assert_eq!(copied.lines, [LineId::Sensor(61)]);
     assert_eq!(model(&text(&full)).sensors().len(), 61);
 }
 

@@ -3,8 +3,8 @@
 //! The Logical switches screen.
 
 use tx_workshop_model::{
-    Combination, Comparison, Condition, EdgeEnd, LogicalSwitch, LogicalSwitchEdit, Model, Part,
-    RadioType, Source, SourceComparison, SourceKind, Switch, nearest_time,
+    Combination, Comparison, Condition, EdgeEnd, LineId, LogicalSwitch, LogicalSwitchEdit, Model,
+    Part, RadioType, Source, SourceComparison, SourceKind, Switch, nearest_time,
 };
 
 use crate::describe::logical_switches::{condition, function, sign, summary, switch, title};
@@ -30,6 +30,7 @@ pub static PAGE: Page = Page {
     rows,
     form,
     add: None,
+    line: Some(LineId::LogicalSwitch),
 };
 
 fn warnings(logical: &LogicalSwitch, model: &Described) -> Vec<String> {

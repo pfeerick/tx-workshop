@@ -29,6 +29,7 @@ pub static PAGE: Page = Page {
     rows,
     form,
     add: None,
+    line: None,
 };
 
 /// The flight modes as the titles of the controls for their values.

@@ -754,14 +754,6 @@ pub(crate) fn add(
     Ok(number)
 }
 
-/// Copies a sensor to the first number that is free, and returns that.
-pub(crate) fn copy(sensors: &mut Section, number: u8, radio: &RadioType) -> Result<u8, Error> {
-    let (entry, _) = find(sensors, number)?;
-    let new = free_number(sensors, radio)?;
-    sensors.copy_entry(&entry, &(new - 1).to_string());
-    Ok(new)
-}
-
 /// Gives other numbers to the sensors that one is worked out from. All count
 /// from 1.
 pub(crate) fn renumber(sensors: &mut Section, entry: &str, number: impl Fn(u8) -> u8) {
