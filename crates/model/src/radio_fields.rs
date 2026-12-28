@@ -9,8 +9,8 @@ use crate::names::{Source, SourceKind, SourceNames, SwitchLetter};
 use crate::on_card::{BUILT_IN_THEME, OnCard, THEME_NAME_BYTES};
 use crate::page::Page;
 use crate::radio::{
-    MODEL_NUMBER, Setting, SettingGroup, is_model_name, number_of_model, numbered_model,
-    order_of_channels,
+    MODEL_NUMBER, Setting, SettingGroup, goes_by_number, is_model_name, number_of_model,
+    numbered_model, order_of_channels,
 };
 use crate::radio_control::{RadioChoice, RadioControl, RadioNumber, RadioUnit, RadioValue, Scale};
 use crate::radio_support::{Screen, StatusLight};
@@ -1086,8 +1086,8 @@ fn is_offered(file: &File, key: &str) -> bool {
         "backlightColor" => radio.has_backlight_colours(),
         OWNER_ID => radio.has_owner_id(),
         "selectedTheme" => radio.has_colour_screen,
-        // Some have both, and go by the file's name.
-        MODEL_NUMBER => !has("currModelFilename"),
+        MODEL_NUMBER => goes_by_number(file.nodes, file.lines),
+        "currModelFilename" => !goes_by_number(file.nodes, file.lines),
         "backlightBright" => !matches!(radio.screen_brightness(), Screen::Oled(..)),
         "pwrOnSpeed" | "disableMemoryWarning" => !radio.has_colour_screen,
         "pwrOffSpeed" => radio.has_power_off_delay(),
