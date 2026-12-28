@@ -1151,8 +1151,10 @@ fn caution(path: &[&str]) -> Option<&'static str> {
         }
         ["countryCode"] => "It must match where you fly.",
         [OWNER_ID] => {
-            "FrSky ACCESS receivers are registered with this ID. Write the old one down before you \
-             change it: receivers that are registered already may need it."
+            "FrSky ACCESS receivers are registered with this ID. The models on this card keep the \
+             ID that they have, so their receivers should go on working. New models get the new \
+             one, and then a receiver may have to be registered again. So write the old one down \
+             first."
         }
         ["txVoltageCalibration"] => {
             "Set it on the radio if you can, because that shows the voltage. With a wrong value, \

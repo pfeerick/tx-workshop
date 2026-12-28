@@ -17,18 +17,23 @@ use crate::error::Error;
 use crate::input::InputEdit;
 use crate::item::check_name;
 use crate::model::{Model, Overwrite};
-use crate::module_setup::{ModuleEdit, ModuleSetup};
+use crate::module_setup::{ModuleEdit, ModuleKind, ModuleSetup};
 use crate::names::{Position, SourceKind, Stick};
 use crate::preflight::{CheckEdit, CheckedSwitch};
-use crate::radio::{NUMBERED_MODELS, RadioSettings, numbered_model, order_of_channels};
+use crate::radio::{
+    NUMBERED_MODELS, RadioSettings, numbered_model, order_of_channels, top_setting, with_lines,
+};
 use crate::radio_backup::RadioBackups;
 use crate::radio_file::RadioSaveOutcome;
 use crate::radio_trial::RadioTrial;
 use crate::radios::{Hardware, RadioType};
 use crate::setup::SetupEdit;
 use crate::special_function::Module;
-use crate::storage::{read_settled, replace};
+use crate::storage::{Replacement, read_all_settled, read_settled, replace};
+use crate::text::encode;
 
+/// A model's own copy of the owner's ID.
+const MODEL_OWNER_ID: &str = "modelRegistrationID";
 /// Where the radio itself puts the models that it deletes.
 const DELETED: &str = "DELETED";
 
@@ -238,6 +243,32 @@ impl Card {
     /// same type of module. `None` if all are used.
     pub fn free_receiver(&self, file: &str, setup: &ModuleSetup) -> Result<Option<i32>, Error> {
         Ok(free_receiver(setup, &self.receivers(Some(file))?))
+    }
+
+    /// What to write into the models that would lose the owner's ID that their
+    /// receivers may be registered with, when the radio's settings get another
+    /// one. A model has its own copy, but the radio gives it the one in the
+    /// settings if it has none yet.
+    pub(crate) fn models_to_keep_owner_id(&self, id: &[u8]) -> Result<Vec<Replacement>, Error> {
+        let files = self.model_files()?;
+        let paths = files.iter().map(|file| self.model_path(file));
+        let mut paths = paths.collect::<Result<Vec<_>, _>>()?;
+        paths.retain(|path| path.is_file());
+        let models = read_all_settled(&paths)?;
+        let models = paths.into_iter().zip(models).filter(|(path, bytes)| {
+            let model = Model::from_bytes(path, bytes.clone());
+            let kinds = [Module::Internal, Module::External].map(|place| model.module(place).kind);
+            let has_owner_id =
+                |kind| matches!(kind, ModuleKind::Known(kind) if kind.has_owner_id());
+            kinds.into_iter().any(has_owner_id) && top_setting(bytes, MODEL_OWNER_ID).is_empty()
+        });
+        Ok(models
+            .map(|(path, bytes)| Replacement {
+                bytes: with_lines(&bytes, &[(MODEL_OWNER_ID, encode(id, true))]),
+                expected: Some(bytes),
+                path,
+            })
+            .collect())
     }
 
     /// The modules of all models but one.

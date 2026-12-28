@@ -25,7 +25,7 @@ use crate::model::{Model, Overwrite};
 use crate::names::{Switch, SwitchKind};
 use crate::on_card::OnCard;
 use crate::radio::{
-    MODEL_NUMBER, RadioSettings, Setting, given_names, is_private, number_of_model,
+    MODEL_NUMBER, RadioSettings, Setting, given_names, is_private, number_of_model, top_setting,
     with_selected_model,
 };
 use crate::radio_backup::{RadioBackup, RadioBackups};
@@ -41,7 +41,7 @@ use crate::section::{Layout, Section, SectionKind, is_even, plain_number};
 use crate::special_function::{
     self, Limits, SPECIAL_FUNCTION_DATA, SPECIAL_FUNCTIONS, SpecialFunction, SpecialFunctionEdit,
 };
-use crate::storage::{read_all_settled, read_settled, replace};
+use crate::storage::{Replacement, read_all_settled, read_settled, replace_all};
 use crate::text::{Line, Node, Style, encode, find, insert_lines, join_lines, parse, split_lines};
 
 const GLOBAL_FUNCTIONS: &str = SPECIAL_FUNCTION_DATA.key;
@@ -482,6 +482,10 @@ impl RadioFile {
     /// `trial` tries the new file first, and the card only gets it if the
     /// simulated radio starts with these settings. Nothing checks them without it,
     /// so leave it out only for a card that no radio gets.
+    ///
+    /// With another owner's ID, models for FrSky's ACCESS that have no copy of the
+    /// old one yet get it at the same time, because the radio would give them the
+    /// new one. That needs a file from [`Card::radio_file`](crate::Card::radio_file).
     pub fn save(
         &mut self,
         overwrite: Overwrite,
@@ -526,7 +530,8 @@ impl RadioFile {
     /// too. Anything that wasn't saved here is lost.
     ///
     /// The radio keeps its selected model if the one that was selected at that
-    /// time is no longer on the card.
+    /// time is no longer on the card. If the copy has another owner's ID, the same
+    /// happens to the models as in [`save`](Self::save).
     ///
     /// This works for a damaged, empty or missing file too. If it can't be opened,
     /// start from [`from_bytes`](Self::from_bytes) with its path and no contents.
@@ -1083,7 +1088,16 @@ impl RadioFile {
                 Some(old) => Some(backups.keep(old, SystemTime::now())?),
                 None => None,
             };
-            replace(&self.path, &new, old)?;
+            let mut files = match old {
+                Some(old) => self.models_to_keep_owner_id(old, &new)?,
+                None => Vec::new(),
+            };
+            files.push(Replacement {
+                path: self.path.clone(),
+                bytes: new.clone(),
+                expected: old.map(<[u8]>::to_vec),
+            });
+            replace_all(&files)?;
             let written = fs::read(&self.path).map_err(|e| Error::io(&self.path, e))?;
             if written != new {
                 return Err(Error::NotAsWritten(self.path.clone()));
@@ -1094,6 +1108,19 @@ impl RadioFile {
         }
         *self = self.with_bytes(new);
         Ok(())
+    }
+
+    /// What to write into the card's models if these two have another owner's ID.
+    fn models_to_keep_owner_id(&self, old: &[u8], new: &[u8]) -> Result<Vec<Replacement>, Error> {
+        // The end of a line is missing if the radio lost power while it wrote it.
+        let whole = old.iter().rposition(|byte| *byte == b'\n');
+        let id = top_setting(&old[..whole.unwrap_or(0)], OWNER_ID);
+        match &self.on_card {
+            Some(on_card) if !id.is_empty() && id != top_setting(new, OWNER_ID) => {
+                on_card.card.models_to_keep_owner_id(&id)
+            }
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// Gives a simulated radio's temporary card these settings, with the model
