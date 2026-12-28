@@ -7,11 +7,14 @@
 //! - `find` says which radio is in DFU mode, or which one shows its UF2 drive.
 //! - `read FOLDER` reads the radio's firmware and keeps it in the folder. Then it
 //!   opens the copy again.
+//! - `download BOARD FOLDER [RELEASE]` gets EdgeTX's firmware for a radio, such as
+//!   `gx12`, from the newest release or from another one, such as `v2.12.6`.
 
 use std::ops::ControlFlow;
 
 use tx_workshop_firmware::{
-    Backups, ConnectedRadio, Error, Firmware, FirmwareFile, LINUX_RULE, Progress, Uf2Drive,
+    Backups, ConnectedRadio, DownloadProgress, Error, Firmware, FirmwareFile, FirmwareStore,
+    LINUX_RULE, Progress, Radio, Uf2Drive,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -51,7 +54,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let version = backup.open()?.version().to_owned();
             println!("{}: {} {version}", backup.path.display(), radio.board);
         }
-        _ => println!("Use: check FILE..., find, or read FOLDER"),
+        ["download", board, folder, ref tag @ ..] => {
+            let radio = Radio::for_board(board).ok_or("This radio isn't known.")?;
+            let store = FirmwareStore::new(folder);
+            let releases = store.releases(&mut show_download)?;
+            let release = match tag {
+                [] => releases.recommended(),
+                [tag, ..] => releases.all().iter().find(|release| release.tag == *tag),
+            };
+            let release = release.ok_or("There is no such release.")?;
+            let stored = store.download(release, radio, false, &mut show_download)?;
+            println!();
+            let version = store.open(&stored)?.version().to_owned();
+            println!("{} {version}, {} bytes", stored.board, stored.bytes);
+        }
+        _ => println!("Use: check FILE..., find, read FOLDER, or download BOARD FOLDER"),
     }
     Ok(())
 }
@@ -85,6 +102,11 @@ fn find() -> Result<Option<ConnectedRadio>, Error> {
         }
     }
     Ok(found)
+}
+
+fn show_download(progress: DownloadProgress) -> ControlFlow<()> {
+    print!("\rDownloading: {} bytes     ", progress.received);
+    ControlFlow::Continue(())
 }
 
 fn show(progress: Progress) -> ControlFlow<()> {

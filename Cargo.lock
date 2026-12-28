@@ -7665,9 +7665,14 @@ version = "0.1.0"
 dependencies = [
  "jiff 1.1.1",
  "nusb",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "sysinfo",
  "tempfile",
  "thiserror 2.0.24",
+ "tx-workshop-archive",
+ "tx-workshop-download",
  "tx-workshop-model",
 ]
 
