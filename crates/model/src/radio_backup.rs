@@ -49,6 +49,12 @@ impl RadioBackups {
             .collect())
     }
 
+    /// Whether there are copies of models.
+    /// [`Card::model_backups`](crate::Card::model_backups) lists them.
+    pub fn has_models(&self) -> bool {
+        self.model_folders().is_ok_and(|all| !all.is_empty())
+    }
+
     /// The folders of [`keep_models`](Self::keep_models), the latest one first.
     pub(crate) fn model_folders(&self) -> Result<Vec<(SystemTime, PathBuf)>, Error> {
         let mut found = self.find(|name| parse_name("models-", name))?;

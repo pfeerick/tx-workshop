@@ -19,8 +19,8 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{
-    Card, LabelMatch, ModelCopy, ModelEntry, ModelList, ModelOrder, ModuleType, NewModel,
-    RadioSettings, label_fits,
+    Card, LabelMatch, ModelBackup, ModelCopy, ModelEntry, ModelList, ModelOrder, ModuleType,
+    NewModel, RadioSettings, label_fits,
 };
 
 use crate::form::{self, Limit, hint, labelled};
@@ -35,6 +35,8 @@ pub struct CardModels {
     pub has_labels: bool,
     /// Whether they are in an `.etx` file.
     pub is_etx: bool,
+    /// Whether the app has copies of models of this card.
+    pub has_copies: bool,
     pub label_match: LabelMatch,
     deleted: Vec<ModelEntry>,
     /// What the radio would call the next one. `None` if the app can't make
@@ -58,6 +60,7 @@ impl CardModels {
         });
         CardModels {
             is_etx: false,
+            has_copies: false,
             has_labels: match settings.radio() {
                 Some(radio) => radio.has_labels(),
                 None => !list.labels.is_empty(),
@@ -89,6 +92,8 @@ pub enum CardChange {
     Copy(String, ModelCopy),
     Delete(String),
     Restore(String),
+    /// Puts back copies that the app made: the files with these names.
+    PutBack(ModelBackup, Vec<String>),
     /// Gives a model a label, or takes it away.
     Label(String, String, bool),
     AddLabel(String),
@@ -108,6 +113,7 @@ impl CardChange {
                 | CardChange::Copy(..)
                 | CardChange::Delete(_)
                 | CardChange::Restore(_)
+                | CardChange::PutBack(..)
         )
     }
 }
@@ -123,6 +129,8 @@ pub enum Action {
     Copy(ModelEntry),
     Delete(ModelEntry),
     Restore(String),
+    /// Lists the copies that the app made.
+    ShowCopies,
     /// Ticks a label to see only the models with it, or takes the tick away.
     ClickLabel(String),
     NewLabel,
@@ -290,7 +298,15 @@ pub fn screen(
                 .border_b_1()
                 .border_color(border)
                 .child(div().text_color(muted).child(count))
-                .child(new),
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .when(card.has_copies, |buttons| {
+                            let id = "model-copies".into();
+                            buttons.child(button(id, "Put back copies…", Action::ShowCopies, cx))
+                        })
+                        .child(new),
+                ),
         )
         .when(is_pending, |list| {
             let text = "The other model is selected once you save the radio's settings.";
