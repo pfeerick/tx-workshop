@@ -122,8 +122,13 @@ pub(crate) fn join_lines<'a>(lines: impl Iterator<Item = &'a Line>, ending: &str
     out
 }
 
-/// Builds the tree of settings. Lines that aren't settings are left out of the
-/// tree, but stay in `lines`.
+/// How many levels of settings and list items there can be inside each other. A
+/// radio's files have fewer than ten. Without an end, a file made for that could
+/// use up the stack.
+const DEEPEST: usize = 64;
+
+/// Builds the tree of settings. Lines that aren't settings, or are too deep, are
+/// left out of the tree, but stay in `lines`.
 pub(crate) fn parse(lines: &[Line]) -> Vec<Node> {
     // A stand-in parent for everything at the top level.
     let mut stack = vec![Node {
@@ -141,6 +146,9 @@ pub(crate) fn parse(lines: &[Line]) -> Vec<Node> {
             close(&mut stack, |open| {
                 open.col > col || (open.col == col && (open.is_item() || open.value.is_some()))
             });
+            if stack.len() > DEEPEST {
+                break;
+            }
             stack.push(Node {
                 line: index,
                 col,
@@ -162,6 +170,9 @@ pub(crate) fn parse(lines: &[Line]) -> Vec<Node> {
             continue;
         };
         close(&mut stack, |open| open.col >= col);
+        if stack.len() > DEEPEST {
+            continue;
+        }
         stack.push(Node {
             line: index,
             col,
@@ -602,6 +613,28 @@ mod tests {
         let lines = split_lines(text.as_bytes());
         let nodes = parse(&lines);
         (lines, nodes)
+    }
+
+    #[test]
+    fn stops_at_a_depth_that_no_radio_uses() {
+        let deeper = (0..200).map(|n| format!("{}a:\n", " ".repeat(n)));
+        let deeper: String = deeper.chain(["b: 1".to_owned()]).collect();
+        for text in [
+            "- ".repeat(500_000) + "\nb: 1",
+            "- ".repeat(99) + "a: 1\nb: 1",
+            deeper,
+        ] {
+            let (lines, nodes) = tree(&text);
+            assert_eq!(find(&nodes, "b").unwrap().text(&lines), "1");
+            assert_eq!(join_lines(lines.iter(), "\n"), text.as_bytes());
+            let mut depth = 0;
+            let mut level = &nodes;
+            while let Some(first) = level.first() {
+                level = &first.children;
+                depth += 1;
+            }
+            assert_eq!(depth, DEEPEST);
+        }
     }
 
     #[test]
