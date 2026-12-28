@@ -27,6 +27,7 @@ pub mod timers;
 pub mod times;
 pub mod usb;
 
+use std::fmt;
 use std::sync::Arc;
 
 use tx_workshop_model::{
@@ -615,13 +616,28 @@ pub fn summary(line: &Line) -> String {
 }
 
 /// A channel or input that differs between two copies of a model.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Difference {
     pub part: Part,
     /// Such as `CH1`.
     pub label: String,
     pub mine: Vec<String>,
     pub theirs: Vec<String>,
+}
+
+/// Leaves out an ID that can identify a person.
+impl fmt::Debug for Difference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = f.debug_struct("Difference");
+        debug.field("part", &self.part).field("label", &self.label);
+        if self.part == Part::RegistrationId {
+            return debug.finish_non_exhaustive();
+        }
+        debug
+            .field("mine", &self.mine)
+            .field("theirs", &self.theirs)
+            .finish()
+    }
 }
 
 /// What differs in these parts. A part has none if the only difference is in

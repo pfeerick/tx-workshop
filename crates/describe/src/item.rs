@@ -2,6 +2,8 @@
 
 //! A model setting by setting, for reports and to compare two models.
 
+use std::fmt;
+
 use tx_workshop_model::{
     Amount, BUTTON_GROUPS, ButtonKind, ButtonStart, CheckedSwitch, Condition, CountdownSound,
     DEFAULT_CENTER, FailsafeMode, GlobalValue, InputTrim, JoystickCircles, JoystickKind,
@@ -124,7 +126,7 @@ pub struct Key {
     pub number: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Setting {
     pub key: Key,
     /// As on the app's screens, such as `Weight`.
@@ -134,6 +136,26 @@ pub struct Setting {
     pub is_default: bool,
     /// Only the radio writes it, such as how far a timer has come.
     pub is_stored: bool,
+}
+
+/// The key of [`Model::registration_id`](tx_workshop_model::Model::registration_id).
+const REGISTRATION: &str = "registration";
+
+/// Leaves out an ID that can identify a person.
+impl fmt::Debug for Setting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = f.debug_struct("Setting");
+        debug.field("key", &self.key);
+        if self.key.name == REGISTRATION {
+            return debug.finish_non_exhaustive();
+        }
+        debug
+            .field("label", &self.label)
+            .field("value", &self.value)
+            .field("is_default", &self.is_default)
+            .field("is_stored", &self.is_stored)
+            .finish()
+    }
 }
 
 const NONE: &str = "None";
@@ -990,12 +1012,7 @@ impl Described {
             if setup.registers_receivers() {
                 let id = self.registration_id.as_deref();
                 let text = id.unwrap_or("None yet");
-                settings.push(setting(
-                    "registration",
-                    "Registration ID",
-                    text,
-                    id.is_none(),
-                ));
+                settings.push(setting(REGISTRATION, "Registration ID", text, id.is_none()));
             }
             if !setup.registered_receivers.is_empty() {
                 let receivers = setup.registered_receivers.join(", ");
