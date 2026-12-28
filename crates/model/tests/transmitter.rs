@@ -503,6 +503,10 @@ fn receivers_are_registered_with_an_id() {
     let (own, empty) = (radio("EXAMPLE1"), radio(""));
     assert_eq!(own.owner_id().as_deref(), Some("EXAMPLE1"));
     assert_eq!(empty.owner_id(), None);
+    // Some radios have it only in the file.
+    let ignored = "board: t20\nownerRegistrationID: \"EXAMPLE1\"\n";
+    let ignored = RadioSettings::from_bytes(ignored.as_bytes());
+    assert_eq!(ignored.owner_id(), None);
     let with_id = |module: &str, id: &str| {
         let id = format!("modelRegistrationID: {id}\n");
         model(&format!(
@@ -539,6 +543,9 @@ fn receivers_are_registered_with_an_id() {
     none.set_registration_id("12: 4").unwrap();
     assert_eq!(none.registration_id().as_deref(), Some("12: 4"));
     assert_eq!(none.changed_parts(), [Part::RegistrationId]);
+    // This isn't the source with such a name.
+    none.set_registration_id("tele(3)").unwrap();
+    assert!((1..=60).all(|sensor| none.sensor_uses(sensor).is_empty()));
     let mut without = model(MODEL);
     without.set_registration_id("1234").unwrap();
     assert!(text(&without).ends_with("modelRegistrationID: \"1234\"\n"));

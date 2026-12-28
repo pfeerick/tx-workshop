@@ -255,8 +255,8 @@ impl RadioSettings {
     /// ACCESS receivers. `None` if it isn't in the file yet, or if this radio
     /// doesn't have one.
     pub fn owner_id(&self) -> Option<String> {
-        let id = self.setting(&["ownerRegistrationID"])?.value.clone();
-        Some(id).filter(|id| !id.is_empty())
+        let id = self.setting(&["ownerRegistrationID"])?;
+        (id.is_on_radio && !id.value.is_empty()).then(|| id.value.clone())
     }
 
     /// The setting with this [`path`](Setting::path), if there is one.
