@@ -7741,6 +7741,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tx-workshop-splash"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "thiserror 2.0.24",
+ "tx-workshop-firmware",
+ "tx-workshop-model",
+ "tx-workshop-report",
+ "tx-workshop-simulator",
+]
+
+[[package]]
 name = "typed-path"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

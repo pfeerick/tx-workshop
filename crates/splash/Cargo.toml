@@ -1,0 +1,18 @@
+[package]
+name = "tx-workshop-splash"
+description = "Makes and changes the start-up picture of radios without colour for TX Workshop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+image = { workspace = true, features = ["png"] }
+thiserror = "2"
+tx-workshop-firmware.workspace = true
+tx-workshop-model.workspace = true
+
+[dev-dependencies]
+tx-workshop-report.workspace = true
+tx-workshop-simulator.workspace = true
