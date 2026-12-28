@@ -305,6 +305,7 @@ impl FirmwareWindow {
         cx.spawn(async move |this, cx| {
             let (connected, wrote) = written.await;
             let _ = this.update(cx, |this, cx| {
+                this.timings = connected.timings();
                 this.work = None;
                 let is_as_before = match &wrote {
                     Wrote::NotBegun(_) => true,

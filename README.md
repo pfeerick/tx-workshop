@@ -30,7 +30,7 @@ Development has just started. The app can already:
 - set up the internal and external transmitter module, the failsafe and the trainer
 - set up telemetry sensors, also calculated ones, and the signal alarms and climb tones
 - ask which version to keep if the radio changed the same part of the model too
-- see every download in one place, or get all card packs, themes or simulators with one button. See the size of each and whether there is a newer version, and remove those that you don't need
+- see every download in one place, or get all card packs, themes, simulators or a release's firmware with one button. See the size of each and whether there is a newer version, and remove those that you don't need
 - get EdgeTX's SD card and sound packs, and put them on a card. You see what would change first, and the app keeps a copy of each file that it replaces
 - see the themes on a card in their own colours, choose one, and get more from EdgeTX's collection
 - show the values of a log file that the radio saved, all in one graph or in one for each unit, with colours of your choice, and list the logs on a card

@@ -3,6 +3,7 @@
 //! EdgeTX's firmware for radios, as far as the person downloaded it, and the list
 //! to download more from.
 
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use gpui::{
@@ -10,7 +11,7 @@ use gpui::{
     Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, Sizable,
+    ActiveTheme, Disableable, IconName, Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     h_flex,
@@ -18,21 +19,28 @@ use gpui_component::{
     v_flex,
 };
 use jiff::tz::TimeZone;
-use tx_workshop_firmware::{FirmwareStore, Radio, Release, Releases, StoreError, StoredFirmware};
+use tx_workshop_firmware::{
+    DownloadedAll, FirmwareStore, Radio, Release, Releases, StoreError, StoredFirmware,
+    StoredRelease,
+};
 
 use crate::connected::name;
 use crate::form::{Choice, Choices, conflict, hint, on_choice, select};
 use crate::job::{Counts, Job, Reporter, megabytes};
+use crate::packs_view::counted;
 use crate::session::Places;
 use crate::workspace::sentence;
 
 pub struct Firmwares {
     pub store: Arc<FirmwareStore>,
-    pub stored: Vec<StoredFirmware>,
+    /// The newest release first.
+    pub stored: Vec<StoredRelease>,
     /// `None` until the person asks for them.
     releases: Option<Arc<Releases>>,
     job: Option<Job>,
     error: Option<SharedString>,
+    /// What came of downloading the firmware for all radios.
+    note: Option<SharedString>,
 }
 
 struct Shared(Entity<Firmwares>);
@@ -53,18 +61,21 @@ impl Firmwares {
     fn new(cx: &App) -> Firmwares {
         let store = FirmwareStore::new(cx.global::<Places>().firmware.clone());
         Firmwares {
-            stored: store.stored(),
+            stored: store.stored_releases(),
             store: Arc::new(store),
             releases: None,
             job: None,
             error: None,
+            note: None,
         }
     }
 
     /// The number of files on this computer, and their size.
     pub fn size(&self) -> (usize, u64) {
-        let bytes = self.stored.iter().map(|stored| stored.bytes).sum();
-        (self.stored.len(), bytes)
+        let stored = self.stored.iter();
+        stored.fold((0, 0), |(count, bytes), release| {
+            (count + release.firmware.len(), bytes + release.bytes())
+        })
     }
 
     fn run<T: Send + 'static>(
@@ -80,12 +91,12 @@ impl Firmwares {
         let job = Job::new(what, Counts::Bytes, cx);
         let reporter = job.reporter();
         self.job = Some(job);
-        self.error = None;
+        (self.error, self.note) = (None, None);
         cx.notify();
         let store = self.store.clone();
         let work = cx.background_spawn(async move {
             let result = work(&store, &reporter);
-            (result, store.stored())
+            (result, store.stored_releases())
         });
         cx.spawn(async move |this, cx| {
             let (result, stored) = work.await;
@@ -141,14 +152,56 @@ impl Firmwares {
         );
     }
 
-    fn remove(&mut self, stored: &StoredFirmware, cx: &mut Context<Self>) {
+    /// Gets the firmware for all radios in one go.
+    fn download_all(&mut self, release: Release, cx: &mut Context<Self>) {
+        let tag = release.tag.clone();
+        self.run(
+            "Downloading the firmware for all radios",
+            move |store, reporter| {
+                store.download_all(&release, &mut |step| {
+                    reporter.report(step.received, step.expected)
+                })
+            },
+            move |this, all| {
+                this.note = Some(all_text(&tag, &all).into());
+                let wrong = all.wrong.iter();
+                let wrong: Vec<_> = wrong
+                    .map(|(radio, problem)| format!("{}: {problem}", name(radio)))
+                    .collect();
+                if !wrong.is_empty() {
+                    let text = format!("Some files are wrong. {}", wrong.join(". "));
+                    this.error = Some(sentence(&text));
+                }
+            },
+            cx,
+        );
+    }
+
+    fn remove(&mut self, stored: &[StoredFirmware], cx: &mut Context<Self>) {
         if self.job.is_some() {
             return;
         }
-        self.error = (self.store.remove(stored).err()).map(|error| sentence(&error));
-        self.stored = self.store.stored();
+        self.note = None;
+        self.error = (self.store.remove_all(stored).err()).map(|error| sentence(&error));
+        self.stored = self.store.stored_releases();
         cx.notify();
     }
+}
+
+fn all_text(release: &str, all: &DownloadedAll) -> String {
+    let radios = counted(radios_of(&all.stored), "radio");
+    let mut text = format!("Downloaded the firmware of {release} for {radios}.");
+    if !all.missing.is_empty() {
+        let missing: Vec<_> = all.missing.iter().map(|radio| name(radio)).collect();
+        text += &format!(" This release has none for: {}.", missing.join(", "));
+    }
+    text
+}
+
+/// How many radios these are for. The X9E can be there twice.
+fn radios_of(stored: &[StoredFirmware]) -> usize {
+    let boards: BTreeSet<_> = stored.iter().map(|stored| &stored.board).collect();
+    boards.len()
 }
 
 /// The person wants to put this on the radio.
@@ -165,6 +218,8 @@ pub struct FirmwaresView {
     /// The name of the chosen release.
     release: Option<SharedString>,
     has_hall_sticks: bool,
+    /// The releases whose radios are listed.
+    unfolded: HashSet<String>,
     _choosing: Option<Subscription>,
     _choosing_release: Option<Subscription>,
     _changes: Subscription,
@@ -217,6 +272,7 @@ impl FirmwaresView {
             releases: None,
             release: None,
             has_hall_sticks: false,
+            unfolded: HashSet::new(),
             _choosing: choosing,
             _choosing_release: None,
             _changes: changes,
@@ -284,6 +340,23 @@ impl FirmwaresView {
         let size = size.map_or(String::new(), |bytes| format!(" ({})", megabytes(bytes)));
         let is_shortened =
             (self.firmwares.read(cx).releases.as_ref()).is_some_and(|all| all.is_shortened);
+        let has_all = release.as_ref().is_some_and(|release| {
+            let mut stored = self.firmwares.read(cx).stored.iter();
+            stored.any(|stored| stored.release == release.tag && stored.is_whole)
+        });
+        let about = match self.radios.is_some() {
+            _ if has_all => "You have the firmware of this release for all radios.".to_owned(),
+            true => format!(
+                "Both get the same file{size}, because it has the firmware for all radios. The \
+                 app keeps about 1 to 2 MB for the {}, or about 70 MB for all.",
+                name(self.radio)
+            ),
+            false => format!(
+                "The download has the firmware for all radios{size}. The app keeps only the file \
+                 for the {}.",
+                name(self.radio)
+            ),
+        };
         let line = h_flex()
             .gap_3()
             .flex_wrap()
@@ -312,6 +385,23 @@ impl FirmwaresView {
                         }
                     })),
             )
+            .when(self.radios.is_some(), |line| {
+                line.child(
+                    Button::new("download-all-firmware")
+                        .small()
+                        .outline()
+                        .label("Download for all radios")
+                        .debug_selector(|| "download-all-firmware".into())
+                        .disabled(is_busy || release.is_none() || has_all)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(release) = this.chosen(cx) {
+                                this.firmwares.update(cx, |firmwares, cx| {
+                                    firmwares.download_all(release, cx);
+                                });
+                            }
+                        })),
+                )
+            })
             .children(page.map(|page| {
                 Button::new("release-page")
                     .small()
@@ -333,14 +423,7 @@ impl FirmwaresView {
                         })),
                 )
             })
-            .child(hint(
-                format!(
-                    "The download has the firmware for all radios{size}. The app keeps only the \
-                     file for the {}.",
-                    name(self.radio)
-                ),
-                cx,
-            ))
+            .child(hint(about, cx))
             .when(is_test, |offer| {
                 offer.child(hint(
                     "A test release is for people who try out what comes next. It can have more \
@@ -356,7 +439,14 @@ impl FirmwaresView {
             })
     }
 
-    fn row(&self, index: usize, stored: &StoredFirmware, cx: &Context<Self>) -> gpui::Div {
+    /// `names_release` if nothing above it does.
+    fn row(
+        &self,
+        index: usize,
+        stored: &StoredFirmware,
+        names_release: bool,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
         let is_busy = self.firmwares.read(cx).job.is_some();
         let hall = if stored.is_for_hall_sticks {
             ", for hall sticks"
@@ -367,7 +457,10 @@ impl FirmwaresView {
             Some(_) => {
                 let radio = Radio::for_board(&stored.board);
                 let radio = radio.map_or(stored.board.as_str(), |radio| name(radio));
-                format!("{radio} {}{hall}", stored.release)
+                match names_release {
+                    true => format!("{radio} {}{hall}", stored.release),
+                    false => format!("{radio}{hall}"),
+                }
             }
             None => format!("{}{hall}", stored.release),
         };
@@ -407,10 +500,77 @@ impl FirmwaresView {
                     .debug_selector(move || format!("remove-firmware-{index}"))
                     .disabled(is_busy)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.firmwares
-                            .update(cx, |firmwares, cx| firmwares.remove(&to_remove, cx));
+                        this.firmwares.update(cx, |firmwares, cx| {
+                            firmwares.remove(std::slice::from_ref(&to_remove), cx)
+                        });
                     })),
             )
+    }
+}
+
+impl FirmwaresView {
+    /// A release with firmware for several radios, which are listed on demand.
+    fn release_row(
+        &self,
+        index: usize,
+        stored: &StoredRelease,
+        first: usize,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let is_busy = self.firmwares.read(cx).job.is_some();
+        let tag = stored.release.clone();
+        let is_open = self.unfolded.contains(&tag);
+        let radios = counted(radios_of(&stored.firmware), "radio");
+        let icon = match is_open {
+            true => IconName::ChevronDown,
+            false => IconName::ChevronRight,
+        };
+        let all = stored.firmware.clone();
+        let title = h_flex()
+            .gap_3()
+            .py_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(v_flex().flex_1().min_w_0().child(tag.clone()).child(hint(
+                format!("For {radios}, {}", megabytes(stored.bytes())),
+                cx,
+            )))
+            .child(
+                Button::new(("unfold-release", index))
+                    .small()
+                    .ghost()
+                    .icon(icon)
+                    .label("Radios")
+                    .accessibility_label(format!("Radios of {tag}"))
+                    .debug_selector(move || format!("unfold-release-{index}"))
+                    .on_click(cx.listener({
+                        let tag = tag.clone();
+                        move |this, _, _, cx| {
+                            if !this.unfolded.remove(&tag) {
+                                this.unfolded.insert(tag.clone());
+                            }
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(
+                Button::new(("remove-release", index))
+                    .small()
+                    .ghost()
+                    .label("Remove all")
+                    .accessibility_label(format!("Remove all of {tag} from this computer"))
+                    .debug_selector(move || format!("remove-release-{index}"))
+                    .disabled(is_busy)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.firmwares
+                            .update(cx, |firmwares, cx| firmwares.remove(&all, cx));
+                    })),
+            );
+        v_flex().child(title).when(is_open, |row| {
+            let radios = stored.firmware.iter().enumerate();
+            let radios = radios.map(|(own, stored)| self.row(first + own, stored, false, cx));
+            row.child(v_flex().pl_4().children(radios))
+        })
     }
 }
 
@@ -418,14 +578,21 @@ impl Render for FirmwaresView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let firmwares = self.firmwares.read(cx);
         let error = firmwares.error.clone();
-        let stored = firmwares.stored.clone().into_iter();
-        let stored: Vec<_> = stored
-            .filter(|stored| self.radios.is_some() || stored.board == self.radio.board)
-            .collect();
-        let rows = stored.iter().enumerate();
-        let rows: Vec<_> = rows
-            .map(|(index, stored)| self.row(index, stored, cx))
-            .collect();
+        let note = firmwares.note.clone();
+        let mut rows = Vec::new();
+        let mut count = 0;
+        for (index, release) in firmwares.stored.iter().enumerate() {
+            let first = count;
+            count += release.firmware.len();
+            if self.radios.is_some() && release.firmware.len() > 1 {
+                rows.push(self.release_row(index, release, first, cx));
+                continue;
+            }
+            let shown = release.firmware.iter().enumerate();
+            let shown = shown
+                .filter(|(_, stored)| self.radios.is_some() || stored.board == self.radio.board);
+            rows.extend(shown.map(|(own, stored)| self.row(first + own, stored, true, cx)));
+        }
         let job = self.firmwares.update(cx, |firmwares, cx| {
             let job = firmwares.job.as_ref();
             job.map(|job| {
@@ -452,6 +619,7 @@ impl Render for FirmwaresView {
             .child(self.offer(cx))
             .children(job)
             .children(error.map(|error| conflict(error, cx)))
+            .children(note.map(|note| div().debug_selector(|| "all-firmware".into()).child(note)))
             .when(!rows.is_empty(), |view| view.child(v_flex().children(rows)))
     }
 }
@@ -460,16 +628,45 @@ impl Render for FirmwaresView {
 pub mod tests {
     use sha2::{Digest, Sha256};
 
+    use super::*;
+
+    #[test]
+    fn says_what_came_of_all_radios() {
+        let folder = crate::session::tests::own_folder();
+        seed_firmware(&folder);
+        seed_another(&folder);
+        let all = DownloadedAll {
+            stored: FirmwareStore::new(&folder).stored(),
+            missing: vec![Radio::for_board("v14").unwrap()],
+            wrong: Vec::new(),
+        };
+        assert_eq!(
+            all_text("v2.12.6", &all),
+            "Downloaded the firmware of v2.12.6 for 2 radios. This release has none for: \
+             HelloRadioSky V14."
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    fn about(board: &str, bytes: usize, sum: &str) -> String {
+        format!(
+            r#"{{"board": "{board}", "release": "v3.0.0-rc1", "bytes": {bytes}, "file": "{board}-v3.0.0-rc1.bin", "sha256": "{sum}"}}"#
+        )
+    }
+
+    /// Adds made-up firmware for another radio to the same release.
+    pub fn seed_another(folder: &std::path::Path) {
+        std::fs::write(folder.join("x7-v3.0.0-rc1.bin"), "bytes").unwrap();
+        std::fs::write(folder.join("x7-v3.0.0-rc1.bin.json"), about("x7", 5, "")).unwrap();
+    }
+
     /// Puts made-up firmware for the GX12 in the place of a download, and a list
     /// with two releases.
     pub fn seed_firmware(folder: &std::path::Path) {
         std::fs::create_dir_all(folder).unwrap();
         let bytes = crate::splash_files::tests::made_up_firmware();
         let sum = format!("{:x}", Sha256::digest(&bytes));
-        let about = format!(
-            r#"{{"board": "gx12", "release": "v3.0.0-rc1", "bytes": {}, "file": "gx12-v3.0.0-rc1.bin", "sha256": "{sum}"}}"#,
-            bytes.len()
-        );
+        let about = about("gx12", bytes.len(), &sum);
         std::fs::write(folder.join("gx12-v3.0.0-rc1.bin"), &bytes).unwrap();
         std::fs::write(folder.join("gx12-v3.0.0-rc1.bin.json"), about).unwrap();
     }
