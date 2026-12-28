@@ -618,3 +618,30 @@ fn a_mix_without_a_source_can_stop_the_others() {
         assert_eq!(mixes(source).unreached_mixes(&GX12), [], "{source}");
     }
 }
+
+#[test]
+fn names_the_settings_that_differ() {
+    let own = model(RADIO);
+    let other = model(&with(&[
+        ("bitmap: \"wing.png\"", "bitmap: \"\""),
+        ("val: 4", "val: 5"),
+        ("trimInc: -1", "trimInc: 2"),
+        ("semver: 3.1.0", "semver: 3.2.0"),
+        ("name: \"Glider\"", "name: \"Glider\"\n   later: 3"),
+        ("state: 1", "state: 0"),
+    ]));
+    let expected = [
+        "header.bitmap",
+        "header.later",
+        "header.modelId.0.val",
+        "trimInc",
+    ];
+    assert_eq!(own.different_settings(Part::Setup, &other), expected);
+    assert_eq!(other.different_settings(Part::Setup, &own), expected);
+    let none: [&str; 0] = [];
+    for part in [Part::Mixes, Part::Buttons] {
+        assert_eq!(own.different_settings(part, &other), none);
+    }
+    let mixes = model("mixData:\n -\n   destCh: 1\n");
+    assert_eq!(own.different_settings(Part::Mixes, &mixes), ["mixData"]);
+}

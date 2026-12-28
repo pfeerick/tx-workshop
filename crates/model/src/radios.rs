@@ -390,6 +390,25 @@ impl Hardware {
         self.script_files.as_deref()
     }
 
+    /// Also knows the scripts on another card, unless this one has a script of
+    /// that name that it can read. To compare models of two cards, so that a
+    /// script that both use has the same inputs in both.
+    pub fn with_scripts_of(mut self, other: &Hardware) -> Hardware {
+        let Some(others) = &other.script_files else {
+            return self;
+        };
+        let mut files = self.script_files.as_deref().unwrap_or_default().to_vec();
+        for file in others.iter() {
+            match files.iter_mut().find(|own| own.is_called(&file.name)) {
+                Some(own) if own.form.is_none() && file.form.is_some() => *own = file.clone(),
+                Some(_) => {}
+                None => files.push(file.clone()),
+            }
+        }
+        self.script_files = Some(files.into());
+        self
+    }
+
     pub fn switch(&self, switch: SwitchLetter) -> SwitchType {
         (self.switches.get(switch as usize).copied()).unwrap_or(SwitchType::None)
     }

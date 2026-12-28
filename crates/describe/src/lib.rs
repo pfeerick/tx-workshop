@@ -7,6 +7,7 @@
 
 pub mod buttons;
 pub mod checks;
+mod compare;
 pub mod curves;
 pub mod features;
 pub mod flight_modes;
@@ -15,6 +16,7 @@ pub mod heli;
 mod item;
 pub mod logical_switches;
 pub mod main_screens;
+mod matches;
 pub mod mixer_scripts;
 pub mod model_settings;
 pub mod modules;
@@ -38,6 +40,10 @@ use tx_workshop_model::{
     TelemetrySetup, TimeUnit, Timer, TopBarPlace, Trainer, UsbSetup, WidgetTypes,
 };
 
+pub use crate::compare::{
+    Both, ComparedItem, ComparedModel, ComparedPart, ComparedSetting, ItemName, ModelComparison,
+    Outcome, Place, Value,
+};
 pub use crate::item::{Item, ItemId, ItemKind, Key, Setting};
 use crate::times::seconds;
 
@@ -537,7 +543,12 @@ pub fn combine(line: &Line) -> String {
     if line.first {
         return "Sets".into();
     }
-    match &line.mix.multiplex {
+    combination(&line.mix.multiplex)
+}
+
+/// The same for a line that isn't the first of its channel.
+fn combination(how: &Multiplex) -> String {
+    match how {
         Multiplex::Add => "Adds".into(),
         Multiplex::Multiply => "Multiplies".into(),
         Multiplex::Replace => "Replaces".into(),

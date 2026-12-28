@@ -1667,6 +1667,37 @@ impl Model {
         parts
     }
 
+    /// The settings in which two copies differ in one part, as the file calls
+    /// them, such as `header.bitmap`. This includes those that this library
+    /// keeps but doesn't know. Of the mixes and input lines, it is only the name
+    /// of the list.
+    pub fn different_settings(&self, part: Part, other: &Model) -> Vec<String> {
+        let mut different = Vec::new();
+        for block in self.blocks.iter().filter(|b| b.part() == Some(part)) {
+            match (block, other.matching(block)) {
+                (Block::List(own), Some(Block::List(theirs))) if !own.same(theirs) => {
+                    different.push(own.kind.key.to_owned());
+                }
+                (Block::Section(own), Some(Block::Section(theirs)))
+                    if !(self.leaves_to_radio(block) && other.leaves_to_radio(block)) =>
+                {
+                    let key = own.kind.key;
+                    let (own, theirs) = (own.meaning(), theirs.meaning());
+                    let paths: BTreeSet<_> = own.keys().chain(theirs.keys()).collect();
+                    let changed = paths
+                        .into_iter()
+                        .filter(|path| own.get(*path) != theirs.get(*path));
+                    different.extend(changed.map(|path| match path.as_str() {
+                        "" => key.to_owned(),
+                        path => format!("{key}.{path}"),
+                    }));
+                }
+                _ => {}
+            }
+        }
+        different
+    }
+
     /// Whether there is anything to save.
     pub fn has_changes(&self) -> bool {
         self.blocks.iter().any(Block::has_changes)
