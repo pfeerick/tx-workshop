@@ -150,7 +150,7 @@ cargo deny check licenses bans sources
 | `crates/archive` | Reads and writes zips, and refuses unsafe ones, for the other library crates |
 | `crates/card` | Changes files on a card so that nothing is lost if it is pulled out halfway, for the other library crates |
 | `crates/download` | Downloads a file, for the other library crates |
-| `crates/etx` | Opens and saves `.etx` files, without a user interface |
+| `crates/etx` | Opens and saves `.etx` files, and puts them on a card, without a user interface |
 | `crates/packs` | Gets EdgeTX's SD card and sound packs, and puts them on a card, without a user interface |
 | `crates/simulator` | Loads and runs the simulator module, without a user interface |
 | `crates/sound` | Plays the simulated radio's sound on the computer's speakers, and tracks and the radio's own sounds without a simulator |

@@ -7530,6 +7530,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "tx-workshop-archive",
+ "tx-workshop-card",
  "tx-workshop-model",
  "zip",
 ]
