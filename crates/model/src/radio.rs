@@ -190,9 +190,10 @@ impl RadioSettings {
             shown: shown(&groups, is_known),
             groups,
             selected_model: match numbers_models {
-                true => text(MODEL_NUMBER)
-                    .and_then(|number| number.parse().ok())
-                    .map(numbered_model),
+                // Without a number, the radio takes its first model.
+                true => {
+                    (text(MODEL_NUMBER).as_deref().unwrap_or("0").parse().ok()).map(numbered_model)
+                }
                 false => text("currModelFilename"),
             },
             numbers_models,
@@ -409,17 +410,17 @@ pub(crate) fn order_of_channels(number: u8, radio: &RadioType) -> Option<String>
     Some(order)
 }
 
-/// Whether the file selects a model by its number. A file can also have the name of
-/// the model's file. Then radios with colour go by that name, but others by the
-/// number, even if both are for different models.
+/// Whether the file selects a model by its number. Radios with colour go by the
+/// name of the model's file, and others by the number. Each ignores the other
+/// setting if a file has it, even without its own.
 pub(crate) fn goes_by_number(nodes: &[Node], lines: &[Line]) -> bool {
     let has = |key| find(nodes, key).is_some();
-    let ignores_names = || {
-        let board = find(nodes, "board").map(|node| node.text(lines));
-        let radio = board.as_deref().and_then(RadioType::for_board);
-        radio.is_some_and(|radio| !radio.has_colour_screen)
-    };
-    has(MODEL_NUMBER) && (!has("currModelFilename") || ignores_names())
+    let board = find(nodes, "board").map(|node| node.text(lines));
+    match board.as_deref().and_then(RadioType::for_board) {
+        Some(radio) => !radio.has_colour_screen,
+        // For a radio that the app doesn't know, only the settings can tell.
+        None => has(MODEL_NUMBER) && !has("currModelFilename"),
+    }
 }
 
 /// The contents of a `radio.yml` with another model selected. Leaves out its
@@ -429,7 +430,7 @@ pub(crate) fn with_selected_model(bytes: &[u8], file: &str) -> Option<Vec<u8>> {
     let lines = split_lines(bytes);
     let nodes = parse(&lines);
     if goes_by_number(&nodes, &lines) {
-        let number = (0..=u8::MAX).find(|number| numbered_model(*number) == file)?;
+        let number = number_of_model(file)?;
         return Some(with_settings(bytes, &[(MODEL_NUMBER, &number.to_string())]));
     }
     Some(with_lines(
@@ -480,7 +481,7 @@ mod tests {
         let changed = with_selected_model(bytes, "model12.yml").unwrap();
         assert_eq!(changed, b"board: gx12\ncurrModel: 12\ninvertLCD: 0\n");
         // It has no way to select these.
-        for other in ["model3.yml", "model256.yml", "other.yml"] {
+        for other in ["model3.yml", "model60.yml", "model256.yml", "other.yml"] {
             assert_eq!(with_selected_model(bytes, other), None);
         }
         // A file saved by Companion 2.10 had both, for different models.
@@ -497,5 +498,52 @@ mod tests {
         assert_eq!(german.voice_language(), Some("de"));
         let by_name = with_selected_model(b"board: t15\n", "model3.yml").unwrap();
         assert_eq!(by_name, b"board: t15\ncurrModelFilename: \"model3.yml\"\n");
+    }
+
+    /// As the simulated GX12, Pocket, T15 and NV14 do (2026-12-28).
+    #[test]
+    fn the_screen_decides_how_a_model_is_selected() {
+        let select = |board: &str, settings: &str| {
+            let text = format!("{board}{settings}");
+            let selected = RadioSettings::from_bytes(text.as_bytes());
+            let changed = with_selected_model(text.as_bytes(), "model02.yml").unwrap();
+            let changed = String::from_utf8(changed).unwrap();
+            let rest = changed.strip_prefix(board).unwrap().to_owned();
+            (selected.selected_model().map(str::to_owned), rest)
+        };
+        let both = "currModel: 9\ncurrModelFilename: \"model4.yml\"\n";
+        let (by_number, by_name) = (
+            "currModel: 2\ncurrModelFilename: \"model4.yml\"\n",
+            "currModel: 9\ncurrModelFilename: \"model02.yml\"\n",
+        );
+        for (board, settings, selected, changed) in [
+            ("board: pocket\n", both, Some("model09.yml"), by_number),
+            ("board: x9d+2019\n", both, Some("model09.yml"), by_number),
+            ("board: nv14\n", both, Some("model4.yml"), by_name),
+            ("board: t15\n", both, Some("model4.yml"), by_name),
+            // Not known, so the name is the best guess.
+            ("board: other\n", both, Some("model4.yml"), by_name),
+            (
+                "board: other\n",
+                "currModel: 9\n",
+                Some("model09.yml"),
+                "currModel: 2\n",
+            ),
+            (
+                "board: gx12\n",
+                "currModelFilename: \"model4.yml\"\n",
+                Some("model00.yml"),
+                "currModelFilename: \"model4.yml\"\ncurrModel: 2\n",
+            ),
+            (
+                "board: t15\n",
+                "currModel: 9\n",
+                None,
+                "currModel: 9\ncurrModelFilename: \"model02.yml\"\n",
+            ),
+        ] {
+            let expected = (selected.map(str::to_owned), changed.to_owned());
+            assert_eq!(select(board, settings), expected, "{board}{settings}");
+        }
     }
 }
