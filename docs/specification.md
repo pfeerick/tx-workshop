@@ -1,12 +1,12 @@
-# Specification: Jumper T15 models and simulator
+# EdgeTX radio specification
 
-> This is a copy, exported on 28 December 2026. The [live document](https://claude.ai/artifact/FbdrafQDDQixsvDA2k64iQ) is the master copy, so questions and corrections belong there. Don’t edit this file. It leaves out one name and one repository that the live document mentions, and is otherwise the same.
+> This is a copy, exported on 28 December 2026. The [live document](https://claude.ai/artifact/FbdrafQDDQixsvDA2k64iQ) is the master copy, so questions and corrections belong there. Don’t edit this file. It has other examples where that one quotes real files. Otherwise it is the same.
 
-This is everything a builder needs for a first version of the new app: read, edit and save a Jumper T15 model’s mixes, show the radio’s settings, and try the mixes in the simulator. It holds facts only, with no EdgeTX or Companion code. It was written by a Claude thread that has read their source, so builders must not contact that thread or open that source.
+This is what a builder needs for TX Workshop, an app to open, edit and save models and settings for EdgeTX radios, and to try them in the simulator. It covers all 49 radios that have a simulator. Rules that follow the screen are given by screen type, such as colourlcd or bw128, and “Screen types” explains those names. Rules that don’t follow the screen are given by radio. Where a rule names neither, it is the same on all radios as far as we know. It holds facts only, with no EdgeTX or Companion code. It was written by a Claude thread that has read their source, so builders must not contact that thread or open that source.
 
 Facts come from EdgeTX commit 55c0344 (version 3.1.0). Each has a letter for how it is known:
 
-- **R**: seen in the running simulator, or in files saved by a radio. The T15’s screen, sticks, knobs, switches, buttons and keys were checked in the T15 simulator. Some other R facts were only checked in the TX16S simulator, built from the same EdgeTX commit.
+- **R**: seen in the running simulator, or in files saved by a radio. R doesn’t mean that every radio was tried. An R without a radio’s name was seen on a colourlcd radio, nearly always the T15 and sometimes only the TX16S. Don’t read it as tested on bw128 or bw212.
 - **M**: read from the compiled module’s list of imports and exports
 - **S**: read in EdgeTX’s source and not checked by running it
 
@@ -22,13 +22,82 @@ Facts come from EdgeTX commit 55c0344 (version 3.1.0). Each has a letter for how
 
 Old OpenTX `.bin` files are out of scope. How the app looks and is organised is up to the builders. They should not imitate Companion’s screens.
 
+## Screen types
+
+Much of what differs between radios follows the screen. This specification uses these names:
+
+| Name | Screen | Radios | Run in the simulator for this specification |
+| --- | --- | --- | --- |
+| `bw128` | 128 by 64, black and white | `boxer`, `bumblebee`, `commando8`, `gx12`, `mt12`, `n14`, `pocket`, `t12max`, `t14`, `t20`, `t20v2`, `tpros`, `tprov2`, `tx12mk2`, `v14`, `v14lcd`, `x7access`, `zorro` | `boxer`, `gx12`, `mt12` |
+| `bw212` | 212 by 64, 16 greys | `x9d+2019`, `x9e` | Both |
+| `colourlcd` | Any colour screen, in the five sizes below | 29 radios | The ones below |
+| `c320x240` | 320 by 240 | `gx10`, `pa01`, `v12` | `gx10`, `v12` |
+| `c320x480` | 320 by 480, upright | `el18`, `nb4p`, `nv14` | `el18`, `nb4p` |
+| `c480x272` | 480 by 272 | `c14`, `f16`, `h17`, `t16`, `t18`, `t18h7`, `tx16s`, `v15`, `v16`, `x10`, `x10express`, `x12s` | `tx16s`, `v16`, `x12s` |
+| `c480x320` | 480 by 320 | `gx15`, `pl18`, `pl18ev`, `pl18u`, `st16`, `t15`, `t15h7`, `t15pro`, `t22`, `tx15` | `t15` |
+| `c800x480` | 800 by 480 | `tx16smk3` | `tx16smk3` |
+
+- **bw** means `bw128` and `bw212` together.
+- The sizes have the same names as the SD card zips. There are two sizes 480 wide and two 320 wide, so use the full name.
+- Most tests were on the `t15`. The other radios in the last column were run for some tests only. A few facts in this document name a radio that isn’t in that column, such as the `pa01`.
+
+**What follows the screen type:**
+
+|  | colourlcd | bw212 | bw128 | Known by |
+| --- | --- | --- | --- | --- |
+| First model file | `model1.yml` | `model00.yml` | `model00.yml` | R |
+| Selected model in `radio.yml` | `currModelFilename`, a file name | `currModel`, a number | `currModel`, a number | R on `t15`, `gx12` and `tx16smk3`, rest S |
+| `MODELS/labels.yml` | Yes | No | No | R |
+| Deleting a model on the radio | Moves it to `MODELS/DELETED` | Removes the file | Removes the file | S |
+| Mix with the source `NONE` | Only that line is ignored | No mix after it is used | No mix after it is used | R |
+| Main screens in the model | `screenData`, `topbarData` | `screens` | `screens` | R |
+| Model picture, `bitmap` | Yes | Yes | No | S |
+| A named global variable as a source | `GV1:Rat` | `GV1` | `GV1` | R on `t15`, rest S |
+| `lightAutoOff: 0` | Acts as 5 seconds | Stays 0 | Stays 0 | R on `t15`, rest S |
+| `backlight_mode_off` | Becomes keys | Stays off | Stays off | R on `t15`, rest S |
+| `modelGVDisabled` | Kept | Kept | Turned off again | S |
+| What `simuLcdCopy` gives | 16-bit colour | 4 bits a dot | 1 bit a dot | R |
+| `simuUiTree…` functions | Yes | No | No | M |
+
+R in this table means it was the same on every radio of that type in the first table that was tested. The mix with `NONE` was tried on 13 radios: `t15`, `tx16s`, `tx16smk3`, `el18`, `nb4p`, `v12`, `gx10`, `x12s`, `boxer`, `gx12`, `mt12`, `x9d+2019` and `x9e`.
+
+**Settings in `radio.yml` that only some types have** (S):
+
+- **colourlcd:** `currModelFilename`, `selectedTheme`, `blOffBright`, `keyShortcuts`, `qmFavorites`, `modelSelectLayout`, `labelSingleSelect`, `labelMultiMode`, `favMultiMode`, `radioThemesDisabled` and `trainerTipOnly`.
+- **bw128:** `invertLCD`.
+
+**What goes by radio, and not by screen:** sticks, knobs, sliders, switches, buttons, trims and their order, keys, module types and speeds, antennas, serial ports, battery values, the number of global variables, and which special functions are offered. These are in “Rules for all 49 radios” and the sections that they belong to.
+
+### Limits by screen type
+
+**Limits** depend on the screen and, for sensors and global variables, also on the processor. The names of timers, flight modes, channels, inputs, lines, curves and global variables, and the number of sensors, were tried on the same 13 radios and matched on each (R). The rest is S. Names are in bytes. The radio cuts a longer name and drops sensors past the limit when it saves. The screen size is in `radios.json`.
+
+| Limit | colourlcd | bw212: `x9d+2019`, `x9e` | bw128 |
+| --- | --- | --- | --- |
+| Model name | 15 | 12 | 10 |
+| Timer name | 8 | 8 | 3 |
+| Flight mode name | 10 | 10 | 6 |
+| Channel name | 6 | 6 | 4 |
+| Input name | 4 | 4 | 3 |
+| Mix or input line name | 6 | 6 | 6 |
+| Curve, global variable, switch or knob name | 3 | 3 | 3 |
+| Sensor name | 4 | 4 | 4 |
+| Picture name in `bitmap` | 14 | 10 | None |
+| Telemetry sensors | 60, or 99 on the newer radios below | 60 | 40 |
+| Custom scripts | 9 | 7 | 7 |
+
+- **Global variables:** 15 on the newer radios and 9 on the rest. The newer ones are `c14`, `gx10`, `gx15`, `h17`, `n14`, `pa01`, `st16`, `t15h7`, `t15pro`, `t18h7`, `t22`, `tx15`, `tx16smk3`, `v12` and `v15`. The simulator also gives the number, with `simuGetNumGVars`.
+- **The exception:** `n14` has 15 global variables but 40 sensors, because it is a bw128 radio.
+- **The same everywhere:** 60 models, 32 channels, 64 mixes, 64 input lines, 32 inputs, 32 curves with 512 points in total, 9 flight modes, 64 logical switches, 64 special functions and 3 timers.
+- **Helicopter settings:** all but `mt12` have them.
+
 ## SD card
 
 | Fact | Known by |
 | --- | --- |
-| `RADIO/radio.yml` holds the radio’s settings. Its `currModelFilename` names the selected model’s file, such as `model1.yml`. | R |
+| `RADIO/radio.yml` holds the radio’s settings. On bw radios the number `currModel` gives the selected model. On colourlcd its `currModelFilename` names the selected model’s file, such as `model1.yml`. | R |
 | Models are in `MODELS/`, one file each. | R |
-| `MODELS/labels.yml` is the radio’s own index of models. The app doesn’t need to write it to change mixes. | R |
+| `MODELS/labels.yml` is the radio’s own index of models, on colourlcd only. The app doesn’t need to write it to change mixes. | R |
 | `radio.yml` can start with a `checksum` line that covers the rest of the file. The app never writes `radio.yml`, so it can ignore it when reading. See Radio settings below. | R |
 | The radio rewrites a model in place, so a reader can catch it half written: the file was empty at first and grew for about 0.1 seconds. Wait until the file stops changing. | R |
 | The radio may still have unsaved changes in memory. The simulated radio saves about 1 second after the last change, and each new change restarts that wait. Stopping the simulator properly saves at once. | R |
@@ -42,7 +111,7 @@ Old OpenTX `.bin` files are out of scope. How the app looks and is organised is 
 
 | Zip | Radios | Size |
 | --- | --- | --- |
-| `bw128x64.zip` | All with a 128 by 64 screen | 0.05 MB |
+| `bw128x64.zip` | All bw128 radios | 0.05 MB |
 | `bw212x64.zip` | `x9d+2019`, `x9e` | 0.1 MB |
 | `c320x240.zip` | `gx10`, `pa01`, `v12` | 1.6 MB |
 | `c320x480.zip` | `el18`, `nb4p`, `nv14` | 1.4 MB |
@@ -110,7 +179,7 @@ Model files are a small subset of YAML.
 | The order of settings doesn’t matter. | R |
 | An empty list is left out of the file. | R |
 | `semver` at the top is the firmware version that wrote the file. Version 3.1.0 also reads files from 2.12.0 and later, and from other radios. | R |
-| `header` holds the model’s `name`, of up to 15 bytes, with its `bitmap` and `labels`. | R, length S |
+| `header` holds the model’s `name`, of up to 15 bytes on colourlcd, 12 on bw212 and 10 on bw128, with its `bitmap` and `labels`. | R, length S |
 
 When the radio saves, it drops settings it doesn’t know (S). The app must not.
 
@@ -121,7 +190,7 @@ Mixes are the items of the top-level list `mixData`. A model has at most 64 mixe
 | Setting | Meaning | Known by |
 | --- | --- | --- |
 | `destCh` | Channel, counted from 0. CH1 is 0. | R |
-| `srcRaw` | Source, see below. `NONE` means the line has no effect. | R |
+| `srcRaw` | Source, see below. `NONE` means the line has no effect. On bw radios it also ends the list, so no mix after it is used. | R |
 | `weight` | Percentage from -500 to 500, or a source to take it from | R, limits S |
 | `offset` | Percentage from -500 to 500 added after the weight, or a source | R, limits S |
 | `mltpx` | `ADD`, `MUL` or `REPL` | R |
@@ -148,7 +217,7 @@ Weights and offsets in older files can name global variables as `GV1` to `GV9`, 
 
 ## Names of sources
 
-A `!` in front inverts a source (R).
+A `!` in front inverts a source (R). Which sticks, knobs, sliders, switches, buttons and trims there are depends on the radio, not on its screen. The ones in this table are the T15’s. `radios.json` has the list for each radio, and car radios have other stick names.
 
 | In the file | What it is | Known by |
 | --- | --- | --- |
@@ -161,18 +230,18 @@ A `!` in front inverts a source (R).
 | GR1 | Which button of group 1 is on. With all six in the group, SW1 is -100%, SW6 is 100%, and the rest are evenly spaced. | R |
 | T1 to T4 | Trims | S |
 | `ch(0)` to `ch(31)` | Channels, counted from 0 | R |
-| gv(0) to gv(8) | Global variables, counted from 0. As a weight or offset, a value of 30 means 30%. As a source it means 30 out of 1024, about 3%. | R for gv(0), rest S |
+| gv(0) to gv(8) | Global variables, counted from 0. Radios with 15 of them go up to `gv(14)`. As a weight or offset, a value of 30 means 30%. As a source it means 30 out of 1024, about 3%. | R for gv(0), rest S |
 | `ls(1)` to `ls(64)` | Logical switches, counted from 1 | S |
 | `tr(0)` to `tr(15)` | Trainer channels, only useful when `trainerData` has a `mode` other than `OFF` | S |
 | `CYC1` to `CYC3` | Helicopter swash, only useful when `swashR` has a `type` other than `TYPE_NONE` | S |
 
 Other names exist, such as `tele(…)` for telemetry and `Tmr1` for timers. Show an unknown name as it is written, and never change it.
 
-A control that the T15 doesn’t have, such as `SL1`, `P3` or `SG`, becomes `NONE` once the radio loads and saves the model (R). The app should keep the name and warn that the radio will drop it. A weight or a line’s switch becomes NONE in the same way, an unknown mltpx becomes ADD, and a longer line name is cut to 6 characters (R). This can be in the file 1 to 3 seconds after the start without anyone touching the radio, or only after the next change. The app must not report these as changes made on the radio.
+A control that the radio doesn’t have, for example on the T15 `SL1`, `P3` or `SG`, becomes `NONE` once the radio loads and saves the model (R). The app should keep the name and warn that the radio will drop it. A weight or a line’s switch becomes NONE in the same way, an unknown mltpx becomes ADD, and a longer line name is cut to 6 characters (R). This can be in the file 1 to 3 seconds after the start without anyone touching the radio, or only after the next change. The app must not report these as changes made on the radio.
 
 ## Names of switches
 
-A `!` in front means “not” (R).
+A `!` in front means “not” (R). The switches and buttons here are the T15’s. Other radios have others, by the same rules.
 
 | In the file | What it is | Known by |
 | --- | --- | --- |
@@ -183,9 +252,11 @@ A `!` in front means “not” (R).
 | TrimRudLeft, TrimRudRight, TrimEleDown, TrimEleUp, TrimThrDown, TrimThrUp, TrimAilLeft, TrimAilRight | A trim button, on while it is held. Files from radios with more trims also have names such as TrimT5Down. | Names R for TrimEleDown and TrimThrDown, rest S |
 | `ON` | Always on | R |
 
-SA to SD have three positions. SE and SF have two, up and down (R). SF springs back up when released (S).
+On the T15, SA to SD have three positions. SE and SF have two, up and down (R). SF springs back up when released (S).
 
 The model’s `customSwitches` setting says how each of the six buttons works, with a `type`, a `group` and a start state. In a new model all six are in group 1, and SW1 starts on. Pressing a button turns it on and the others in its group off (R).
+
+Only 18 radios have such buttons: those listed for `PUSH_CUST_SWITCH` under Special functions. The `pa01` has four and the rest six (S).
 
 | Setting | Values | Source |
 | --- | --- | --- |
@@ -204,13 +275,13 @@ The model’s `customSwitches` setting says how each of the six buttons works, w
 
 ### Names that people give
 
-People can name many of these. The radio shows the given name instead of the built-in one, and the built-in one if the name is empty (R). Files always use the built-in names for sources and switches (R). The radio cuts a longer name to the length below.
+People can name many of these. The radio shows the given name instead of the built-in one, and the built-in one if the name is empty (R). Files always use the built-in names for sources and switches (R). The radio cuts a longer name to the length below. These lengths are for colourlcd and bw212. On bw128 inputs have 3, channels 4, flight modes 6 and timers 3 (R).
 
 **How names look on the radio’s screen:**
 
-- A named global variable shows both names, as in `GV1:Rat` on the T15 (R). The GX12 shows only `GV1` as a source (S).
+- On colourlcd radios a named global variable shows both names, as in `GV1:Rat` (R on the T15). Bw radios show only `GV1` as a source (S).
 - A stick’s name also replaces its trim’s name (R).
-- Without a given name, the T15 shows `Rud` for a stick, `S1` for a knob, `L01` for a logical switch, `TR1` for a trainer channel, `GR1` for a button group and `01` for the first input (R).
+- Without a given name, the radio shows for example `Rud` for a stick, `S1` for a knob, `L01` for a logical switch, `TR1` for a trainer channel, `GR1` for a button group and `01` for the first input (R on the T15). A knob’s label depends on the radio.
 - A minus in front means the source is reversed (R).
 
 | What | Where its name is | Longest, in bytes | Known by |
@@ -265,7 +336,7 @@ Input lines are the items of the top-level list `expoData`, sorted by `chn`. A m
 | `revert` | `1` reverses the channel | R |
 | `curve` | `0` for none, or a curve’s number counted from 1. A negative number is the curve read from right to left. | R |
 | `ppmCenter` | Difference from a 1500 µs centre, -500 to 500. It doesn’t change the channel’s percentage. | R, limits S |
-| `name` | Up to 6 bytes | R |
+| `name` | Up to 6 bytes, or 4 on bw128 | R |
 
 - `min`, `max` and `offset` can also name a global variable, such as `GV1` or `-GV1`. Then its value is a whole percentage, not a difference: 30 is a limit of 30% (R).
 - The order is curve, then subtrim and limits, then reverse (R).
@@ -308,7 +379,7 @@ The points’ values are in a separate top-level `points`, a single list for all
 
 | Setting | Meaning | Known by |
 | --- | --- | --- |
-| `name` | Up to 10 bytes | R |
+| `name` | Up to 10 bytes, or 6 on bw128 | R |
 | `swtch` | The switch that selects it. FM0 has none. | R |
 | `fadeIn`, `fadeOut` | Tenths of a second, 0 to 250 | R, limits S |
 | `trim` | By trim number: 0 rudder, 1 elevator, 2 throttle, 3 aileron. Each has a `value` and a `mode`. | R for 0 to 2, aileron S |
@@ -394,8 +465,8 @@ The top-level `gvars` holds each variable’s properties, by number from 0:
 | `FUNC_LESS` | a\<b |
 | `FUNC_DIFFEGREATER` | Δ≥x |
 | `FUNC_ADIFFEGREATER` | \|Δ\|≥x |
-| `FUNC_TIMER` | Timer, or Tim on 128 by 64 screens (S) |
-| `FUNC_STICKY` | Sticky, or Stky on 128 by 64 screens (S) |
+| `FUNC_TIMER` | Timer, or Tim on bw128 (S) |
+| `FUNC_STICKY` | Sticky, or Stky on bw128 (S) |
 
 - **`NONE` counts as on in `FUNC_AND`, `FUNC_OR` and `FUNC_XOR`** (R for the first two, `FUNC_XOR` S). `FUNC_OR` with one empty switch is therefore always on. The app should warn about it.
 - In `FUNC_STICKY`, an empty switch does nothing (R).
@@ -449,7 +520,7 @@ A trim of 128 counts as 100, so a trim is above 99 but not above 100 at its norm
 | `PLAY_SCRIPT`, `RGB_LED` | file name, then after the on or off setting `On` to keep running or `1x` for once | Form R |
 | `HAPTIC` | pattern `0` to `3`, repeat | Form R |
 | `LOGS` | tenths of a second between lines, 1 to 255 | Form R |
-| `SET_SCREEN` | screen from 1, repeat | Form R |
+| `SET_SCREEN` | screen from 1, repeat. On colourlcd it is one of the model’s main screens (S). On bw, `1` to `4` are the telemetry screens and `0` goes back to the main screen (R on the GX12 and X9D+ 2019, as TX Workshop saw). On bw, a screen of type `NONE` can’t be opened, and nothing happens while a menu is open (S). | Form R |
 | `PUSH_CUST_SWITCH` | button from 0, tenths of a second to hold it, 0 to 255 | R, hold time S |
 | `BACKGND_MUSIC_PAUSE`, `VARIO`, `SCREENSHOT`, `RACING_MODE`, `DISABLE_TOUCH`, `DISABLE_KEYS`, `DISABLE_AUDIO_AMP`, `RANGECHECK`, `BIND`, `TEST` | none. `def` is only `1` or `0`. | Form R |
 
@@ -489,7 +560,7 @@ A trim of 128 counts as 100, so a trim is above 99 but not above 100 at its norm
 
 The radio shows the name of a function it doesn’t offer, if a file has it. `RANGECHECK` is an example.
 
-Screens of 128 by 64 use shorter names for some: Overr., Ply Trk, Play Val and Lua. All black and white radios have Set Screen instead of Set Main Screen (S).
+Bw128 radios use shorter names for some: Overr., Ply Trk, Play Val and Lua. All bw radios have Set Screen instead of Set Main Screen (S).
 
 **Functions a radio doesn’t offer:** some aren’t in the radio’s list. Leave them out there too, but keep one that a file already has. The rules are S for all 49 radios. On the T15 and MK3, `TEST` shows as ---, and so does `DISABLE_AUDIO_AMP` on the MK3 (R).
 
@@ -499,7 +570,7 @@ Screens of 128 by 64 use shorter names for some: Overr., Ply Trk, Play Val and L
 | `DISABLE_AUDIO_AMP` | All except `gx10`, `gx15`, `n14`, `pl18`, `pl18ev`, `tx15`, `tx16smk3`, `x7access`, `x9d+2019`, `x9e` and `x12s` |
 | `RGB_LED` | `c14`, `gx10`, `gx12`, `gx15`, `mt12`, `n14`, `nb4p`, `pa01`, `pl18`, `pl18ev`, `pl18u`, `st16`, `t14`, `t15h7`, `t15pro`, `t18h7`, `t22`, `tx15`, `tx16smk3`, `v12`, `v14`, `v14lcd`, `v15` and `v16` |
 | `PUSH_CUST_SWITCH` | `bumblebee`, `gx10`, `gx12`, `gx15`, `pa01`, `st16`, `t15`, `t15h7`, `t15pro`, `t18h7`, `t20`, `t20v2`, `t22`, `tprov2`, `tx15`, `tx16smk3`, `v12` and `v15` |
-| `DISABLE_TOUCH` | All with a colour screen |
+| `DISABLE_TOUCH` | All colourlcd radios |
 | `DISABLE_KEYS` | All except `el18`, `nb4p`, `nv14`, `pa01`, `pl18`, `pl18ev`, `pl18u` and `v12`, and only while keyLockEnabled is 1 in radio.yml |
 | `LCD_TO_VIDEO` | `f16` only. Its `def` is only `1` or `0`. |
 
@@ -573,7 +644,7 @@ scriptsData:
                value: 7
 ```
 
-- **Places:** 9 on radios with a colour screen and 7 on the rest, numbered from 0.
+- **Places:** 9 on colourlcd and 7 on bw, numbered from 0.
 - **`file`:** the name without `.lua`, at most 6 characters. **`name`:** the user’s own name for it, at most 6 characters.
 - **Outputs as sources:** `lua(0,1)` is the second output of the script in place 0 (R). An output of 1024 is 100% (R).
 
@@ -620,12 +691,12 @@ The code is the same on every radio (S). A script that failed stays stopped unti
 
 - **Time:** there is no limit that stops a mixer script. After about 50 ms the radio pauses it and goes on later (S). Until it finishes, its outputs keep their last values and the other scripts wait too, so everything they control is late. The mixer itself keeps running.
 - **In the simulator:** when a script needed much longer than 50 ms for one run, `simuStop()` often didn’t return, and the simulator sometimes crashed (R, T15 and Boxer). The cause isn’t known, and it may depend on the program that runs the module. Use a time limit when stopping.
-- **Memory:** on radios with a colour screen, all Lua together may use 6 MB, widgets included. Above that, the radio turns off all Lua (S). The other radios have no fixed limit, only the memory they have. When that runs out, all Lua is turned off too (S).
-- **How many run:** 9 or 7 scripts in total, as above. Scripts started by special and global functions share that number, and so do telemetry scripts on radios without a colour screen. Mixer scripts are loaded first (S).
+- **Memory:** on colourlcd radios, all Lua together may use 6 MB, widgets included. Above that, the radio turns off all Lua (S). The other radios have no fixed limit, only the memory they have. When that runs out, all Lua is turned off too (S).
+- **How many run:** 9 or 7 scripts in total, as above. Scripts started by special and global functions share that number, and so do telemetry scripts on bw radios. Mixer scripts are loaded first (S).
 
 ## Telemetry
 
-`telemetrySensors` holds up to 60 sensors by number from 0 (S). The radio’s screen counts them from 1 (R).
+`telemetrySensors` holds up to 60 sensors on most colourlcd radios and bw212, 99 on the newer colourlcd ones and 40 on bw128, by number from 0 (R). The radio’s screen counts them from 1 (R).
 
 | Setting | Meaning | Known by |
 | --- | --- | --- |
@@ -704,16 +775,16 @@ Names elsewhere in the model:
 
 ## Creating, copying and deleting models
 
-- A model is one file in `MODELS/`, named `model` and a number, such as `model7.yml`. The radio ignores a file with any other name (R).
+- A model is one file in `MODELS/`, named `model` and a number, such as `model7.yml`. The radio ignores a file with any other name (R). Bw radios always use two digits, from `model00.yml`, and the number is the model’s place in the list (S).
 - **New model:** `semver` and a `header` with a `name` are enough for the radio to load it. It fills in the other settings with defaults, but there are no inputs or mixes, so every channel stays at 0 (R).
 - To match the radio’s own new model, add four inputs and four mixes: one input line for each stick at 100%, and one mix from each input to channels 1 to 4. Each input has its stick’s name. The order comes from the radio’s `templateSetup` (R for TAER).
 - **Copy:** copy the file to a free number and change the `name` in `header`. Everything else can stay the same (R).
 - **The copy keeps the receiver number**, in `modelId` under `header` (`0` internal, `1` external transmitter). Two models with the same number can both control the same receiver, so offer to give the copy a free one (S).
 - A copy also keeps saved timer values and stored telemetry values. Ask whether to reset them.
-- **Delete:** move the file to `MODELS/DELETED/`, as the T15 does (S). It can then be restored. The GX12 removes the file instead, so offer a backup there.
+- **Delete:** move the file to `MODELS/DELETED/`, as colourlcd radios do (S). It can then be restored. Bw radios remove the file instead, so offer a backup there.
 - The app doesn’t need to update `labels.yml`. When it starts, the radio adds new files to it, removes missing ones and reads changed names again (R).
 - A model’s own labels are in `labels` under `header`, separated by commas. The radio uses these for a new or changed file (R).
-- To select a model, change `currModelFilename` in `radio.yml`, see Writing radio settings. If that file is missing, the radio selects another model (R). So don’t delete the selected model without choosing another.
+- To select a model, change `currModelFilename` in `radio.yml`, or `currModel` on bw radios, see Writing radio settings. If that file is missing, the radio selects another model (R). So don’t delete the selected model without choosing another.
 - Do all this while the radio is off or connected as USB storage. A running radio keeps its own list and selected model in memory (S).
 
 **The transmitter in a new model:** a model made on the radio has no `moduleData`, so both transmitters are off. It doesn’t follow `internalModule`. This was the same on the T15, GX12 and TX16S MK3 (R). To turn on the internal one, add this to the model:
@@ -735,7 +806,7 @@ Offer the internal transmitter as a choice when making a model, and say that it 
 
 ### Labels and the model list
 
-This is only for radios that have `labels.yml`. The file has three parts:
+This is only for colourlcd radios, the ones that have `labels.yml`. The file has three parts:
 
 - **`Labels`:** every label, in the order that the radio shows them, including labels that no model has. `selected: true` under a label means that the radio is showing only models with it.
 - **`Sort`:** the order of the models. 1 is name A to Z, 2 name Z to A, 3 opened longest ago first, 4 opened most recently first (S). Any other number, 0 included, or no number acts as 1, and the radio then saves 1 (R for 0, 7 and none).
@@ -793,7 +864,7 @@ This is only for radios that have `labels.yml`. The file has three parts:
 
 The words are for 3.1 (S, but R for `en`, `de` and `ru`). Older versions may have others. The Russian word is longer than 16 bytes, so the radio cuts off its last letter. The saved label then doesn’t match the full word, so a Russian radio never treats it as favourites. That is a fault in EdgeTX (R for the cut, S for the rest).
 
-**How the list looks** is `modelSelectLayout` in `radio.yml`, the same on all colour radios, upright ones too: 0 is two columns with pictures, 1 three columns with small pictures, 2 names in two columns and 3 names in one (R on the T15, TX16S MK3 and the upright `nb4p`, S for the rest).
+**How the list looks** is `modelSelectLayout` in `radio.yml`, the same on all colourlcd radios, upright ones too: 0 is two columns with pictures, 1 three columns with small pictures, 2 names in two columns and 3 names in one (R on the T15, TX16S MK3 and the upright `nb4p`, S for the rest).
 
 ### Editing the transmitter’s settings
 
@@ -836,7 +907,9 @@ These are in `moduleData` under `0` or `1`, unless the table says otherwise.
 | `MODE_EXTERNAL` | Always the external antenna. The `x12s` calls it Internal + External. | The same, for this model |
 
 - Offer the model’s setting only while `radio.yml` has `MODE_PER_MODEL` (R on the `v12` and `x12s`).
-- The `v12` has it for any internal module. The other three have it only with `TYPE_XJT_PXX1` (S).
+- The `v12` has both settings for any internal module. The other three have them only while the open model’s internal module is `TYPE_XJT_PXX1` (R on the `x12s`, S on the other two).
+- On the Hardware page, that depends on the open model, not on the module built in. With a model that has the internal module off, an `x12s` with an XJT shows no antenna setting. With one that uses the XJT, it shows Antenna under the internal module’s type (R).
+- So offer the setting in `radio.yml` on all four radios. On the `x10`, `x10express` and `x12s`, say that it only works with models that use the XJT. With any other model, the radio uses the internal antenna, whatever the setting is (S).
 - Warn before choosing the external antenna, as the radio does. Transmitting without one fitted can damage the module.
 
 **Switches for arming:** `crsfArmingTrigger` takes any name from “Names of switches”. That covers every position of a switch, the buttons, logical switches, flight modes, trim buttons, `T1` to `T60` and `ON`, and each can have `!` in front. `SA2`, `!SA2`, `SB1`, `SW10`, `SW12`, `!SW12`, `L3`, `!L3`, `FM1`, `TrimThrUp`, `T1` and `ON` were all kept (R).
@@ -846,7 +919,7 @@ These are in `moduleData` under `0` or `1`, unless the table says otherwise.
 - `ON` would arm the model all the time, so don’t offer it. This is advice, not something the radio does.
 - If the radio finds a module older than ExpressLRS 4.0, it sets the mode back to `0` and the switch to `NONE` (S).
 
-* **Speed `5`:** the radio doesn’t offer it for an external module on the T15 and other radios with 9 global variables, only on those with 15 (S). Leave it out there unless the file already has it.
+* **5.25M:** the radio doesn’t offer it for an external module on the T15 (R, as TX Workshop saw) and other colourlcd radios with 9 global variables (S). Its number is `4` on most radios, but `5` on the `x10`, `x10express` and `x12s`. The bw radios with 9 global variables still list it, but change it to 3.75M when they load the model (S). So leave it out on every radio with 9 global variables, unless the file already has it. 115k, which is `5` on most radios, is offered on all of them.
 * **Failsafe with ExpressLRS and Crossfire:** the radio doesn’t offer it, because the receiver has its own setting. Leave `failsafeMode` at `NOT_SET` (S).
 * **Custom failsafe values** are in `failsafeChannels` at the top level of the model, by channel number from 0, each with a `val`. -1024 to 1024 is -100% to 100%, `2000` holds the last position and `2001` sends nothing (stored R, meaning S). A channel at 0 is left out of the file (R).
 
@@ -879,7 +952,7 @@ These rules cover all 49 radios on sim.edgetx.org. They describe the development
 | `TYPE_R9M_LITE_PXX1` | Small | Nothing |
 | `TYPE_R9M_PXX2` | Standard | ACCESS |
 | `TYPE_XJT_LITE_PXX2`, `TYPE_R9M_LITE_PXX2`, `TYPE_R9M_LITE_PRO_PXX2` | Small | ACCESS |
-| `TYPE_FLYSKY_AFHDS3` | Any | A colour screen, or the `n14` |
+| `TYPE_FLYSKY_AFHDS3` | Any | A colourlcd radio, or the `n14` |
 | `TYPE_ISRM_PXX2`, `TYPE_FLYSKY_AFHDS2A` | Never external | Internal only |
 
 What each radio has:
@@ -957,7 +1030,7 @@ The T15 loaded and saved `type`, `subType` and the settings under `mod` for ever
 | 2 | 200 mW, 16 channels, no telemetry | 100 mW, 16 channels, no telemetry |
 | 3 | 500 mW, 16 channels, no telemetry | Not offered |
 
-**R9M Lite with `FCC`, `EUPLUS` or `AUPLUS`:** radios with a 128 by 64 screen show only 100 mW, for all three, and it can’t be changed (S). Show 100 mW there and keep the number in `power`.
+**R9M Lite with `FCC`, `EUPLUS` or `AUPLUS`:** bw128 radios show only 100 mW, for all three, and it can’t be changed (S). Show 100 mW there and keep the number in `power`.
 
 The `gx10` and `pa01` don’t tell the R9M Lite from the R9M. They offer 10 mW, 100 mW, 500 mW and 1 W for these three, and all four R9M choices for `EU` (R on the `gx10`). The module itself may not reach those powers, so offering only the R9M Lite choices is safer.
 
@@ -1087,7 +1160,7 @@ The list comes from Multi firmware 1.3.4.31, as known to the radio. “0 only”
 
 - The radio’s own list leaves out 27 OpenLRS, 38 CFlie, 54 Scanner, 75 ExpLRS, 86 Config, 87 IKEA, 88 WILLIFM and 101 Pinecon. Show such a number if a file has it.
 - 112 is FrSky ACCESS on newer modules. 104 to 113 are otherwise spare, for protocols the radio doesn’t know yet. It allows subtypes 0 to 7, failsafe, map and an option for them.
-- With a real module connected, a colour radio asks the module for its list. So a module with other firmware can have more or fewer protocols. Let people type a number that isn’t listed.
+- With a real module connected, a colourlcd radio asks the module for its list. So a module with other firmware can have more or fewer protocols. Let people type a number that isn’t listed.
 
 ### Trainer
 
@@ -1237,8 +1310,8 @@ Some older files have `0` or `1` here. The radio reads `1` as `GLOBAL` (R for `m
 
 **Where the radio shows it:** every radio has the page except the `mt12`.
 
-- **Color screens:** it isn’t in the model menu. It is the **Heli Settings** button, the last one on the Model Settings page (R on the T15, rest S).
-- **Black and white screens:** it is a page of its own, right after the model setup page (S).
+- **Colourlcd:** it isn’t in the model menu. It is the **Heli Settings** button, the last one on the Model Settings page (R on the T15, rest S).
+- **Bw128 and bw212:** it is a page of its own, right after the model setup page (S).
 - **`mt12`:** `CYC1` to `CYC3` always stay at 0, whatever `swashR` and `modelHeliDisabled` say (R). That is on purpose, because this car radio has no helicopter feature. Don’t offer the page or these sources there, but keep them in a file that has them.
 
 | Setting | Values | Source |
@@ -1324,7 +1397,7 @@ These matter when the radio is plugged into a computer as a joystick. The simula
 
 ## Screens and widgets
 
-Colour radios keep their main screens in `screenData` and the top bar in `topbarData`. Radios without colour have `screens` instead, described at the end of this section.
+Colourlcd radios keep their main screens in `screenData` and the top bar in `topbarData`. Bw radios have `screens` instead, described at the end of this section.
 
 ### Limits
 
@@ -1370,9 +1443,9 @@ What an `Unsigned` number means depends on the option, and the file doesn’t sa
 
 ### Which screen is showing
 
-On colour radios `view` in the model file is the main screen that was showing last, counted from 0 (R). The radio opens the model on that screen, and changes `view` when the user swipes to another. If the number is too high, the radio shows the last screen and corrects it (R). When the app removes a screen, it should lower `view` to match.
+On colourlcd radios `view` in the model file is the main screen that was showing last, counted from 0 (R). The radio opens the model on that screen, and changes `view` when the user swipes to another. If the number is too high, the radio shows the last screen and corrects it (R). When the app removes a screen, it should lower `view` to match.
 
-The `x9d+2019` and `x9e` use the model’s `view` for which of their main pages is showing. The radios with a 128 by 64 screen don’t use it. They keep their page in `view` in `radio.yml` (S).
+The `x9d+2019` and `x9e` use the model’s `view` for which of their main pages is showing. Bw128 radios don’t use it. They keep their page in `view` in `radio.yml` (S).
 
 ### Widget colours
 
@@ -1485,7 +1558,7 @@ The column “Saved as” is R for all twelve kinds. The defaults and limits are
 
 To learn the options of a widget this way, start the simulator on a temporary card with a model that has the widget in one place, without any options. The trace gives the option names. Then press a trim, so that the radio saves the model: the file now has every option with its `type` (R). It doesn’t give the defaults, limits or choices, because the options are saved as 0 or empty. Those come from the script, or from the simulated radio: when the user picks the widget there, the radio fills in the script’s defaults, and saves them (R).
 
-### Telemetry screens without colour
+### Telemetry screens on bw128 and bw212
 
 These radios have four screens in `screens`, numbered 0 to 3. `type` is `NONE`, `VALUES`, `BARS` or `SCRIPT`. Changing the type on the radio clears the screen’s settings (S). Tested on `boxer` and `x9d+2019`.
 
@@ -1518,7 +1591,7 @@ These radios have four screens in `screens`, numbered 0 to 3. `type` is `NONE`, 
 
 ## Radio settings
 
-The app shows the settings in `RADIO/radio.yml`, and can’t change them in the first version. The file uses the same format as models. Values were checked by changing the file and reading the T15’s own settings screens in the simulator.
+The app shows the settings in `RADIO/radio.yml`, and can’t change them in the first version. The file uses the same format as models. Values were checked by changing the file and reading the T15’s own settings screens in the simulator, so R here means a colourlcd radio. “Screen types” lists the settings that only some types have.
 
 - **In the first version, never write the real `radio.yml`.** If its `checksum` line doesn’t match the rest, the radio rejects the file, keeps it as `radio_error.yml` and starts with default settings (R).
 - **The simulator does write it.** It adds its running time to `globalTimer` (R). Always run it on a temporary copy of the card, and copy back only the mixes the person saves.
@@ -1549,7 +1622,18 @@ The app shows the settings in `RADIO/radio.yml`, and can’t change them in the 
 | `switchesDelay` | Wait before a switch’s middle position counts, for sounds. Add 15 and multiply by 10 for milliseconds. From -15 to 85, which is 0 to 1000 ms. | R |
 | `dontPlayHello` | 1 turns off the start-up sound | R |
 | `globalTimer` | Total running time in seconds | R |
-| `selectedTheme`, `currModelFilename` | Screen theme, and the selected model’s file | R |
+| `selectedTheme`, `currModelFilename` | Screen theme, and the selected model’s file. Colourlcd only. | R |
+
+**Changing `ownerRegistrationID`** doesn’t change existing models (S). Each model has its own copy, `modelRegistrationID`, and the radio uses only that one with ACCESS receivers.
+
+- **Flying:** the radio doesn’t send the ID with the channels, only the model’s receiver number. So nothing the radio sends to a bound receiver changes.
+- **Registering and binding again:** the radio sends the model’s copy. An existing model therefore still uses the old ID, with no need to type it in.
+- **New models** copy the new ID. A receiver that was registered with the old one should then have to be registered again, or the model given the old ID. What the receiver does is in FrSky’s firmware, which we can’t read, so this is a conclusion and not a fact.
+- **On the radio,** a model’s ID can be changed too. It is “Reg. ID” in the Register window of an ACCESS module (R on the Boxer and TX16S MK3, as TX Workshop saw). That changes only this model’s `modelRegistrationID`, not the owner’s ID (S).
+- **A model without `modelRegistrationID`** gets the current owner’s ID when the radio loads it. So before changing the owner’s ID, look for ACCESS models without that line and write the old ID into them.
+- **An empty owner’s ID** is replaced with one made from the radio’s own chip number.
+
+Writing down the old ID is still wise, for new models with old receivers. None of this was tried with a real receiver. Like the owner’s ID, `modelRegistrationID` can identify a person.
 
 ### Sound, vibration and warnings
 
@@ -1560,7 +1644,7 @@ The app shows the settings in `RADIO/radio.yml`, and can’t change them in the 
 | `beepVolume`, `wavVolume`, `backgroundVolume`, `varioVolume` | 0 to 4, where 2 is normal | R |
 | `beepLength`, `hapticLength`, `hapticStrength` | 0 to 4, where 2 is normal | R |
 | `speakerPitch` | Hz added to beeps, 0 to 300. The file holds the Hz itself, so 30 means 30 Hz. The radio rounds it down to a multiple of 15. | R |
-| `varioPitch`, `varioRange` | Climb sound. The pitch at zero is 700 + `varioPitch` Hz, and at most 1700 + `varioPitch` + `varioRange` Hz. `varioPitch` goes from -400 to 400, so 300 to 1100 Hz. On radios with a colour screen the highest pitch goes from 900 to 2500 Hz, so the limits of `varioRange` depend on `varioPitch`. On the others `varioRange` itself goes from -800 to 800 (S). Both go in steps of 10. | R |
+| `varioPitch`, `varioRange` | Climb sound. The pitch at zero is 700 + `varioPitch` Hz, and at most 1700 + `varioPitch` + `varioRange` Hz. `varioPitch` goes from -400 to 400, so 300 to 1100 Hz. On colourlcd radios the highest pitch goes from 900 to 2500 Hz, so the limits of `varioRange` depend on `varioPitch`. On the others `varioRange` itself goes from -800 to 800 (S). Both go in steps of 10. | R |
 | `varioRepeat` | Time between climb beeps at zero: 500 + 10 times this, in milliseconds. From -30 to 50, which is 200 to 1000 ms. | R |
 | `volumeSrc`, `backlightSrc` | A control that sets the volume or brightness, named as in mixes. The `tx16smk3` also takes `LIGHT`, its light sensor. `NONE` for none. | R |
 | `audioMuteEnable` | 1 mutes the speaker while nothing plays | R |
@@ -1575,10 +1659,10 @@ The app shows the settings in `RADIO/radio.yml`, and can’t change them in the 
 
 | Setting | Meaning | Known by |
 | --- | --- | --- |
-| `backlightMode` | What wakes the screen: `backlight_mode_keys`, `backlight_mode_sticks`, `backlight_mode_all` (both) or `backlight_mode_on` (always on). The T15 shows `backlight_mode_off` as keys. | R |
-| `lightAutoOff` | Idle time before the screen dims. The file counts steps of 5 seconds, so 2 means 10 seconds and 120, the most, means 600. The T15 shows 0 as 5 seconds. | R |
-| `backlightBright` | Brightness when on, counted down: 100 minus this is the percentage, or 99 minus this on the `c14`. The lowest percentage on a colour screen is 1, but 5 on the `x12s`, 35 on the `h17` and 46 on the `x10`. The highest is 100, or 99 on the `c14`. | R |
-| `blOffBright` | Brightness when dimmed, as a percentage. This one isn’t counted down. When a radio with a colour screen reads the file, it raises the brightness when on to at least this one. | R |
+| `backlightMode` | What wakes the screen: `backlight_mode_keys`, `backlight_mode_sticks`, `backlight_mode_all` (both) or `backlight_mode_on` (always on). Colourlcd radios change `backlight_mode_off` to keys. On bw radios it keeps the light off (S). | R |
+| `lightAutoOff` | Idle time before the screen dims. The file counts steps of 5 seconds, so 2 means 10 seconds and 120, the most, means 600. Colourlcd radios treat 0 as 5 seconds. | R |
+| `backlightBright` | Brightness when on, counted down: 100 minus this is the percentage, or 99 minus this on the `c14`. The lowest percentage on a colourlcd radio is 1, but 5 on the `x12s`, 35 on the `h17` and 46 on the `x10`. The highest is 100, or 99 on the `c14`. | R |
+| `blOffBright` | Brightness when dimmed, as a percentage. This one isn’t counted down. Only colourlcd radios have it. When the radio reads the file, it raises the brightness when on to at least this one. | R |
 | `alarmsFlash` | 1 flashes the screen for warnings | R |
 | `statusLedError`, `statusLedReady`, `statusLedEmit` | Status light colours: `LED_COLOR_RED`, `LED_COLOR_GREEN`, `LED_COLOR_BLUE` or `LED_COLOR_DEFAULT`. The defaults are red, blue and green. | R for the first and the defaults, rest S |
 
@@ -1587,7 +1671,7 @@ The app shows the settings in `RADIO/radio.yml`, and can’t change them in the 
 | Setting | Meaning | Known by |
 | --- | --- | --- |
 | `calib` | Calibration of `LH`, `LV`, `RV`, `RH` (sticks), `P1` and `P2` (knobs): `mid`, `spanNeg` and `spanPos` | R |
-| `switchConfig` | Each switch’s `name` and `type`: `NONE`, `TOGGLE` (springs back), `2POS`, `3POS`. The buttons SW1 to SW6 also have a `start`: `START_ON`, `START_OFF` or `START_PREVIOUS`. | R for those in a real radio’s file, rest S |
+| `switchConfig` | Each switch’s `name` and `type`: `NONE`, `TOGGLE` (springs back), `2POS`, `3POS`. The buttons SW1 to SW6 also have a `start`: `START_ON`, `START_OFF` or `START_PREVIOUS`. | R for those in a real T15’s file, rest S |
 | `potsConfig` | Each knob’s `name`, `inv` (1 is reversed) and `type`, such as `with_detent` or `without_detent` | R for `with_detent`, rest S |
 | `noJitterFilter` | 1 turns off smoothing of the sticks and knobs | R |
 | `internalModule` | The built-in transmitter, such as `TYPE_CROSSFIRE` | R |
@@ -1595,16 +1679,32 @@ The app shows the settings in `RADIO/radio.yml`, and can’t change them in the 
 | `serialPort` | What each serial port does. See Serial ports below. | R |
 | `trainer` | `mix` has an item for each control: 0 rudder, 1 elevator, 2 throttle, 3 aileron. `srcChn` is the trainer channel, counted from 0. `mode` is `OFF`, `ADD` or `REPL`, and `studWeight` is a percentage. | R, `OFF` and `ADD` S |
 | `customFn` | Global functions, which work with every model. Each has a switch in `swtch`, an action in `func` and its details in `def`. See Global functions below. | R |
-| `keyShortcuts` | The page that a key opens. 0 to 2 are a short press of MDL, SYS and TELE. 3 to 5 are a long press of the same keys. Most colour radios have all six, the `c14` four (0, 1, 3 and 4) and the `pa01` two. Its only such key, MDL, opens entry 1 with a short press and entry 3 with a long press (R), so entry 0 does nothing there. The `nb4p`, `pl18u`, `st16` and radios without colour have none. A key set to none gets its usual page back at the next start, because the radio doesn’t save “none”. The radio doesn’t offer a page that another key already opens. | R for 0 to 2, rest S |
+| `keyShortcuts` | The page that a key opens. 0 to 2 are a short press of MDL, SYS and TELE. 3 to 5 are a long press of the same keys. Most colourlcd radios have all six, the `c14` four (0, 1, 3 and 4) and the `pa01` two. Its only such key, MDL, opens entry 1 with a short press and entry 3 with a long press (R), so entry 0 does nothing there. The `nb4p`, `pl18u`, `st16` and bw radios have none. A key set to none gets its usual page back at the next start, because the radio doesn’t save “none”. The radio doesn’t offer a page that another key already opens. | R for 0 to 2, rest S |
 | `qmFavorites` | Favourites in the quick menu | S |
-| `radioThemesDisabled`, `radioGFDisabled`, `modelHeliDisabled` and others like them | Hides a page from the menus: themes, global functions, helicopter. The others end in `Disabled` too. Every radio with a 128 by 64 screen turns `modelGVDisabled` off again when it reads the file. That is on purpose (S), because those radios have no way to change it, so don’t offer it there. | R for these three, rest S |
+| `radioThemesDisabled`, `radioGFDisabled`, `modelHeliDisabled` and others like them | Hides a page from the menus: themes, global functions, helicopter. The others end in `Disabled` too. Every bw128 radio turns `modelGVDisabled` off again when it reads the file. That is on purpose (S), because those radios have no way to change it, so don’t offer it there. | R for these three, rest S |
 | `modelQuickSelect` | 1 turns on quick model selection | R |
-| `labelSingleSelect`, `labelMultiMode`, `favMultiMode` | Model list: 1 allows only one label at a time. With several, 0 means match all and 1 any. For favourites, 0 means must match and 1 optional. | R |
+| `labelSingleSelect`, `labelMultiMode`, `favMultiMode` | Colourlcd only. Model list: 1 allows only one label at a time. With several, 0 means match all and 1 any. For favourites, 0 means must match and 1 optional. | R |
 | `oneLogPerDay` | 1 keeps one log file a day | R |
 
 **Names and knobs** (R): names of switches, buttons, knobs and sticks are cut to 3 characters. A knob set to `NONE` disappears from `potsConfig` at the next save. If the whole of `potsConfig` is missing, the radio has no knobs, not its usual ones.
 
-**Screen contrast:** `contrast` matters only on radios without colour. It goes from 10 to 30, from 0 to 45 on the `x9d+2019` and `x9e`, and from 2 to 254 where the screen has no backlight.
+**Screen contrast:** `contrast` matters only on bw radios. It goes from 10 to 30, from 0 to 45 on the `x9d+2019` and `x9e`, and from 2 to 254 where the screen has no backlight.
+
+**Backlight colour:** `backlightColor` works only on the `x9d+2019` and `x9e`, from 0 to 20. Their firmware drives two backlights and divides the brightness between them. 0 is only the first, 20 only the second, and 10 half of each (S). Which colours they have isn’t in the source, and we found it nowhere else. Companion just says “Color 1” and “Color 2”. The firmware can’t tell whether a radio really has two colours fitted. So show a slider between “Colour 1” and “Colour 2”, without naming them.
+
+**Battery calibration:** `txVoltageCalibration` goes from -127 to 127, where 0 is no correction. Each step changes the measured voltage by a fixed share (S for 3.1, and the same shares in 2.12.6):
+
+| Radios | One step | At 8 volts | Whole range |
+| --- | --- | --- | --- |
+| `commando8`, `x7access`, `x9d+2019`, `x9e` | 1/128, about 0.8% | About 0.06 V | Almost 0 to almost double |
+| `v14`, `v14lcd`, `v16` | Nothing. They have a separate voltage sensor. | 0 | None |
+| All others | 1/1000, or 0.1% | About 0.008 V | 12.7% down or up |
+
+- A higher number gives a higher voltage. The corrected voltage is used everywhere, the low battery warning included.
+- Some radios add a small fixed amount afterwards, which calibration doesn’t change. So the steps are not exact.
+- The radio’s calibration page shows two decimals, so one step of 0.008 V may not show.
+- The simulator leaves this setting out of its voltage, which is why nothing changes there.
+- The app can show the share, such as +1.2%, but not the voltage, because the file doesn’t hold the measured one. This has to be set on the radio, next to a voltmeter.
 
 ### Global functions
 
@@ -1647,7 +1747,7 @@ This is for a later version. The values in the tables above are the ones to writ
 - Write only while the radio is off or connected as USB storage. A running radio overwrites the file with what it has in memory (S).
 - In the simulator, use the temporary copy as before. Don’t copy its `radio.yml` back, because it also contains the simulator’s own changes.
 
-**Checking a file for damage.** The checksum is a CRC-16 with polynomial 0x1021, starting from 0xFFFF, written as a decimal number. It covers every byte after the `checksum` line and its line ending. Firmware 2.8 to 2.12, 3.0.0-rc1, 3.0.0-rc2 and the development version all make and check it this way (R for 3.1, and for one file from a real radio with 2.12.0. S for the rest).
+**Checking a file for damage.** The checksum is a CRC-16 with polynomial 0x1021, starting from 0xFFFF, written as a decimal number. It covers every byte after the `checksum` line and its line ending. Firmware 2.8 to 2.12, 3.0.0-rc1, 3.0.0-rc2 and the development version all make and check it this way (R for 3.1, and for one file from a real radio with 2.12.0. Files saved by Companion 2.10.5, 2.12.0, 2.12.3, 2.12.4 and 3.0.0 fit too. S for the rest).
 
 - **An undamaged file can fail the check.** Up to 2.11.8 and 2.12.5, the radio works out the checksum before it sets `manuallyEdited` back to 0 (S). If that setting was still 1, the saved file has `manuallyEdited: 0` but a checksum made for `manuallyEdited: 1`. So if a file fails, try again as if it said `1`. If that fits, the file is whole.
 - **This is rare.** It can happen only after someone wrote `manuallyEdited: 1` into the file, and the checksum was right or missing. It’s one more reason for the app not to write that setting.
@@ -1662,13 +1762,13 @@ This is for a later version. The values in the tables above are the ones to writ
 
 ## Companion’s .etx files
 
-An `.etx` file holds a radio’s settings and all its models in one file. It is a plain zip with the same files as an SD card, in the same format. This section describes Companion 3.1. It is S, except the zip rules, which were tested with the zip library that Companion uses. We didn’t run Companion or have a real `.etx` file, so open a few saved files in Companion before relying on this.
+An `.etx` file holds a radio’s settings and all its models in one file. It is a plain zip with the same files as an SD card, in the same format. This section describes Companion 3.1. What a file contains was checked against 18 real files from 9 different radios, saved by Companion 2.10.5 to 3.0.0. They fit this section (R). How Companion reacts when it opens a file is S, because we didn’t run it. The zip rules were tested with the zip library that Companion uses. No file older than 2.10.5 was seen, and no app has yet written an `.etx` file from this section, so open a few of TX Workshop’s own in Companion before relying on it.
 
 | File in the zip | What it is | Without it |
 | --- | --- | --- |
 | `RADIO/radio.yml` | The radio’s settings | Companion refuses the file |
 | `MODELS/model1.yml` and so on | One file for each model | It opens with no models |
-| `MODELS/labels.yml` | Labels, colour radios only | It opens. Labels come from the models |
+| `MODELS/labels.yml` | Labels, colourlcd only | It opens. Labels come from the models |
 | `MODELS/` and a name with `.txt` | A model’s checklist, if it has one | It opens |
 | `IMAGES/` and the picture’s name | The models’ pictures | It opens |
 
@@ -1677,21 +1777,27 @@ There is nothing else in it, not even a version file. The version is `semver` in
 **Model files:**
 
 - **Colour radios:** `model`, a number and `.yml`, as on the card. Gaps in the numbers are fine.
-- **Radios without colour:** Companion writes two digits, `model00.yml` to `model59.yml`. The number is the model’s place in the list. It also reads `model0.yml`. It skips a number above 59, and the second of two files with the same number, and shows a warning.
-- **Selected model:** `currModelFilename` in `radio.yml` on colour radios. Without colour, Companion goes by `currModel`, which is the number in the file name.
+- **Bw radios:** Companion writes two digits, `model00.yml` to `model59.yml`. The number is the model’s place in the list. It also reads `model0.yml`. It skips a number above 59, and the second of two files with the same number, and shows a warning.
+- **Selected model:** `currModelFilename` in `radio.yml` on colourlcd radios. It can name a model that isn’t in the file (R). On bw radios, Companion goes by `currModel`, which is the number in the file name.
 - If one model file can’t be read, Companion refuses the whole `.etx` file.
 
-**`labels.yml`:** Companion writes only `Labels` and `Sort`, without `Models`, and reads only those two. It writes none for radios without colour.
+**`labels.yml`:** Companion writes only `Labels` and `Sort`, without `Models`, and reads only those two. It writes none for bw radios.
 
-**Checklist:** Companion makes the name from the model’s name: small letters, with `_` for each space. `My Plane` gives `my_plane.txt`. It doesn’t look for a checklist named after the model’s file.
+**Checklist:** Companion makes the name from the model’s name: small letters, with `_` for each space. `My Plane` gives `my_plane.txt`. It doesn’t look for a checklist named after the model’s file. The two traps below are from the real files (R).
+
+- **An empty checklist** can be a file with a single zero byte. Of the 111 checklists in five files, 100 were like that. Show those as no checklist.
+- **Characters that Windows doesn’t allow** can be in the name. For example, a model named `Glider: Club` would have `glider:_club.txt`. Read the zip in memory, or change such names before unpacking it to a folder. That goes for simulator cards too.
 
 **Pictures:**
 
 - **Which:** only those that a model names in `bitmap`, each once. If Companion can’t find one, it saves without it and shows a warning.
 - **Colour radios:** `bitmap` holds the full name with its ending, such as `plane.png`. The file is then `IMAGES/plane.png`. Companion offers `.bmp`, `.jpg` and `.png`. The radio also offers `.jpeg`.
 - **`x9d+2019` and `x9e`:** `bitmap` has no ending, such as `plane`, and the file is `IMAGES/plane.bmp`.
-- **128 by 64 radios** show no model picture.
+- **Bw128 radios** show no model picture.
 - **Capitals:** they don’t matter inside the zip or on the card, but they do on many Linux computers. Write the name exactly as in `bitmap`, and ignore capitals when looking for it.
+
+* **Missing pictures are normal** (R). Fifteen of the 18 real files name pictures in `bitmap` but hold none, seven of them with `semver: 3.0.0`. The other eight are from 2.10 and 2.12, which never saved pictures. Pictures came to the development version of 3.0 on 7 June 2026 (S). Four of the seven were saved before that. The other three were saved later, probably by an older test version, or without access to the radio or a copy of its card. The file doesn’t say which. Keep the name in `bitmap`, and look for the picture on the card.
+* **Names that differ only in capitals:** one file holds two pictures whose names differ only in that way, as in `IMAGES/PLANE.PNG` and `IMAGES/PLANE.png`, for two models (R). On Windows, macOS and SD cards, the second would replace the first. In that file both are the same picture. If they differ, warn, or give one a new name in the model too.
 
 **Extra files** are ignored when opening, and are gone once Companion saves. Companion also writes every settings file anew, so settings that it doesn’t know are lost. TX Workshop should keep both.
 
@@ -1712,7 +1818,7 @@ There is nothing else in it, not even a version file. The version is `semver` in
 | 2.8.5 | `labels.yml` has only `Labels`, without `Sort` |
 | 2.8 to 2.11 | No checklists and no pictures |
 | 2.12 | Checklists, but no pictures |
-| 3.0.0-rc2 and 3.1 | Checklists and pictures |
+| 3.0.0-rc2 and 3.1 | Checklists and pictures. Test versions of 3.0.0 from before 7 June 2026 had no pictures (S). |
 
 The `checksum` was there and worked the same in 2.8.0, 2.10.6, 2.11.5 and 2.12.6.
 
@@ -1722,13 +1828,24 @@ The `checksum` was there and worked the same in 2.8.0, 2.10.6, 2.11.5 and 2.12.6
 - `RADIO`, `MODELS` and `IMAGES` must be at the top, with nothing before them. A folder around them, or `./` in front, makes the files impossible to find.
 - Use `/` between folder and file, never a backslash.
 - The order of the files doesn’t matter, and entries for folders are allowed but not needed.
-- Use each name once. With two files of the same name, one was ignored.
+- Use each name once. With two files of the same name, one was ignored. The library also treats names that differ only in capitals as the same.
 - Capitals in `RADIO/radio.yml` and `MODELS/labels.yml` didn’t matter, but write them as here.
 - A file damaged inside the zip counts as missing.
 
+**What the 18 real files showed (R):**
+
+- **Order:** `RADIO/radio.yml` first, then the models, each followed by its checklist, then pictures, and `labels.yml` last. There were no entries for folders.
+- **Compression:** deflate, with only the one-byte checklists stored without compression. The sizes stand after each file’s data and not before it, so read the list at the end of the zip.
+- **Checksum:** present and correct in all 18. `radio.yml` had no line ending after its last line, so count exactly the bytes that are there.
+- **Line endings** were LF. A radio writes CRLF. Accept both.
+- **YAML:** Companion’s files are indented by two spaces, leave out most quotes, and write `~` for an empty value, as in `Plane: ~` under `Labels`. Use a real YAML reader instead of matching lines.
+- **Few or no models:** one file had none, and only `radio.yml` and `labels.yml`.
+- **Zipped again on a Mac:** one file also had entries for folders and an extra `__MACOSX/MODELS/._model1.yml`. That is not a model. Take only files directly in `MODELS`.
+- **One file from a bw radio**, saved by 2.10.5, had a `currModel` that fitted a model in it, but its `currModelFilename` gave another number. So on bw radios, trust `currModel`.
+
 ## Simulator module
 
-**The app loads this module, but never includes it.** Offer to download it from https://sim.edgetx.org/edgetx-t15-simulator.wasm, about 5 MB, or let people choose a file on their computer. Without a module, the app must still open and edit models.
+**The app loads this module, but never includes it.** Offer to download it from https://sim.edgetx.org/edgetx-t15-simulator.wasm for the T15, about 5 MB, or the same address with another radio’s name, or let people choose a file on their computer. Without a module, the app must still open and edit models.
 
 EdgeTX rebuilds that file every night from its development branch (S), so a new one can behave differently from this specification. Keep the downloaded module and replace it only when the person asks. Keep the previous one until the new one has started properly.
 
@@ -1769,11 +1886,11 @@ They are called from the firmware’s own threads. They must not call back into 
 | `simuStart(checks, offset)` | Switch on. `checks` is 0 to skip the start-up warnings. `offset` is the local time zone in seconds east of UTC. This moves every switch up, so set the switches after it. The radio reads its settings and the selected model here, so files that the app changed need a stop and a start. | R, offset S |
 | `simuStop()` | Save and switch off. Waits for the firmware’s threads. To switch on again, load a fresh copy of the module: starting the same copy again seems to work, but it soon hangs or fails. | R |
 | `simuSetKey(key, down)` | Press (1) or release (0) a key. The radio samples keys, so hold for a moment. | R |
-| `simuSetSwitch(switch, position)` | SA is 0 and SF is 5. Position is -1 up, 0 middle, 1 down. The buttons SW1 to SW6 are 6 to 11: send 1 to press and -1 to release. | R |
+| `simuSetSwitch(switch, position)` | The numbers go by radio. On the T15 SA is 0 and SF is 5. Position is -1 up, 0 middle, 1 down. The buttons SW1 to SW6 are 6 to 11: send 1 to press and -1 to release. | R |
 | `simuRotaryEncoderEvent(steps)` | Turn the scroll wheel | R |
 | `simuTouchDown(x, y)`, `simuTouchUp()` | Touch the screen. Repeat the first while dragging. | R |
-| `simuLcdGetWidth()`, `simuLcdGetHeight()`, `simuLcdGetDepth()` | 480, 320 and 16 on the T15 | R |
-| `simuLcdCopy(buffer, size)` | Copy the screen: 16-bit RGB565 pixels, little-endian, row by row. Returns the number of bytes copied, which is at most size. | R |
+| `simuLcdGetWidth()`, `simuLcdGetHeight()`, `simuLcdGetDepth()` | The size, and the bits for each dot: 16 on colourlcd, 4 on bw212 and 1 on bw128. The T15 gives 480, 320 and 16. | R |
+| `simuLcdCopy(buffer, size)` | Copy the screen. On colourlcd: 16-bit RGB565 pixels, little-endian, row by row. For bw128 and bw212 see “How other radios differ”. Returns the number of bytes copied, which is at most size. | R |
 | `simuLcdFlushed()` | Tell the radio the screen has been copied. It waits for this before drawing again. | R |
 | `simuCopyChannelOutputs(buffer, count)` | Copy channel outputs as signed 16-bit numbers. 1024 is 100%. Returns how many. | R |
 | `malloc(size)`, `free(address)` | Memory inside the module for the buffers and text above | M, R |
@@ -1809,7 +1926,7 @@ The first version doesn’t need these. They show what is possible, and trim but
 | `simuGetHaptic()` | A counter that rises each time the radio would vibrate | R |
 | `simuGetBacklightState()`, `simuAudioGetVolume()`, `simuLcdChanged()` | Backlight on or off, volume from 0 to 23, and whether the screen has changed | R, meaning S |
 | `simuGetCapability(feature)` | 1 if the radio has a feature: 0 Lua, 2 scroll wheel, 3 FrSky telemetry, 4 serial port AUX1, 5 AUX2, 6 Crossfire. The T15 has all but AUX2. | R, numbers S |
-| `simuUiTreeRequest(flags)`, `simuUiTreeReady()`, `simuUiTreeData()`, `simuUiTreeSize()` | A list of what is on the screen, as JSON with each item’s type, text and position. Ask, wait for ready, then read it. Flag 1 leaves out hidden items and flag 2 adds styles. Useful for automated tests. Colour screens only. | R, flags S |
+| `simuUiTreeRequest(flags)`, `simuUiTreeReady()`, `simuUiTreeData()`, `simuUiTreeSize()` | Colourlcd only. A list of what is on the screen, as JSON with each item’s type, text and position. Ask, wait for ready, then read it. Flag 1 leaves out hidden items and flag 2 adds styles. Useful for automated tests. Colour screens only. | R, flags S |
 | `simuAuxSerialReceive(port, data, length)` | Bytes arriving at a serial port. AUX1 is port 0. | R |
 | `simuLuaReloadPermanentScripts()` | Reload Lua scripts | S |
 
@@ -1875,6 +1992,10 @@ This is for later, not the first version.
   - `SBUS_TRAINER`, shown as “SBUS Trainer Inv.”, expects a signal that was already turned round, by an extra inverter or by a receiver with such an output. It is the only one that works on the other radios, the T15 included.
   - Some radios may have an inverter built into the port. That wasn’t checked, so the app should name both plainly and not promise that a receiver will work.
 
+## Radio by radio
+
+These sections cover what goes by radio and not by screen. For the rest, see “Screen types” near the top.
+
 ### How other radios differ
 
 Six other modules were built from the same EdgeTX commit: the five below and the TX16S. None has a function that the T15 lacks (M). The table and notes are R.
@@ -1889,11 +2010,11 @@ Six other modules were built from the same EdgeTX commit: the five below and the
 | RadioMaster MT12 (car radio) | 128 by 64, black and white | 9 | `model00.yml` | Yes |
 
 - Never assume sizes or counts. Ask the module.
-- The X9D+, Boxer and MT12 have no `labels.yml` and no JSON screen list. Radios without a serial port also lack its functions, so check that a function exists before calling it.
-- On the Boxer and MT12, each byte of the screen copy is 8 dots, one above the other, with the lowest bit at the top. A 1 is black. The first 128 bytes are the top 8 rows. On the X9D+, each byte is 2 dots, one above the other, with the low half at the top. 15 is black.
+- Bw radios have no `labels.yml` and no JSON screen list. Radios without a serial port also lack its functions, so check that a function exists before calling it.
+- On bw128, tested on the Boxer and MT12, each byte of the screen copy is 8 dots, one above the other, with the lowest bit at the top. A 1 is black. The first 128 bytes are the top 8 rows. On bw212, tested on the X9D+, each byte is 2 dots, one above the other, with the low half at the top. 15 is black.
 - The MT12 has only two sticks: steering is input 0 and throttle is input 1.
 
-### Next radios: RadioMaster GX12 and TX16S MK3
+### T15, GX12 and TX16S MK3 compared
 
 Both modules were built from the same EdgeTX commit and tested the same way. Everything here is R unless marked. Model files have the same format as the T15’s.
 
@@ -1942,16 +2063,16 @@ flexSwitches:
 
 **GX12:** the screen and the model list work differently.
 
-- **A mix with the source `NONE` stops the GX12 from using any mix after it.** On the T15 only that line is ignored. When opening a T15 model for a GX12, remove such lines or put them last, and warn about sources the GX12 doesn’t have, because the radio turns those into `NONE`.
+- **A mix with the source `NONE` stops the GX12, and every bw radio, from using any mix after it.** On colourlcd only that line is ignored. When opening a colourlcd model for a bw radio, remove such lines or put them last, and warn about sources that radio doesn’t have, because the radio turns those into `NONE`.
 - `SA` and `SD` have lights and can also work like the six buttons. `simuGetNumCustomSwitches` returns 8: the six buttons, then `SD`, then `SA`. In a new model these two are `GLOBAL`.
-- The screen copy uses one bit per dot, laid out as for the Boxer above (S). There is no JSON list of the screen’s contents.
+- The screen copy uses one bit per dot, laid out as on every bw128 radio, see above (S). There is no JSON list of the screen’s contents.
 - Its models have no `screenData` or `topbarData`, and its `radio.yml` has `contrast` and `invertLCD` but no `selectedTheme`.
 
 Moving a model between radios needs a check of every switch, knob, trim and global variable name against this table. 20 real models from a GX12 were tested. For the MK3, 16 real models were available.
 
 ### Details for the GX12 and TX16S MK3
 
-**Module downloads:** the addresses follow the T15’s pattern. They come from the site’s own list of radios (S). Both links have been opened and seem fine.
+**Module downloads:** the addresses follow the T15’s pattern. They come from the site’s own list of radios (S), and both links opened fine when tried.
 
 - TX16S MK3: https://sim.edgetx.org/edgetx-tx16smk3-simulator.wasm
 - GX12: https://sim.edgetx.org/edgetx-gx12-simulator.wasm
@@ -1992,7 +2113,7 @@ The letters say how the number is known. The key names are S.
 | `SL2` | RS, a slider on the back | S2 |
 | `EXT1`, `EXT2` | EXT1, EXT2: extra inputs, off in a new radio | None |
 
-What `EXT1` and `EXT2` connect to on the MK3 is not known. In the simulator they are off in a new radio, and its settings file doesn’t list them (R). They are probably unconfigured by default. Hide them unless `potsConfig` in `radio.yml` gives them a type other than `NONE`. On the GX12, a new radio sets `SL1` and `SL2` as sliders, but a real one had all four set as `with_detent`. Go by `potsConfig`, not by the name.
+What `EXT1` and `EXT2` connect to on the MK3 is not known. In the simulator they are off in a new radio, and its settings file doesn’t list them (R). They are probably unconfigured on a real radio too, but that wasn’t checked. Hide them unless `potsConfig` in `radio.yml` gives them a type other than `NONE`. On the GX12, a new radio sets `SL1` and `SL2` as sliders, but a real one had all four set as `with_detent`. Go by `potsConfig`, not by the name.
 
 **Extra trims on the MK3:** all R. The GX12 has only the usual four, and its buttons 8 to 11 do nothing.
 
@@ -2001,20 +2122,7 @@ What `EXT1` and `EXT2` connect to on the MK3 is not known. In the simulator they
 | T5 | `T5` | 8 | 9 | `TrimT5Down`, `TrimT5Up` |
 | T6 | `T6` | 10 | 11 | `TrimT6Down`, `TrimT6Up` |
 
-**Limits:** the GX12 has shorter names and fewer sensors. Names are in characters.
-
-| Limit | T15 | TX16S MK3 | GX12 |
-| --- | --- | --- | --- |
-| Model name | 15 | 15 | 10 |
-| Timer name | 8 | 8 | 3 |
-| Channel name | 6 | 6 | 4 |
-| Input name | 4 | 4 | 3 |
-| Flight mode name | 10 | 10 | 6 |
-| Mix or input line name | 6 | 6 | 6 |
-| Curve or global variable name | 3 | 3 | 3 |
-| Sensor name | 4 | 4 | 4 |
-| Telemetry sensors | 60 | 99 | 40 |
-| Models | 60 (S) | 60 (S) | 60 (S) |
+**Limits:** the T15 has the colourlcd limits with 60 sensors, the MK3 the same with 99, and the GX12 the bw128 limits. See “Limits by screen type”.
 
 All three have 64 mixes, 64 input lines, 32 inputs, 64 logical switches and 64 special functions. Sensors past the limit are dropped when the radio saves.
 
@@ -2044,27 +2152,6 @@ The MK3 has no `uartSampleMode`. The GX12 shows `contrast` on its setup screen i
 ### Rules for all 49 radios
 
 Everything here is S unless marked. “The tested radios” are `boxer`, `el18`, `gx12`, `mt12`, `nb4p`, `t15`, `tx16s`, `tx16smk3`, `x9d+2019`, `x9e` and `x12s`, tried in their simulators.
-
-**Limits** depend on the screen and the processor. The screen size is in `radios.json`.
-
-| Limit | Colour | 212 by 64: `x9d+2019`, `x9e` | 128 by 64 |
-| --- | --- | --- | --- |
-| Model name | 15 | 12 | 10 |
-| Timer name | 8 | 8 | 3 |
-| Flight mode name | 10 | 10 | 6 |
-| Channel name | 6 | 6 | 4 |
-| Input name | 4 | 4 | 3 |
-| Mix or input line name | 6 | 6 | 6 |
-| Curve, global variable, switch or knob name | 3 | 3 | 3 |
-| Sensor name | 4 | 4 | 4 |
-| Picture name in `bitmap` | 14 | 10 | None |
-| Telemetry sensors | 60, or 99 on the newer radios below | 60 | 40 |
-| Custom scripts | 9 | 7 | 7 |
-
-- **Global variables:** 15 on the newer radios and 9 on the rest. The newer ones are `c14`, `gx10`, `gx15`, `h17`, `n14`, `pa01`, `st16`, `t15h7`, `t15pro`, `t18h7`, `t22`, `tx15`, `tx16smk3`, `v12` and `v15`. The simulator also gives the number, with `simuGetNumGVars`.
-- **The exception:** `n14` has 15 global variables but 40 sensors, because its screen is black and white.
-- **The same everywhere:** 60 models, 32 channels, 64 mixes, 64 input lines, 32 inputs, 32 curves with 512 points in total, 9 flight modes, 64 logical switches, 64 special functions and 3 timers.
-- **Helicopter settings:** all but `mt12` have them.
 
 **Order of inputs and switches:** the order in `radios.json` is always the numbering for `simuGetAnalog` and `simuSetSwitch`, from 0. Trims follow the same rule: the first has buttons 0 and 1, the second 2 and 3, and so on.
 
@@ -2134,7 +2221,7 @@ The `mt12` and `nb4p` have a wheel and a trigger instead of sticks. This was tes
 - The special function `TRAINER` takes `ST` or `TH` for one control, besides `sticks` and `chans`. Tested on the `mt12` only.
 - The throttle rests in the middle, not at the bottom. So the start-up throttle warning looks for the middle, and throttle timers count from the middle in both directions (S).
 
-### Numbers
+### T15: input and key numbers
 
 | Input for `simuGetAnalog` | Number | Known by |
 | --- | --- | --- |
@@ -2151,9 +2238,9 @@ The `mt12` and `nb4p` have a wheel and a trigger instead of sticks. This was tes
 ## Rules for builders
 
 - Use this specification, EdgeTX’s public user manual, files saved by a real radio, and what the running radio does.
-- Don’t open EdgeTX, OpenTX or Companion source. Don’t search the web for that code. Don’t read the chats, threads, files or memory of the project that wrote this specification.
+- Don’t open EdgeTX, OpenTX or Companion source, or any other app made from that code. Don’t search the web for that code. Don’t read the chats, threads, files or memory of the project that wrote this specification.
 - If Claude recalls EdgeTX code from training, it must not reproduce it. Work out the solution from the facts here.
-- If something is missing or wrong, ask the project’s owner to have the specification updated. Don’t guess or look it up in source.
+- If something is missing or wrong, ask for the specification to be updated. Don’t guess or look it up in source.
 - Record where every test file came from. The new code is licensed under GPL version 3 or later, so every dependency must be compatible with that.
 
 ## Not covered yet
@@ -2161,4 +2248,4 @@ The `mt12` and `nb4p` have a wheel and a trigger instead of sticks. This was tes
 - Editing inputs, outputs, curves, logical switches, special functions, flight modes, telemetry, timers and model setup: described above, for the next versions
 - Creating and copying models, and changing the radio’s own settings: described above, for the next versions
 - Voice files for the simulator’s spoken messages: where to get them is under Sound, but the simulated T15 plays them (R)
-- Radios other than the Jumper T15, including the T15 Pro and T15 H7. The GX12 and TX16S MK3 come next, see above.
+- Radios other than the Jumper T15, GX12 and TX16S MK3, in the same detail. The rules for all 49 are above, mostly from source only.
