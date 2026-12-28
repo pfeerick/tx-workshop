@@ -361,10 +361,10 @@ impl RadioFile {
     /// This changes the same setting as [`set`](Self::set) does for `Selected
     /// model`.
     pub fn select_model(&mut self, file: &str) -> Result<(), Error> {
-        let settings = self.settings();
-        let mut keys = SELECTED_MODEL.into_iter();
-        let key = keys.find(|key| settings.setting(&[key]).is_some());
-        let key = key.ok_or(NOT_THERE)?;
+        let key = self.with_file(|file| file.selected_model_key());
+        if self.settings().setting(&[key]).is_none() {
+            return Err(NOT_THERE);
+        }
         let code = match number_of_model(file).filter(|_| key == MODEL_NUMBER) {
             Some(number) => number.to_string(),
             None => file.to_owned(),

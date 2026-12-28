@@ -45,6 +45,15 @@ impl File<'_> {
         (rest.iter()).try_fold(find(self.nodes, first)?, |node, key| node.child(key))
     }
 
+    /// The setting that the radio takes its selected model from.
+    pub fn selected_model_key(&self) -> &'static str {
+        let [name, number] = SELECTED_MODEL;
+        match goes_by_number(self.nodes, self.lines) {
+            true => number,
+            false => name,
+        }
+    }
+
     /// The parts of a colour are in one text, such as `255,128,0`.
     pub fn text(&self, path: &[&str]) -> Option<String> {
         let node = self.at(path)?;
@@ -118,8 +127,10 @@ fn usual_form(file: &File, path: &[&str], raw: &str) -> String {
         (["statusLedReady"], "LED_COLOR_DEFAULT") => "LED_COLOR_BLUE",
         (["statusLedEmit"], "LED_COLOR_DEFAULT") if blue => "LED_COLOR_BLUE",
         (["statusLedEmit"], "LED_COLOR_DEFAULT") => "LED_COLOR_GREEN",
-        // The T15 treats "off" as keys.
-        (["backlightMode"], "backlight_mode_off") => "backlight_mode_keys",
+        // Radios with a colour screen treat "off" as keys.
+        (["backlightMode"], "backlight_mode_off") if file.radio.has_colour_screen => {
+            "backlight_mode_keys"
+        }
         // And shows 0 as the first step.
         (["lightAutoOff"], "0") if file.radio.has_colour_screen => "1",
         (["selectedTheme"], "") => BUILT_IN_THEME,
@@ -576,12 +587,19 @@ const GROUPS: &[(&str, &str, Contents)] = &[
             (
                 "backlightMode",
                 "Mode",
-                Named(&[
-                    ("backlight_mode_keys", "Keys"),
-                    ("backlight_mode_sticks", "Controls"),
-                    ("backlight_mode_all", "Both"),
-                    ("backlight_mode_on", "ON"),
-                ]),
+                Listed(|file, _| {
+                    let mut modes = vec![
+                        choice("backlight_mode_off", "OFF"),
+                        choice("backlight_mode_keys", "Keys"),
+                        choice("backlight_mode_sticks", "Controls"),
+                        choice("backlight_mode_all", "Both"),
+                        choice("backlight_mode_on", "ON"),
+                    ];
+                    if file.radio.has_colour_screen {
+                        modes.remove(0);
+                    }
+                    modes
+                }),
             ),
             (
                 "lightAutoOff",
@@ -1086,12 +1104,12 @@ fn is_offered(file: &File, key: &str) -> bool {
         }
         "trainerTipOnly" => radio.has_trainer_lead(),
         "keysBacklight" => radio.has_key_lights(),
-        "contrast" | "invertLCD" => !radio.has_colour_screen,
+        "contrast" => !radio.has_colour_screen,
+        "invertLCD" => radio.screen == (128, 64),
         "backlightColor" => radio.has_backlight_colours(),
         OWNER_ID => radio.has_owner_id(),
         "selectedTheme" => radio.has_colour_screen,
-        MODEL_NUMBER => goes_by_number(file.nodes, file.lines),
-        "currModelFilename" => !goes_by_number(file.nodes, file.lines),
+        "currModelFilename" | MODEL_NUMBER => key == file.selected_model_key(),
         "backlightBright" => !matches!(radio.screen_brightness(), Screen::Oled(..)),
         "pwrOnSpeed" | "disableMemoryWarning" => !radio.has_colour_screen,
         "pwrOffSpeed" => radio.has_power_off_delay(),
@@ -1324,6 +1342,8 @@ const POSITIONS: [(SwitchType, &str); 4] = [
 fn switch_types(file: &File, path: &[&str]) -> Vec<RadioChoice> {
     let has_three = match Source::parse(path[1]).kind {
         SourceKind::Switch(letter) => file.radio.has_three_positions(letter),
+        // What is wired to a knob's place can be anything.
+        SourceKind::FlexSwitch(_) => true,
         _ => false,
     };
     let types = (POSITIONS.iter())
@@ -1515,13 +1535,9 @@ pub(crate) fn usual(file: &File, list: &str, entry: &str, setting: &str) -> Stri
         ("switchConfig", "onColor") => "255,255,255",
         ("switchConfig", "offColor") => "0,0,0",
         ("switchConfig", "onColorLuaOverride" | "offColorLuaOverride") => "OFF",
-        // The radio leaves out a knob that is turned off, but its first file has
-        // the others.
-        ("potsConfig", "type") if find(file.nodes, "switchConfig").is_some() => "NONE",
-        ("potsConfig", "type") => {
-            let place = (radio.knobs.iter()).find(|place| place.knob.code() == entry);
-            place.map_or("NONE", |place| place.usual_type.code())
-        }
+        // The radio leaves out a knob that is turned off, and has none without the
+        // whole list.
+        ("potsConfig", "type") => "NONE",
         ("serialPort", "mode") => unused_port(file, entry),
         ("flexSwitches", "channel") => "NONE",
         ("qmFavorites", "shortcut") => NO_PAGE,
@@ -1623,6 +1639,10 @@ impl Fields<'_> {
         let is_single = node.is_some_and(|node| node.children.is_empty());
         let control = (self.can_edit)(key) && is_offered(file, key) && is_single;
         let control = control.then(|| kind.control(file, &[key], &raw)).flatten();
+        let label = match (key, file.radio.screen_brightness()) {
+            ("contrast", Screen::Oled(..)) => "Brightness",
+            _ => label,
+        };
         Some(Setting {
             key: key.to_owned(),
             label: label.to_owned(),
