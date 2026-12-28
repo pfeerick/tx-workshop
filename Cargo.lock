@@ -7564,6 +7564,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tx-workshop-card"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "fs4",
+ "jiff 1.1.1",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tx-workshop-archive",
+]
+
+[[package]]
 name = "tx-workshop-describe"
 version = "0.1.0"
 dependencies = [
@@ -7599,14 +7614,13 @@ name = "tx-workshop-packs"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
- "fs4",
  "jiff 1.1.1",
- "rustix",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.24",
  "tx-workshop-archive",
+ "tx-workshop-card",
  "tx-workshop-download",
  "zip",
 ]

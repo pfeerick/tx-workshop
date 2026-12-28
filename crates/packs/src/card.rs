@@ -4,9 +4,9 @@ use std::fs;
 use std::path::Path;
 
 use tx_workshop_archive::{CardPath, key};
+use tx_workshop_card::{Lookup, Place};
 
 use crate::error::{AtPath, Result};
-use crate::lookup::{Lookup, Place};
 use crate::pack::{VERSION_FILE, version_in};
 use crate::releases::voice_folder;
 

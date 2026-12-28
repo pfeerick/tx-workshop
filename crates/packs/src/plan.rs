@@ -1,26 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use tx_workshop_archive::{CardPath, key};
+use tx_workshop_card::{Change, Contents, Lookup, OnStep, Place, Steps, Written};
 
 use crate::error::{AtPath, Error, Result};
 use crate::known::Known;
-use crate::lookup::{Contents, Lookup, Place};
-use crate::pack::{Pack, PackFile, VERSION_FILE};
-
-/// How far something is: files when comparing, bytes when writing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Steps {
-    pub done: u64,
-    pub total: u64,
-}
-
-/// Called often. The work stops if this returns `Break`, and leaves the card as
-/// it was. After the last step, there can still be some work to do.
-pub type OnStep<'a> = &'a mut dyn FnMut(Steps) -> ControlFlow<()>;
+use crate::pack::{Pack, PackFile, VERSION_FILE, contents_of};
 
 /// What putting packs on a card would do. Making a plan changes nothing. Show it
 /// to the person, let them choose, then [`write`](Self::write) it.
@@ -146,11 +134,12 @@ impl Plan {
             };
             let on_card = card.join(there.as_str());
             let old = Contents::of(&on_card).at(&on_card)?;
-            if old == Contents::from(file) || is_personal(path) {
+            if old == contents_of(file) || is_personal(path) {
                 plan.unchanged += 1;
                 continue;
             }
-            let compiled = lookup.compiled(&file.path, |path| files.contains_key(path))?;
+            let compiled =
+                compiled_place(&mut lookup, &file.path, |path| files.contains_key(path))?;
             let file = new(there, Some(old), compiled);
             if path == VERSION_FILE || known.has(path, old.size, old.crc) {
                 plan.replaced.push(file);
@@ -171,7 +160,8 @@ impl Plan {
             let on_card = card.join(there.as_str());
             let contents = Contents::of(&on_card).at(&on_card)?;
             if known.has(path, contents.size, contents.crc) {
-                let compiled = lookup.compiled(&there, |path| files.contains_key(path))?;
+                let compiled =
+                    compiled_place(&mut lookup, &there, |path| files.contains_key(path))?;
                 plan.leftovers.push(Leftover {
                     path: there,
                     remove: false,
@@ -185,53 +175,81 @@ impl Plan {
 
     /// The files to write, as the person chose. The version comes last, so that
     /// a card never claims more than it has.
-    pub(crate) fn new_files(&self) -> Vec<&NewFile> {
+    fn new_files(&self) -> Vec<(&NewFile, bool)> {
+        let known = self.added.iter().chain(&self.replaced);
         let chosen = self.decisions.iter().filter(|decision| decision.replace);
-        let mut files: Vec<&NewFile> = (self.added.iter())
-            .chain(&self.replaced)
-            .chain(chosen.map(|decision| &decision.file))
+        let mut files: Vec<_> = known
+            .map(|file| (file, false))
+            .chain(chosen.map(|decision| (&decision.file, true)))
             .collect();
-        files.sort_by_key(|file| file.path.key() == VERSION_FILE);
+        files.sort_by_key(|(file, _)| file.path.key() == VERSION_FILE);
         files
+    }
+
+    fn changes(&self) -> Vec<Change<&NewFile>> {
+        let removal = |path: &CardPath, old| Change {
+            path: path.clone(),
+            new: None,
+            old,
+            keeps_copy: false,
+        };
+        let mut changes = Vec::new();
+        for (file, is_the_persons) in self.new_files() {
+            changes.push(Change {
+                path: file.path.clone(),
+                new: Some(tx_workshop_card::NewFile {
+                    contents: contents_of(&file.file),
+                    changed: file.file.changed,
+                    source: file,
+                }),
+                old: file.old,
+                keeps_copy: is_the_persons,
+            });
+            changes.extend(file.compiled.iter().map(|path| removal(path, None)));
+        }
+        for file in self.leftovers.iter().filter(|file| file.remove) {
+            changes.push(removal(&file.path, Some(file.contents)));
+            changes.extend(file.compiled.iter().map(|path| removal(path, None)));
+        }
+        changes
     }
 
     /// How much free space the card needs, and how much it has, in bytes. The
     /// old files stay until all new ones are there.
     pub fn space(&self) -> Result<(u64, u64)> {
-        // A file takes up whole clusters, up to 64 KB each. Small files on a
-        // large card need far more space than their sizes say.
-        let cluster = fs4::allocation_granularity(&self.card)
-            .at(&self.card)?
-            .max(512);
-        let files = self.new_files();
-        let folders: HashSet<_> = files.iter().filter_map(|file| file.path.folder()).collect();
-        let clusters = files
-            .iter()
-            .map(|file| file.bytes.div_ceil(cluster))
-            .sum::<u64>();
-        let needed = (clusters + folders.len() as u64 + 8) * cluster;
-        let free = fs4::available_space(&self.card).at(&self.card)?;
-        Ok((needed, free))
+        Ok(tx_workshop_card::space(&self.card, &self.changes())?)
+    }
+
+    /// Does what the plan says, away from the user interface thread. `backups`
+    /// is a folder on the computer. Files that the person chose to replace are
+    /// copied there first.
+    ///
+    /// `progress` can cancel it until all new files are on the card. They still
+    /// have to change places then, which takes a moment. After any error but one,
+    /// the card is as it was. [`Error::Interrupted`] means that it isn't, for
+    /// example because someone pulled it out: [`recover`](crate::recover) it when
+    /// it is back.
+    pub fn write(&self, backups: &Path, progress: OnStep) -> Result<Written> {
+        let contents = |file: &&NewFile| self.packs[file.pack].contents(&file.file);
+        tx_workshop_card::write(&self.card, &self.changes(), contents, backups, progress)
     }
 }
 
-impl Lookup {
-    /// Where a script's compiled copy goes, unless a pack has a file there.
-    fn compiled(
-        &mut self,
-        script: &CardPath,
-        is_in_pack: impl Fn(&str) -> bool,
-    ) -> Result<Option<CardPath>> {
-        let path = format!("{script}c");
-        if !script.key().ends_with(".lua") || is_in_pack(&key(&path)) {
-            return Ok(None);
-        }
-        let Some(path) = CardPath::parse(&path) else {
-            return Ok(None);
-        };
-        let (Place::File(path) | Place::Free(path)) = self.find(&path)?;
-        Ok(Some(path))
+/// Where a script's compiled copy goes, unless a pack has a file there.
+fn compiled_place(
+    lookup: &mut Lookup,
+    script: &CardPath,
+    is_in_pack: impl Fn(&str) -> bool,
+) -> Result<Option<CardPath>> {
+    let path = format!("{script}c");
+    if !script.key().ends_with(".lua") || is_in_pack(&key(&path)) {
+        return Ok(None);
     }
+    let Some(path) = CardPath::parse(&path) else {
+        return Ok(None);
+    };
+    let (Place::File(path) | Place::Free(path)) = lookup.find(&path)?;
+    Ok(Some(path))
 }
 
 /// The part of a card that one kind of pack fills: a language, or everything
@@ -262,8 +280,11 @@ fn is_the_radios(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::ops::ControlFlow;
+
     use super::*;
-    use crate::test_files::{card, no_steps, pack, zip};
+    use crate::test_files::{DATE, card, no_steps, pack, zip};
 
     /// The app makes and writes plans on other threads.
     #[test]
@@ -306,7 +327,10 @@ mod tests {
             VERSION_FILE,
         ];
         assert_eq!(BTreeSet::from_iter(new_paths(&plan.added)), added.into());
-        assert_eq!(plan.new_files().last().unwrap().path.as_str(), VERSION_FILE);
+        assert_eq!(
+            plan.new_files().last().unwrap().0.path.as_str(),
+            VERSION_FILE
+        );
         assert!(plan.replaced.is_empty() && plan.decisions.is_empty());
         let (needed, free) = plan.space().unwrap();
         assert!(needed > 4 * 512 && free > needed);
@@ -424,5 +448,89 @@ mod tests {
         let mut stop = |_| ControlFlow::Break(());
         let cancelled = Plan::new(card.path(), packs, &Known::default(), &mut stop);
         assert!(matches!(cancelled, Err(Error::Cancelled)));
+    }
+
+    /// All files below a folder with their contents.
+    fn all(folder: &Path) -> BTreeMap<String, String> {
+        let mut found = BTreeMap::new();
+        let mut folders = vec![folder.to_owned()];
+        while let Some(inside) = folders.pop() {
+            for entry in fs::read_dir(inside).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let name = path.strip_prefix(folder).unwrap().to_str().unwrap();
+                let text = fs::read_to_string(&path).unwrap();
+                found.insert(name.replace('\\', "/"), text);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn writes_what_the_person_chose() {
+        let before = [
+            ("RADIO/radio.yml", "settings"),
+            ("SCRIPTS/old.lua", "old"),
+            ("SCRIPTS/old.luac", "compiled"),
+            ("SCRIPTS/mine.lua", "changed by me"),
+            ("SCRIPTS/own.lua", "own"),
+            ("WIDGETS/Gone/main.lua", "old"),
+            ("WIDGETS/Gone/main.luac", "compiled"),
+        ];
+        let mut known = Known::default();
+        known.add(&pack(&[
+            ("SCRIPTS/old.lua", "old"),
+            ("SCRIPTS/mine.lua", "old"),
+            ("WIDGETS/Gone/main.lua", "old"),
+        ]));
+        let new = [
+            ("SCRIPTS/old.lua", "new"),
+            ("SCRIPTS/mine.lua", "new"),
+            ("WIDGETS/New/main.lua", "new"),
+            (VERSION_FILE, "2.12.3"),
+        ];
+        for chooses_all in [false, true] {
+            let (card, backups) = (card(&before), tempfile::tempdir().unwrap());
+            let mut plan = Plan::new(card.path(), vec![pack(&new)], &known, no_steps()).unwrap();
+            plan.leftovers[0].remove = chooses_all;
+            plan.decisions[0].replace = chooses_all;
+            let mut steps = Vec::new();
+            let mut progress = |step| {
+                steps.push(step);
+                ControlFlow::Continue(())
+            };
+            let written = plan.write(backups.path(), &mut progress).unwrap();
+            let bytes = if chooses_all { 15 } else { 12 };
+            assert_eq!((steps[0].done, steps[0].total), (0, bytes));
+            assert_eq!(steps.last().unwrap().done, bytes);
+
+            let mut expected: BTreeMap<_, _> = before.into_iter().chain(new).collect();
+            expected.remove("SCRIPTS/old.luac");
+            if chooses_all {
+                expected.remove("WIDGETS/Gone/main.lua");
+                expected.remove("WIDGETS/Gone/main.luac");
+                let copy = all(&written.backup.unwrap());
+                assert_eq!(copy["SCRIPTS/mine.lua"], "changed by me");
+                assert_eq!(copy.len(), 1);
+            } else {
+                expected.insert("SCRIPTS/mine.lua", "changed by me");
+                assert_eq!(written.backup, None);
+            }
+            let expected: BTreeMap<_, _> = (expected.into_iter())
+                .map(|(path, text)| (path.to_owned(), text.to_owned()))
+                .collect();
+            assert_eq!(all(card.path()), expected);
+            let changed = card.path().join("SCRIPTS/old.lua").metadata().unwrap();
+            let changed: jiff::Timestamp = changed.modified().unwrap().try_into().unwrap();
+            assert_eq!(jiff::tz::TimeZone::system().to_datetime(changed), DATE);
+
+            // There is nothing left to do.
+            let again = Plan::new(card.path(), vec![pack(&new)], &known, no_steps()).unwrap();
+            assert_eq!(again.new_files().len(), 0);
+            assert_eq!(again.decisions.is_empty(), chooses_all);
+        }
     }
 }

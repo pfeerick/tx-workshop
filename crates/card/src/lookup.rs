@@ -11,7 +11,7 @@ use crate::error::{AtPath, Error, Result};
 
 /// Finds files on a card, where capital and small letters are the same, also if
 /// the card is a folder on a computer that tells them apart.
-pub(crate) struct Lookup {
+pub struct Lookup {
     card: PathBuf,
     /// The folders that were read, by their path. Names are listed by their key.
     folders: HashMap<String, HashMap<String, Vec<Item>>>,
@@ -32,7 +32,7 @@ enum ItemKind {
 
 /// What a card has at a path. Both give the path in the card's own spelling.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Place {
+pub enum Place {
     Free(CardPath),
     File(CardPath),
 }
@@ -45,6 +45,7 @@ impl Lookup {
         }
     }
 
+    /// Fails if a file, a link or a folder is in the way.
     pub fn find(&mut self, path: &CardPath) -> Result<Place> {
         let in_the_way = |path: String| Err(Error::InTheWay(path));
         let mut names = path.names().peekable();
@@ -91,7 +92,7 @@ fn read_folder(path: &Path) -> Result<HashMap<String, Vec<Item>>> {
     for entry in fs::read_dir(path).at(path)? {
         let entry = entry.at(path)?;
         let kind = entry.file_type().at(entry.path())?;
-        // No pack has a name that isn't Unicode.
+        // Nobody looks for a name that isn't Unicode.
         if let Ok(name) = entry.file_name().into_string() {
             let kind = match () {
                 () if kind.is_file() => ItemKind::File,
@@ -109,12 +110,20 @@ fn read_folder(path: &Path) -> Result<HashMap<String, Vec<Item>>> {
 
 /// Tells the contents of files apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Contents {
+pub struct Contents {
     pub size: u64,
     pub crc: u32,
 }
 
 impl Contents {
+    pub fn of_bytes(bytes: &[u8]) -> Contents {
+        Contents {
+            size: bytes.len() as u64,
+            crc: crc32fast::hash(bytes),
+        }
+    }
+
+    /// Reads a file.
     pub fn of(path: &Path) -> std::io::Result<Contents> {
         let mut file = fs::File::open(path)?;
         let mut hasher = crc32fast::Hasher::new();
@@ -135,7 +144,7 @@ impl Contents {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_files::link;
+    use crate::write::tests::link;
 
     #[test]
     fn finds_files_in_the_cards_own_spelling() {
