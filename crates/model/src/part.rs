@@ -34,6 +34,9 @@ pub enum Part {
     /// The transmitter modules, what happens when the signal is lost, and the
     /// trainer.
     Transmitter,
+    /// The ID that FrSky ACCESS receivers know the radio by. The radio gives it to
+    /// a model that has none, so it is apart from the settings of the modules.
+    RegistrationId,
     /// The mix for a swashplate.
     Helicopter,
     /// What the radio does on a computer, such as working as a joystick.
@@ -49,7 +52,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 20] = [
+    pub const ALL: [Part; 21] = [
         Part::Mixes,
         Part::Inputs,
         Part::Outputs,
@@ -64,6 +67,7 @@ impl Part {
         Part::Buttons,
         Part::Telemetry,
         Part::Transmitter,
+        Part::RegistrationId,
         Part::Helicopter,
         Part::Usb,
         Part::Scripts,
@@ -91,6 +95,7 @@ impl fmt::Display for Part {
             Part::Buttons => "buttons",
             Part::Telemetry => "telemetry",
             Part::Transmitter => "transmitter settings",
+            Part::RegistrationId => "registration ID",
             Part::Helicopter => "helicopter settings",
             Part::Usb => "USB settings",
             Part::Scripts => "mixer scripts",
