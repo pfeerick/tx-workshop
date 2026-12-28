@@ -448,7 +448,15 @@ pub(crate) fn with_settings(bytes: &[u8], settings: &[(&str, &str)]) -> Vec<u8> 
     with_lines(bytes, &encoded)
 }
 
-fn with_lines(bytes: &[u8], settings: &[(&str, Vec<u8>)]) -> Vec<u8> {
+/// A setting at the top of a file. Empty if it isn't there.
+pub(crate) fn top_setting(bytes: &[u8], key: &str) -> Vec<u8> {
+    let lines = split_lines(bytes);
+    let nodes = parse(&lines);
+    find(&nodes, key).map_or_else(Vec::new, |node| node.bytes(&lines))
+}
+
+/// The contents with other settings, whose values are as in a file.
+pub(crate) fn with_lines(bytes: &[u8], settings: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let mut lines = split_lines(bytes);
     let nodes = parse(&lines);
     let ending = lines.first().map_or("\n", |line| line.ending);
