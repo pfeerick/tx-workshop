@@ -18,15 +18,17 @@ use gpui_component::{
     select::Select,
     v_flex,
 };
-use tx_workshop_model::{ModuleType, NewCard, RadioType, STICK_MODES, T15};
+use tx_workshop_model::{NewCard, RadioType, T15};
 use tx_workshop_packs::{FolderKind, StoredPack, folder_kind};
 
 use crate::form::{self, Choice, Choices, hint, labelled};
 use crate::packs::{self, Packs, language_name};
 use crate::packs_view::tick;
+use crate::preferences::Preferences;
+use crate::profile::{self, Lists, Part};
 use crate::session::{self, Places};
 use crate::simulators::Simulators;
-use crate::transmitters::{self, NAME_LIMIT, Transmitter};
+use crate::transmitters::{self, Asks, NAME_LIMIT, Transmitter};
 
 pub enum NewEvent {
     /// Its card is made, and it is in the list.
@@ -52,12 +54,11 @@ pub struct NewTransmitterForm {
     /// The card is being made.
     busy: bool,
     radios: Choices<&'static RadioType>,
-    stick_mode: Choices<u8>,
-    channel_order: Choices<u8>,
-    internal_module: Choices<Option<ModuleType>>,
+    /// They depend on the radio.
+    lists: Lists,
+    /// The one in the list that gets this card.
+    profile: Option<Transmitter>,
     _general: Vec<Subscription>,
-    /// Those of the lists that depend on the radio.
-    lists: Vec<Subscription>,
 }
 
 impl EventEmitter<NewEvent> for NewTransmitterForm {}
@@ -76,70 +77,31 @@ fn free_folder(cards: &Path, wanted: &str) -> PathBuf {
     free.expect("the numbers don't end")
 }
 
-type Lists = (Choices<u8>, Choices<u8>, Choices<Option<ModuleType>>);
-
-/// The lists for a radio, with what `choices` has.
-fn lists(
-    radio: &RadioType,
-    choices: &NewCard,
-    window: &mut Window,
-    cx: &mut Context<NewTransmitterForm>,
-) -> Lists {
-    let modes = (0..).zip(STICK_MODES);
-    let modes = modes.map(|(mode, label)| Choice::new(label, mode));
-    let orders = (0..).zip(NewCard::channel_orders(radio));
-    let orders = orders.map(|(order, label)| Choice::new(label, order));
-    let modules = radio.internal_modules().iter();
-    let modules = modules.map(|module| {
-        let label = match module {
-            ModuleType::Crossfire => "CRSF (or ExpressLRS)",
-            module => module.label(),
-        };
-        Choice::new(label, Some(*module))
-    });
-    let modules = modules.chain([Choice::new("None", None)]);
-    (
-        form::select(modes, Some(choices.stick_mode), false, window, cx),
-        form::select(orders, Some(choices.channel_order), true, window, cx),
-        form::select(modules, Some(choices.internal_module), false, window, cx),
-    )
-}
-
-fn list_subscriptions(
-    (modes, orders, modules): &Lists,
-    cx: &mut Context<NewTransmitterForm>,
-) -> Vec<Subscription> {
-    vec![
-        form::on_choice(modes, cx, |this, mode, _| this.choices.stick_mode = mode),
-        form::on_choice(orders, cx, |this, order, _| {
-            this.choices.channel_order = order;
-        }),
-        form::on_choice(modules, cx, |this, module, _| {
-            this.choices.internal_module = module;
-        }),
-    ]
-}
-
 impl NewTransmitterForm {
     pub fn new(
         simulators: Entity<Simulators>,
         packs: Entity<Packs>,
+        profile: Option<Transmitter>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> NewTransmitterForm {
         // Most likely one that the person has a simulator for.
         let mut radios = RadioType::ALL.iter().copied();
         let radio = radios.find(|radio| simulators.read(cx).has(radio));
-        let radio = radio.unwrap_or(&T15);
-        let choices = NewCard::usual(radio);
+        let known = profile.as_ref().and_then(Transmitter::radio);
+        let radio = known.or(radio).unwrap_or(&T15);
+        let choices = (profile.as_ref()).and_then(|profile| profile.defaults.clone());
+        let choices = choices.unwrap_or_else(|| cx.global::<Preferences>().new_card(radio));
+        let name = profile.as_ref().map(|profile| profile.name.clone());
         let name = cx.new(|cx| {
-            form::text_state(String::new(), Some(NAME_LIMIT), window, cx).placeholder(radio.name)
+            form::text_state(name.unwrap_or_default(), Some(NAME_LIMIT), window, cx)
+                .placeholder(radio.name)
         });
         let mut radios = RadioType::ALL.to_vec();
         radios.sort_by_key(|radio| radio.name.to_lowercase());
         let radios = radios.iter().map(|radio| Choice::new(radio.name, *radio));
         let radios = form::select(radios, Some(radio), true, window, cx);
-        let made = lists(radio, &choices, window, cx);
+        let lists = Lists::new(radio, &choices, window, cx, Self::choose);
         let general = vec![
             cx.observe(&simulators, |_, _, cx| cx.notify()),
             cx.subscribe(&name, |this, _, event, cx| {
@@ -153,8 +115,8 @@ impl NewTransmitterForm {
                 }
             }),
         ];
-        let lists = list_subscriptions(&made, cx);
-        let (stick_mode, channel_order, internal_module) = made;
+        let folder = profile.as_ref().filter(|profile| profile.has_folder());
+        let folder = folder.map(|profile| profile.folder.clone());
         let mut this = NewTransmitterForm {
             simulators,
             packs,
@@ -162,21 +124,23 @@ impl NewTransmitterForm {
             name,
             radio,
             choices,
-            folder: None,
+            folder,
             has_other_files: false,
             usual_folder: PathBuf::new(),
             error: None,
             busy: false,
             radios,
-            stick_mode,
-            channel_order,
-            internal_module,
-            _general: general,
             lists,
+            profile,
+            _general: general,
         };
         this.tick_packs(cx);
         this.look_for_folder(cx);
         this
+    }
+
+    fn choose(&mut self, part: Part, values: &NewCard, _: &mut Context<Self>) {
+        profile::change(&mut self.choices, part, values);
     }
 
     fn choose_radio(
@@ -190,11 +154,9 @@ impl NewTransmitterForm {
         // The way the person holds the sticks doesn't depend on the radio.
         self.choices = NewCard {
             stick_mode: self.choices.stick_mode,
-            ..NewCard::usual(radio)
+            ..cx.global::<Preferences>().new_card(radio)
         };
-        let made = lists(radio, &self.choices, window, cx);
-        self.lists = list_subscriptions(&made, cx);
-        (self.stick_mode, self.channel_order, self.internal_module) = made;
+        self.lists = Lists::new(radio, &self.choices, window, cx, Self::choose);
         self.tick_packs(cx);
         self.name.update(cx, |name, cx| {
             name.set_placeholder(radio.name, window, cx);
@@ -263,10 +225,16 @@ impl NewTransmitterForm {
         let places = cx.global::<Places>().clone();
         let choices = self.choices.clone();
         let packs = self.ticked.clone();
+        let profile = self.profile.clone();
+        let folder = self.folder.clone().unwrap_or(self.usual_folder.clone());
+        let new = Transmitter::new(None, folder.clone());
         let transmitter = Transmitter {
             name,
             board: Some(radio.board.to_owned()),
-            folder: self.folder.clone().unwrap_or(self.usual_folder.clone()),
+            folder,
+            defaults: Some(choices.clone()),
+            asks: Asks::No,
+            ..profile.clone().unwrap_or(new)
         };
         self.busy = true;
         self.error = None;
@@ -278,7 +246,9 @@ impl NewTransmitterForm {
             };
             let folder = &transmitter.folder;
             session::make_card(&firmware, radio, &choices, folder, &packs, &places)?;
-            if let Err(error) = transmitters::add(&places.transmitters, &transmitter) {
+            let list = &places.transmitters;
+            let without_old = profile.map_or(Ok(()), |old| transmitters::change(list, &old, None));
+            if let Err(error) = without_old.and_then(|()| transmitters::add(list, &transmitter)) {
                 // It gets in the list, without its name, when it opens.
                 eprintln!("The list of transmitters wasn't saved: {error}");
             }
@@ -399,15 +369,15 @@ impl Render for NewTransmitterForm {
             .w(width)
             .disabled(self.busy)
             .accessibility_label("Radio");
-        let mode = Select::new(&self.stick_mode)
+        let mode = Select::new(&self.lists.stick_mode)
             .small()
             .w_full()
             .accessibility_label("Stick mode");
-        let order = Select::new(&self.channel_order)
+        let order = Select::new(&self.lists.channel_order)
             .small()
             .w(width)
             .accessibility_label("Channel order");
-        let module = Select::new(&self.internal_module)
+        let module = Select::new(&self.lists.internal_module)
             .small()
             .w(width)
             .accessibility_label("Internal module");

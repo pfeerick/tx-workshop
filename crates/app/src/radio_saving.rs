@@ -20,14 +20,17 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{
-    Card, Error, ModelsOwnerId, ModelsWithoutId, Overwrite, RadioBackup, RadioBackups, RadioChange,
-    RadioFile, RadioSaveOutcome, RadioType,
+    Card, Error, Keep, ModelsOwnerId, ModelsWithoutId, Overwrite, RadioBackup, RadioBackups,
+    RadioChange, RadioFile, RadioSaveOutcome, RadioType,
 };
 use tx_workshop_simulator::WorkingCard;
 
+use crate::backups::CardBackups;
+use crate::preferences::Preferences;
 use crate::radio_document::{self, RadioDocument};
 use crate::session::Places;
 use crate::simulators::Simulators;
+use crate::transmitters;
 use crate::workspace::sentence;
 
 const NO_SIMULATOR: &str = "Install the simulator for this radio first. New settings are tried in \
@@ -65,41 +68,20 @@ pub struct RadioSaving {
     radio: Entity<RadioDocument>,
     /// New settings are tried in the radio's simulator before they are saved.
     simulators: Entity<Simulators>,
-    backups: RadioBackups,
     has_backups: bool,
     has_model_copies: bool,
+    /// Whether the app is to keep copies of this card's files.
+    keeps_backups: bool,
     /// Whether the settings are in the working folder of an `.etx` file. They
     /// are saved with the file then.
     is_etx: bool,
     busy: bool,
     /// What the last save or restore did.
     done: Option<SharedString>,
-    _observers: [Subscription; 2],
+    _observers: [Subscription; 4],
 }
 
 impl EventEmitter<SavingEvent> for RadioSaving {}
-
-/// The copies of this card's settings.
-pub fn backups(card: &Path, cx: &App) -> RadioBackups {
-    RadioBackups::new(backups_folder(card, cx))
-}
-
-pub fn backups_folder(card: &Path, cx: &App) -> PathBuf {
-    cx.global::<Places>().radio_backups.join(folder_name(card))
-}
-
-/// A name for the card's own folder. The end tells cards with the same name in
-/// different places apart, and must stay the same in later versions of the app.
-fn folder_name(card: &Path) -> String {
-    let name = card.file_name().unwrap_or_default().to_string_lossy();
-    let is_plain = |letter: &char| letter.is_ascii_alphanumeric() || "-_".contains(*letter);
-    let name: String = name.chars().filter(is_plain).take(40).collect();
-    // FNV-1a
-    let hash = (card.to_string_lossy().bytes()).fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    });
-    format!("{name}-{hash:016x}")
-}
 
 /// When a copy was made.
 pub fn time_text(time: SystemTime) -> String {
@@ -181,6 +163,10 @@ pub fn choose_copy(
             return;
         }
     };
+    let is_kept = match backups.keeps() {
+        Keep::Nothing => NO_BACKUPS,
+        _ => "The file that is there now is kept as a copy too.",
+    };
     let copies: Vec<_> = all.into_iter().map(|copy| Copy::new(copy, &file)).collect();
     window.open_dialog(cx, move |dialog, _, cx| {
         let muted = cx.theme().muted_foreground;
@@ -222,11 +208,11 @@ pub fn choose_copy(
                 v_flex()
                     .gap_3()
                     .text_sm()
-                    .child(
-                        "The app made these copies before it changed the file on the card. One \
-                         that you put back replaces all of the radio's settings, with the stick \
-                         calibration. The file that is there now is kept as a copy too.",
-                    )
+                    .child(format!(
+                        "The app made these copies before it changed the file on the card. \
+                             One that you put back replaces all of the radio's settings, with the \
+                             stick calibration. {is_kept}"
+                    ))
                     .when(loses_changes, |body| {
                         body.child("Your changes that aren't saved yet are lost.")
                     })
@@ -254,7 +240,7 @@ pub fn explain(error: &Error, unchanged: &str) -> SharedString {
         // It says itself that nothing changed.
         Error::NotTried(_) => text,
         Error::NotAsWritten(_) | Error::PartlyChanged { .. } => {
-            format!("{text} Copies of the old files are on this computer.").into()
+            format!("{text} Copies of the old files are in the backup folder.").into()
         }
         _ => format!("{text} {unchanged}").into(),
     }
@@ -344,8 +330,8 @@ fn ask_about_models(
                     ))
                     .child(format!(
                         "If you keep {old}, the app writes it into these model files. It first \
-                         makes a copy of each on this computer. Otherwise the radio gives them \
-                         the new ID. Nothing has been saved yet."
+                         makes backups of them, unless you turned those off. Otherwise the \
+                         radio gives them the new ID. Nothing has been saved yet."
                     ))
                     .child(
                         v_flex()
@@ -464,16 +450,12 @@ impl RadioSaving {
         simulators: Entity<Simulators>,
         cx: &mut Context<Self>,
     ) -> RadioSaving {
-        let backups = match is_etx {
-            // They go with the working folder.
-            true => RadioBackups::new(card.with_file_name("settings-copies")),
-            false => backups(card, cx),
-        };
         let mut this = RadioSaving {
             is_etx,
             card: card.to_owned(),
             has_backups: false,
             has_model_copies: false,
+            keeps_backups: true,
             busy: false,
             done: None,
             _observers: [
@@ -485,18 +467,30 @@ impl RadioSaving {
                     }
                     cx.notify();
                 }),
+                cx.observe_global::<Preferences>(Self::look_for_backups),
+                cx.observe_global::<transmitters::Changed>(Self::look_for_backups),
             ],
             simulators,
             radio,
-            backups,
         };
-        this.look_for_backups();
+        this.look_for_backups(cx);
         this
     }
 
-    pub fn look_for_backups(&mut self) {
-        self.has_model_copies = !self.is_etx && self.backups.has_models();
-        self.has_backups = !self.is_etx && self.backups.all().is_ok_and(|all| !all.is_empty());
+    fn backups(&self, cx: &App) -> RadioBackups {
+        match self.is_etx {
+            // They go with the working folder.
+            true => RadioBackups::new(self.card.with_file_name("settings-copies")),
+            false => CardBackups::of_card(&self.card, cx).radio,
+        }
+    }
+
+    pub fn look_for_backups(&mut self, cx: &mut Context<Self>) {
+        let backups = self.backups(cx);
+        self.has_model_copies = !self.is_etx && backups.has_models();
+        self.has_backups = !self.is_etx && backups.all().is_ok_and(|all| !all.is_empty());
+        self.keeps_backups = backups.keeps() != Keep::Nothing;
+        cx.notify();
     }
 
     /// Whether there are copies of this card's models.
@@ -551,7 +545,7 @@ impl RadioSaving {
         self.done = None;
         cx.notify();
         let sent = self.radio.read(cx).file().clone();
-        let (mut file, backups) = (sent.clone(), self.backups.clone());
+        let (mut file, backups) = (sent.clone(), self.backups(cx));
         if let Some((seen, id)) = chosen {
             file.set_models_owner_id(seen, id);
         }
@@ -594,8 +588,7 @@ impl RadioSaving {
                         simulators.keep(radio, &firmware, changes);
                     });
                 }
-                this.look_for_backups();
-                cx.notify();
+                this.look_for_backups(cx);
                 match outcome {
                     Ok(RadioSaveOutcome::Saved | RadioSaveOutcome::NothingToSave) => {
                         let changes = sent.changes();
@@ -604,7 +597,7 @@ impl RadioSaving {
                             cx.notify();
                         });
                         if !this.is_etx {
-                            this.done = Some(after_saving(&changes));
+                            this.done = Some(after_saving(&changes, this.keeps_backups));
                         }
                         cx.emit(SavingEvent::Written { leaving });
                     }
@@ -736,7 +729,7 @@ impl RadioSaving {
         let this = cx.entity().downgrade();
         choose_copy(
             file,
-            self.backups.clone(),
+            self.backups(cx),
             has_changes,
             move |result, window, cx| {
                 let _ = this.update(cx, |this, cx| this.restored(result, window, cx));
@@ -752,8 +745,7 @@ impl RadioSaving {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.look_for_backups();
-        cx.notify();
+        self.look_for_backups(cx);
         match result {
             Ok(file) => {
                 self.radio.update(cx, |radio, cx| {
@@ -813,9 +805,16 @@ impl RadioSaving {
             };
         }
         let done = self.done.clone();
-        done.unwrap_or_else(|| HOW_TO_CONNECT.into())
+        done.unwrap_or_else(|| match self.keeps_backups {
+            true => HOW_TO_CONNECT.into(),
+            false => format!("{HOW_TO_CONNECT} {NO_BACKUPS}").into(),
+        })
     }
 }
+
+/// For before a change to a card.
+pub const NO_BACKUPS: &str = "Backups are turned off, so you can't go back to the files that are \
+                              on the card now.";
 
 fn fail(reason: &str, window: &mut Window, cx: &mut App) {
     let text = format!("{reason} Nothing was saved.");
@@ -823,17 +822,17 @@ fn fail(reason: &str, window: &mut Window, cx: &mut App) {
 }
 
 /// What the person has to do once these are on the card.
-fn after_saving(changes: &[RadioChange]) -> SharedString {
+fn after_saving(changes: &[RadioChange], has_copy: bool) -> SharedString {
     let has_port = changes.iter().any(|change| change.group == "Serial port");
     let port = match has_port {
         true => " Then switch the radio off and on, as the serial ports change only then.",
         false => "",
     };
-    format!(
-        "Saved, with a copy of the old file on this computer. Eject the card before you pull the \
-         cable or take it out.{port}"
-    )
-    .into()
+    let copy = match has_copy {
+        true => ", with a backup of the old file",
+        false => "",
+    };
+    format!("Saved{copy}. Eject the card before you pull the cable or take it out.{port}").into()
 }
 
 impl Render for RadioSaving {
@@ -922,19 +921,5 @@ impl Render for RadioSaving {
                         .on_click(cx.listener(|this, _, window, cx| this.save(false, window, cx))),
                 )
             })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_card_has_its_own_folder() {
-        let name = |path: &str| folder_name(Path::new(path));
-        assert_eq!(name("a"), "a-af63dc4c8601ec8c");
-        assert!(name("/Volumes/NO NAME").starts_with("NONAME-"));
-        assert_ne!(name("/Volumes/NO NAME"), name("/Volumes/NONAME"));
-        assert_ne!(name("/a/card"), name("/b/card"));
     }
 }

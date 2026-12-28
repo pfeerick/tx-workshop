@@ -31,6 +31,31 @@ impl NewCard {
         }
     }
 
+    /// What a card with these settings has. `None` if the radio isn't known, or if
+    /// one of them is missing or isn't one that the radio offers.
+    pub fn on_card(settings: &RadioSettings) -> Option<NewCard> {
+        let radio = settings.radio()?;
+        let channel_order = settings.channel_order()?;
+        order_of_channels(channel_order, radio)?;
+        let internal_module = settings.hardware().built_in_module;
+        let is_known = match internal_module {
+            Some(module) => radio.internal_modules().contains(&module),
+            None => settings.setting(&["internalModule"])?.value == "None",
+        };
+        if !is_known {
+            return None;
+        }
+        Some(NewCard {
+            // It does nothing on a radio for cars.
+            stick_mode: match radio.is_for_cars() {
+                true => 0,
+                false => settings.stick_mode().filter(|mode| *mode <= 3)?,
+            },
+            channel_order,
+            internal_module,
+        })
+    }
+
     /// The orders that the sticks can have on the first channels, such as
     /// `TAER`.
     pub fn channel_orders(radio: &RadioType) -> Vec<String> {

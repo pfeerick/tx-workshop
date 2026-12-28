@@ -1130,20 +1130,15 @@ impl RadioFile {
                 None => Vec::new(),
             };
             let now = SystemTime::now();
-            backups.keep_models(&files, now)?;
-            let copy = match old.filter(|old| !old.is_empty()) {
-                Some(old) => Some(backups.keep(old, now)?),
-                None => None,
-            };
+            let old_settings = old.filter(|old| !old.is_empty());
+            let kept = backups.before(old_settings, &files, now)?;
             files.push(Replacement {
                 path: self.path.clone(),
                 bytes: new.clone(),
                 expected: old.map(<[u8]>::to_vec),
             });
             replace_all_and_check(&files)?;
-            if let Some(copy) = copy {
-                backups.remove_oldest(&copy);
-            }
+            backups.after(&kept, now);
         }
         *self = self.with_bytes(new);
         Ok(())

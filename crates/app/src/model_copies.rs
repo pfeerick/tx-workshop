@@ -26,6 +26,8 @@ pub struct PutBack(pub ModelBackup, pub Vec<String>);
 
 pub struct ModelCopies {
     backups: Vec<ModelBackup>,
+    /// Whether the files that are replaced get a copy.
+    is_kept: bool,
     /// The copies that were made together and have a tick, and their files. Only
     /// one version of a model can go back, so they all come from one time.
     ticked: Option<(usize, Vec<String>)>,
@@ -34,9 +36,10 @@ pub struct ModelCopies {
 impl EventEmitter<PutBack> for ModelCopies {}
 
 impl ModelCopies {
-    pub fn new(backups: Vec<ModelBackup>) -> ModelCopies {
+    pub fn new(backups: Vec<ModelBackup>, is_kept: bool) -> ModelCopies {
         ModelCopies {
             backups,
+            is_kept,
             ticked: None,
         }
     }
@@ -164,11 +167,18 @@ impl Render for ModelCopies {
         v_flex()
             .gap_3()
             .text_sm()
-            .child(
-                "The app made these copies before it changed the files on the card. What was \
-                 changed in a model since then goes too, but the file that is there now is kept \
-                 as a new copy.",
-            )
+            .child(match self.is_kept {
+                true => {
+                    "The app made these copies before it changed the files on the card. What \
+                         was changed in a model since then goes too, but the file that is there \
+                         now is kept as a new copy."
+                }
+                false => {
+                    "The app made these copies before it changed the files on the card. What \
+                         was changed in a model since then is lost, because backups are turned \
+                         off."
+                }
+            })
             .child(
                 "The radio has to be off, or connected as a USB drive. Models that go back \
                  together have to be from the same time.",

@@ -584,7 +584,7 @@ impl CardPlan {
         let written =
             tx_workshop_card::write(&self.folder, &outcome.changes, contents, backups, progress)?;
         if let Some(copy) = copy {
-            radio_backups.remove_oldest(&copy);
+            radio_backups.remove_old(&copy, SystemTime::now());
         }
         Ok(CardOutcome::Written {
             backup: written.backup,

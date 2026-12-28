@@ -8,7 +8,7 @@ TX Workshop is a desktop app for people who fly with EdgeTX radios. It opens and
 
 Development has just started. The app can already:
 
-- open the folder of a radio's SD card, and keep a list of your transmitters, each with a name and its card's folder
+- open the folder of a radio's SD card, and keep a list of your transmitters, each with a name, its card's folder and its own defaults. You can add one before it has a card
 - make a new transmitter without a card, with your stick mode, channel order and internal module
 - show the mixes of any model on the card. Choosing one here doesn't change which one is selected on the radio
 - choose which model the radio starts with
@@ -32,6 +32,7 @@ Development has just started. The app can already:
 - ask which version to keep if the radio changed the same part of the model too
 - get EdgeTX's SD card and sound packs, and put them on a card. You see what would change first, and the app keeps a copy of each file that it replaces
 - show the radio's own settings, its global functions included, in the order of the radio's menus, with a field to find one by its name. You can change them, and save them to the card. The app tries the new settings in the radio's simulator before each save, and keeps a copy of the old file on your computer, which it can put back
+- choose where the app keeps backups of the files that it changes, for how long, and whether it keeps them, for the whole app or for one transmitter
 - follow the computer's light or dark mode, or always use one of them
 - run the model in a simulated radio next to the table, with its screen, keys, sticks, switches, knobs, buttons, channel outputs and sound. It can have a window of its own, and the radio's screen can be zoomed in
 - send the edited model to the simulated radio, and take over what was changed on it

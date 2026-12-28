@@ -12,6 +12,7 @@ use gpui_component::{Root, Theme, ThemeRegistry};
 
 use crate::preferences::{self, PreferencesWindow};
 use crate::session::Places;
+use crate::transmitters::Transmitter;
 use crate::window_place::{self, Which};
 use crate::workspace::{Command, MainWindow};
 
@@ -88,7 +89,7 @@ pub fn set_up(cx: &mut App) {
     cx.on_action(|_: &Undo, cx| command(Command::Undo, cx));
     cx.on_action(|_: &Redo, cx| command(Command::Redo, cx));
     // This one also works while the main window asks something.
-    cx.on_action(|_: &Settings, cx| cx.defer(open_preferences));
+    cx.on_action(|_: &Settings, cx| cx.defer(|cx| open_preferences(None, cx)));
     cx.on_action(|_: &Quit, cx| command(Command::Quit, cx));
     cx.bind_keys([
         KeyBinding::new(command_key!("q"), Quit, None),
@@ -192,15 +193,44 @@ fn open_main_window(cx: &mut App) -> Task<gpui::Result<WindowHandle<Root>>> {
     open_window(Which::Main, APP_NAME, cx, MainWindow::new)
 }
 
-/// Shows the window with the app's own settings.
-fn open_preferences(cx: &mut App) {
+/// Does something in the main window, and brings it to the front. Call this from
+/// another window.
+pub fn in_main_window(
+    cx: &mut App,
+    update: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) + 'static,
+) {
+    cx.defer(move |cx| {
+        if let Some(window) = main_window(cx) {
+            update_main_window(window, cx, |main, window, cx| {
+                window.activate_window();
+                update(main, window, cx);
+            });
+        }
+    });
+}
+
+/// Shows the window with the app's own settings, with the page of a transmitter if
+/// there is one.
+pub fn open_preferences(transmitter: Option<Transmitter>, cx: &mut App) {
     if let Some(window) = window_with::<PreferencesWindow>(cx) {
         // This only fails if the window has just closed.
-        let _ = window.update(cx, |_, window, _| window.activate_window());
+        let _ = window.update(cx, |root, window, cx| {
+            let view = root.view().clone().downcast::<PreferencesWindow>();
+            if let (Ok(view), Some(transmitter)) = (view, transmitter) {
+                view.update(cx, |view, cx| view.show(transmitter, window, cx));
+            }
+            window.activate_window();
+        });
         return;
     }
     let title = format!("{APP_NAME} Settings");
-    let opening = open_window(Which::Preferences, &title, cx, PreferencesWindow::new);
+    let opening = open_window(Which::Preferences, &title, cx, |window, cx| {
+        let mut view = PreferencesWindow::new(window, cx);
+        if let Some(transmitter) = transmitter {
+            view.show(transmitter, window, cx);
+        }
+        view
+    });
     cx.spawn(async move |_| {
         if let Err(error) = opening.await {
             eprintln!("The window with the app's settings couldn't be opened: {error:#}");
