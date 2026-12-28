@@ -426,7 +426,7 @@ mod tests {
     use gpui::{VisualTestContext, point, size};
 
     use super::*;
-    use crate::log_view::tests::made_up_log;
+    use crate::log_view::{Paint, tests::made_up_log};
     use crate::session::Places;
 
     fn click(what: &'static str, cx: &mut VisualTestContext) {
@@ -506,6 +506,30 @@ mod tests {
         assert!(state(cx).3 - state(cx).2 < to - from);
         click("log-whole", cx);
         assert_eq!((state(cx).2, state(cx).3), (0., 99.));
+
+        // All lines are in one graph, until the person splits them.
+        assert!(cx.debug_bounds("log-graph-1").is_none());
+        click("log-split", cx);
+        assert!(cx.debug_bounds("log-graph-1").is_some());
+        let left = |cx: &mut VisualTestContext| cx.debug_bounds("log-graph-0").unwrap().left();
+        let with_axes = left(cx);
+        click("log-axes", cx);
+        cx.run_until_parked();
+        assert_eq!(left(cx), with_axes, "the flight mode's name is still there");
+        click("log-axes", cx);
+        click("log-split", cx);
+        assert!(left(cx) > with_axes);
+
+        // A colour can be chosen, also for the next log.
+        assert!(cx.debug_bounds("log-colour-1").is_some());
+        log.update(cx, |log, cx| log.choose_colour(1, 0x12_3456, cx));
+        cx.run_until_parked();
+        let paints = log.read_with(cx, |log, _| log.paints());
+        assert_eq!(paints[1], Paint::Chosen(0x12_3456));
+        let kept = fs::read_to_string(folder.join("logs.txt")).unwrap();
+        assert!(kept.starts_with("123456 "), "{kept}");
+        click("log-own-colours", cx);
+        assert_eq!(fs::read_to_string(folder.join("logs.txt")).unwrap(), "");
 
         click("log-highest-1", cx);
         assert_eq!(state(cx).1, 19);

@@ -3,144 +3,56 @@
 //! Shows one of the radio's log files: a list of everything in it, and graphs of
 //! what the person ticks there.
 
+mod colours;
+mod lines;
+
+use std::collections::HashMap;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, ContentMask, Context, FocusHandle, HitboxBehavior, Hsla, IntoElement,
+    App, Bounds, ContentMask, Context, Entity, FocusHandle, HitboxBehavior, Hsla, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    PathBuilder, Pixels, Render, ScrollEvent, SharedString, Styled, Window, canvas, div, fill,
-    point, prelude::*, px, relative, rgb, size, uniform_list,
+    PathBuilder, Pixels, Render, ScrollEvent, SharedString, Styled, Subscription, Window, canvas,
+    div, fill, point, prelude::*, px, relative, rgb, size, uniform_list,
 };
 use gpui_component::{
     ActiveTheme, Disableable, IconName, Selectable, Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
+    color_picker::{ColorPicker, ColorPickerState},
     h_flex,
     scroll::ScrollableElement,
     v_flex,
 };
 use tx_workshop_logs::{Column, Kind, Log, Scale, Value, duration_text, time_ticks};
 
-use crate::form::{hint, notice};
+pub use self::colours::Paint;
+use self::colours::{FIRST, readable};
+use self::lines::{Axis, Group, Looks, Shown};
+use crate::form::{colour_state, hint, notice, number_of};
+use crate::session::Places;
 
 const SIDE_WIDTH: Pixels = px(272.);
 const ROW: Pixels = px(26.);
 /// For the numbers of the axis, left of a graph.
 const AXIS: Pixels = px(64.);
+/// The same if there are more of them.
+const NARROW_AXIS: Pixels = px(54.);
+/// For the colours and the unit above each of them.
+const AXIS_HEAD: Pixels = px(24.);
 const GAP: Pixels = px(16.);
 const SMALLEST_GRAPH: Pixels = px(110.);
-/// More lines than this in one graph can't be told apart.
-const LINES: usize = 4;
+/// With all lines in it.
+const SMALLEST_ONLY_GRAPH: Pixels = px(260.);
 /// Text that changes, such as the flight mode, is above the graphs.
 const MOST_BANDS: usize = 3;
 /// A shorter time isn't shown larger.
 const SHORTEST: f64 = 1.;
 /// A press that moves less than this isn't meant to choose a range.
 const SMALLEST_RANGE: Pixels = px(5.);
-
-/// For the lines of a graph. Easy to tell apart, also for people who don't see
-/// all colours.
-const LIGHT: [u32; LINES] = [0x25_7de0, 0xf4_7230, 0x00_b894, 0xf2_a600];
-const DARK: [u32; LINES] = [0x33_8ced, 0xe7_6624, 0x00_a888, 0xd2_8e05];
-
-/// What a graph measures. Different ones are never in one graph.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Axis {
-    Unit(SharedString),
-    /// Up, middle and down.
-    Positions,
-    OnOff,
-}
-
-impl Axis {
-    fn of(column: &Column) -> Axis {
-        match column.kind() {
-            Kind::Switch => Axis::Positions,
-            Kind::Button | Kind::LogicalSwitch(_) => Axis::OnOff,
-            _ => Axis::Unit(column.unit().to_owned().into()),
-        }
-    }
-
-    /// Up is at the top of the graph, and has the lowest number.
-    fn is_flipped(&self) -> bool {
-        *self == Axis::Positions
-    }
-
-    /// The scale for lines with these lowest and highest values.
-    fn scale(&self, ends: Option<(f64, f64)>) -> Scale {
-        let fixed = |ticks: Vec<f64>| Scale {
-            low: ticks[0],
-            high: 1.,
-            ticks,
-            decimals: 0,
-        };
-        let (lowest, highest) = ends.unwrap_or((0., 1.));
-        match self {
-            Axis::Unit(_) => Scale::fit(lowest, highest, 4),
-            Axis::Positions => fixed(vec![-1., 0., 1.]),
-            // Some buttons are -1 when they are off.
-            Axis::OnOff => fixed(vec![lowest.min(0.), 1.]),
-        }
-    }
-}
-
-/// A line that the person ticked.
-#[derive(Clone, Debug, PartialEq)]
-struct Shown {
-    column: usize,
-    axis: Axis,
-    /// Its place among those with the same axis: which graph, and which colour.
-    /// It stays the same when others go.
-    slot: usize,
-}
-
-/// One graph, with its lines and their colours.
-#[derive(Clone, Debug, PartialEq)]
-struct Graph {
-    axis: Axis,
-    lines: Vec<(usize, usize)>,
-}
-
-fn tick(shown: &mut Vec<Shown>, log: &Log, column: usize) {
-    if let Some(index) = shown.iter().position(|shown| shown.column == column) {
-        shown.remove(index);
-        return;
-    }
-    let axis = Axis::of(&log.columns()[column]);
-    let is_used = |slot: usize| {
-        let mut others = shown.iter();
-        others.any(|other| other.axis == axis && other.slot == slot)
-    };
-    let slot = (0..).find(|slot| !is_used(*slot)).unwrap_or(0);
-    shown.push(Shown { column, axis, slot });
-}
-
-/// In the order in which the person ticked the first line of each.
-fn graphs(shown: &[Shown]) -> Vec<Graph> {
-    let mut graphs: Vec<(usize, Graph)> = Vec::new();
-    for Shown { column, axis, slot } in shown {
-        let line = (*column, slot % LINES);
-        let number = slot / LINES;
-        let is_it = |(n, graph): &&mut (usize, Graph)| *n == number && graph.axis == *axis;
-        match graphs.iter_mut().find(is_it) {
-            Some((_, graph)) => graph.lines.push(line),
-            None => graphs.push((
-                number,
-                Graph {
-                    axis: axis.clone(),
-                    lines: vec![line],
-                },
-            )),
-        }
-    }
-    let graphs = graphs.into_iter().map(|(_, mut graph)| {
-        graph.lines.sort_by_key(|(_, colour)| *colour);
-        graph
-    });
-    graphs.collect()
-}
 
 /// The seconds of a flight that are in view.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -259,6 +171,11 @@ type Band = (SharedString, Rc<[(f64, f64, SharedString)]>);
 pub struct LogView {
     log: Arc<Log>,
     shown: Vec<Shown>,
+    looks: Looks,
+    /// Where the app remembers the looks.
+    file: PathBuf,
+    /// For the colours of the lines, by their columns.
+    pickers: HashMap<usize, (Entity<ColorPickerState>, Subscription)>,
     part: usize,
     range: Stretch,
     /// The line that the values are from.
@@ -274,9 +191,11 @@ pub struct LogView {
 
 impl LogView {
     pub fn new(log: Arc<Log>, window: &mut Window, cx: &mut Context<Self>) -> LogView {
+        let file = cx.global::<Places>().logs.clone();
+        let looks = Looks::read(&file);
         let mut shown = Vec::new();
         for column in log.suggested() {
-            tick(&mut shown, &log, column);
+            looks.tick(&mut shown, &log, column);
         }
         let focus = cx.focus_handle();
         // For the arrow keys.
@@ -285,6 +204,9 @@ impl LogView {
             rows: rows(&log, false).into(),
             log,
             shown,
+            looks,
+            file,
+            pickers: HashMap::new(),
             part: 0,
             range: Stretch::whole(0.),
             row: 0,
@@ -302,6 +224,54 @@ impl LogView {
     pub fn state(&self) -> (usize, usize, f64, f64, usize) {
         let Stretch { from, to } = self.range;
         (self.part, self.row, from, to, self.shown.len())
+    }
+
+    #[cfg(test)]
+    pub fn paints(&self) -> Vec<Paint> {
+        self.shown.iter().map(|line| line.paint).collect()
+    }
+
+    fn change_looks(&mut self, change: impl FnOnce(&mut Looks), cx: &mut Context<Self>) {
+        change(&mut self.looks);
+        self.keep_looks(cx);
+    }
+
+    fn keep_looks(&self, cx: &mut Context<Self>) {
+        if let Err(error) = self.looks.write(&self.file) {
+            // The next log looks as before, and nothing is lost.
+            eprintln!("How to show logs couldn't be saved: {error}");
+        }
+        cx.notify();
+    }
+
+    pub fn choose_colour(&mut self, column: usize, colour: u32, cx: &mut Context<Self>) {
+        (self.looks).choose(&mut self.shown, &self.log, column, colour);
+        self.keep_looks(cx);
+    }
+
+    /// The pickers show the colours as they are now, which also depend on whether
+    /// the background is dark.
+    fn update_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = &self.shown;
+        (self.pickers).retain(|column, _| shown.iter().any(|line| line.column == *column));
+        for Shown { column, paint, .. } in self.shown.clone() {
+            let colour = line_colour(paint, cx);
+            let Some((picker, _)) = self.pickers.get(&column) else {
+                let pick =
+                    move |this: &mut Self, colour, _: &mut Window, cx: &mut Context<Self>| {
+                        this.choose_colour(column, colour, cx);
+                    };
+                let picker = colour_state(number_of(colour), window, cx, pick);
+                self.pickers.insert(column, picker);
+                continue;
+            };
+            let state = picker.read(cx);
+            // Not while the person is choosing.
+            let is_other = state.value().map(number_of) != Some(number_of(colour));
+            if is_other && !state.is_open() {
+                picker.update(cx, |state, cx| state.set_value(colour, window, cx));
+            }
+        }
     }
 
     fn length(&self) -> f64 {
@@ -486,7 +456,7 @@ impl LogView {
         let column = &self.log.columns()[index];
         let name = SharedString::from(column.name().to_owned());
         let shown = self.shown.iter().find(|shown| shown.column == index);
-        let colour = shown.map(|shown| line_colour(shown.slot % LINES, cx));
+        let colour = shown.map(|shown| line_colour(shown.paint, cx));
         let value = column.text(self.row).unwrap_or_else(|| "---".into());
         let label = match column.has_graph() {
             true => Checkbox::new(("log-column", index))
@@ -495,7 +465,7 @@ impl LogView {
                 .checked(shown.is_some())
                 .on_click(cx.listener(move |this, _: &bool, _, cx| {
                     let log = this.log.clone();
-                    tick(&mut this.shown, &log, index);
+                    this.looks.tick(&mut this.shown, &log, index);
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -583,6 +553,41 @@ impl LogView {
                         this.show_range(Stretch::whole(this.length()), cx);
                     })),
             );
+        let toggle = |id: &'static str, label: &'static str, on: bool| {
+            let toggle = Checkbox::new(id).small().label(label).checked(on);
+            (div().debug_selector(move || id.into()), toggle)
+        };
+        let (split, split_box) = toggle("log-split", "Split by unit", self.looks.is_split);
+        let (axes, axes_box) = toggle("log-axes", "Y axes", !self.looks.hides_axes);
+        let has_chosen = (self.shown.iter()).any(|line| matches!(line.paint, Paint::Chosen(_)));
+        let own_colours = has_chosen.then(|| {
+            Button::new("log-own-colours")
+                .xsmall()
+                .ghost()
+                .label("Automatic colours")
+                .debug_selector(|| "log-own-colours".into())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.looks.forget(&mut this.shown, &this.log);
+                    this.keep_looks(cx);
+                }))
+        });
+        let buttons = h_flex()
+            .flex_none()
+            .gap_3()
+            .children(own_colours)
+            .child(
+                split.child(split_box.on_click(cx.listener(|this, on: &bool, _, cx| {
+                    let on = *on;
+                    this.change_looks(|looks| looks.is_split = on, cx);
+                }))),
+            )
+            .child(
+                axes.child(axes_box.on_click(cx.listener(|this, on: &bool, _, cx| {
+                    let on = *on;
+                    this.change_looks(|looks| looks.hides_axes = !on, cx);
+                }))),
+            )
+            .child(buttons);
         h_flex()
             .flex_none()
             .items_start()
@@ -626,7 +631,7 @@ impl LogView {
     }
 
     /// The time below the graphs.
-    fn times(&self, ticks: &[(f64, String)], cx: &App) -> impl IntoElement + use<> {
+    fn times(&self, ticks: &[(f64, String)], left: Pixels, cx: &App) -> impl IntoElement + use<> {
         let labels = ticks.iter().map(|(at, text)| {
             let place = ((at - self.range.from) / self.range.length()) as f32;
             div()
@@ -643,7 +648,7 @@ impl LogView {
             .h(px(20.))
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .child(div().w(AXIS).flex_none())
+            .child(div().w(left).flex_none())
             .child(
                 div()
                     .relative()
@@ -653,7 +658,7 @@ impl LogView {
             )
     }
 
-    fn band(&self, (name, spans): &Band, cx: &App) -> impl IntoElement + use<> {
+    fn band(&self, (name, spans): &Band, left: Pixels, cx: &App) -> impl IntoElement + use<> {
         let Stretch { from, to } = self.range;
         let length = self.range.length();
         let border = cx.theme().border;
@@ -686,7 +691,7 @@ impl LogView {
             .text_xs()
             .child(
                 div()
-                    .w(AXIS)
+                    .w(left)
                     .flex_none()
                     .pr_2()
                     .text_right()
@@ -703,11 +708,23 @@ impl LogView {
     }
 
     /// The name of each line, and its lowest and highest value in view.
-    fn legend(&self, graph: &Graph, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let has_numbers = matches!(graph.axis, Axis::Unit(_));
+    fn legend(
+        &self,
+        graph: &[Group],
+        left: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let rows = self.rows_in_view();
-        let lines = graph.lines.iter().map(|(index, colour)| {
-            let (index, colour) = (*index, *colour);
+        let lines = graph.iter().flat_map(|group| {
+            let has_numbers = matches!(group.axis, Axis::Unit(_));
+            group
+                .lines
+                .iter()
+                .map(move |(index, _)| (*index, has_numbers))
+        });
+        let is_dark = usize::from(cx.theme().mode.is_dark());
+        let colours: Vec<Hsla> = FIRST.iter().map(|pair| rgb(pair[is_dark]).into()).collect();
+        let lines = lines.map(|(index, has_numbers)| {
             let column = &self.log.columns()[index];
             let summary = column.summary(rows.clone()).filter(|_| has_numbers);
             let end = |what: &'static str, (row, number): (usize, f64), cx: &mut Context<Self>| {
@@ -721,7 +738,16 @@ impl LogView {
             };
             let line = h_flex()
                 .gap_1p5()
-                .child(swatch(line_colour(colour, cx)))
+                .children(self.pickers.get(&index).map(|(picker, _)| {
+                    div()
+                        .debug_selector(move || format!("log-colour-{index}"))
+                        .child(
+                            ColorPicker::new(picker)
+                                .xsmall()
+                                .featured_colors(colours.clone())
+                                .accessibility_label(format!("Colour of {}", column.name())),
+                        )
+                }))
                 .child(
                     div()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -741,38 +767,45 @@ impl LogView {
             }
         });
         h_flex()
-            .pl(AXIS)
+            .pl(left)
             .flex_none()
             .flex_wrap()
             .gap_x_5()
+            .gap_y_1()
             .children(lines.collect::<Vec<_>>())
     }
 
-    fn graph(
-        &self,
-        number: usize,
-        graph: &Graph,
-        ticks: &Rc<[f64]>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    /// The lowest and highest value of these lines that are in view.
+    fn scale(&self, group: &Group) -> Scale {
         let rows = self.rows_in_view();
-        let ends = graph.lines.iter().filter_map(|(column, _)| {
+        let ends = group.lines.iter().filter_map(|(column, _)| {
             let summary = self.log.columns()[*column].summary(rows.clone())?;
             Some((summary.lowest.1, summary.highest.1))
         });
         let ends = ends.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
-        let scale = graph.axis.scale(ends);
-        let is_flipped = graph.axis.is_flipped();
+        group.axis.scale(ends)
+    }
+
+    /// The numbers left of a graph. With others next to it, it also has its unit
+    /// and the colours of its lines.
+    fn axis(&self, group: &Group, scale: &Scale, is_only: bool, cx: &App) -> gpui::Div {
         let height = scale.high - scale.low;
-        let column = &self.log.columns()[graph.lines[0].0];
+        let is_flipped = group.axis.is_flipped();
+        let column = &self.log.columns()[group.lines[0].0];
+        let colour = match group.lines[..] {
+            [(_, paint)] if !is_only => {
+                readable(line_colour(paint, cx), cx.theme().background, 4.5)
+            }
+            _ => cx.theme().muted_foreground,
+        };
         let labels = scale.ticks.iter().map(|at| {
             let up = ((at - scale.low) / height) as f32;
-            let text = match &graph.axis {
+            let text = match &group.axis {
                 Axis::Unit(unit) => {
                     let decimals = scale.decimals;
                     let number = format!("{at:.decimals$}");
                     // Only the highest one has the unit, as there's little room.
-                    match *at == scale.high && !unit.is_empty() {
+                    match is_only && *at == scale.high && !unit.is_empty() {
                         true if *unit == "%" => format!("{number}%"),
                         true => format!("{number} {unit}"),
                         false => number,
@@ -780,26 +813,98 @@ impl LogView {
                 }
                 _ => column.number_text(*at),
             };
-            div()
+            h_flex()
                 .absolute()
                 .top(relative(if is_flipped { up } else { 1. - up }))
                 .mt(px(-8.))
                 .right_0()
-                .pr_2()
+                .gap_1()
                 .whitespace_nowrap()
                 .child(text)
+                // Lines across the graph would only fit one of the axes.
+                .child(
+                    div()
+                        .w(px(4.))
+                        .h(px(1.))
+                        .when(!is_only, |mark| mark.bg(colour)),
+                )
         });
-        let labels: Vec<_> = labels.collect();
-        let lines = graph.lines.iter();
+        let area = div()
+            .relative()
+            .flex_1()
+            .when(!is_only, |area| area.border_r_1().border_color(colour))
+            .children(labels.collect::<Vec<_>>());
+        let head = (!is_only).then(|| {
+            let unit = match &group.axis {
+                Axis::Unit(unit) => unit.clone(),
+                _ => "".into(),
+            };
+            let marks = group.lines.iter().take(3).map(|(_, paint)| {
+                let mark = div().flex_none().w(px(6.)).h(px(4.)).rounded_sm();
+                mark.bg(line_colour(*paint, cx))
+            });
+            h_flex()
+                .h(AXIS_HEAD)
+                .flex_none()
+                .items_start()
+                .justify_end()
+                .gap_0p5()
+                .child(h_flex().h_4().gap_0p5().children(marks.collect::<Vec<_>>()))
+                .child(div().pl_0p5().truncate().child(unit))
+        });
+        v_flex()
+            .w(if is_only { AXIS } else { NARROW_AXIS })
+            .h_full()
+            .flex_none()
+            .text_color(colour)
+            .children(head)
+            .child(area)
+    }
+
+    fn graph(
+        &self,
+        number: usize,
+        graph: &[Group],
+        ticks: &Rc<[f64]>,
+        room: Room,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let scales: Vec<Scale> = graph.iter().map(|group| self.scale(group)).collect();
+        let is_only = graph.len() == 1;
+        let axes = graph.iter().zip(&scales).take(room.axes);
+        let axes = axes.map(|(group, scale)| self.axis(group, scale, is_only, cx));
+        // The first is next to the graph.
+        let axes: Vec<_> = axes.rev().collect();
+        // With many axes, the names of the lines need the room above those too.
+        let names_left = if is_only { room.left } else { px(0.) };
+        let has_heads = !is_only && room.axes > 0;
+        let hidden = (graph.len().saturating_sub(room.axes)).min(graph.len());
+        let more = (hidden > 0 && room.axes > 0).then(|| {
+            let axes = match hidden {
+                1 => "1 more y axis doesn't".to_owned(),
+                more => format!("{more} more y axes don't"),
+            };
+            hint(
+                format!("{axes} fit here. Make the window wider, or split the graph."),
+                cx,
+            )
+            .pl(names_left)
+        });
+        let lines = graph.iter().enumerate().flat_map(|(group, its)| {
+            let lines = its.lines.iter();
+            lines.map(move |(column, paint)| (*column, *paint, group))
+        });
         let plot = Plot {
             log: self.log.clone(),
             part: self.part,
             range: self.range,
             lines: lines
-                .map(|(column, colour)| (*column, line_colour(*colour, cx)))
+                .map(|(column, paint, group)| (column, line_colour(paint, cx), group))
                 .collect(),
-            scale,
-            is_flipped,
+            has_grid: is_only && room.axes > 0,
+            scales: (graph.iter().zip(scales))
+                .map(|(group, scale)| (scale, group.axis.is_flipped()))
+                .collect(),
             times: ticks.clone(),
             lost: self.lost.clone(),
             chosen: (self.drag.filter(|drag| drag.is_range)).map(|drag| (drag.from, drag.to)),
@@ -828,25 +933,28 @@ impl LogView {
         });
         v_flex()
             .flex_1()
-            .min_h(SMALLEST_GRAPH)
+            .min_h(room.height)
             .gap_1()
             .text_xs()
-            .child(self.legend(graph, cx))
+            .child(self.legend(graph, names_left, cx))
+            .children(more)
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
                     .child(
-                        div()
-                            .relative()
-                            .w(AXIS)
+                        // At the right, where the graph is.
+                        h_flex()
+                            .w(room.left)
+                            .h_full()
                             .flex_none()
-                            .text_color(cx.theme().muted_foreground)
-                            .children(labels),
+                            .justify_end()
+                            .children(axes),
                     )
                     .child(
                         div()
+                            .when(has_heads, |plot| plot.mt(AXIS_HEAD))
                             .debug_selector(move || format!("log-graph-{number}"))
                             .relative()
                             .flex_1()
@@ -953,9 +1061,12 @@ struct Plot {
     log: Arc<Log>,
     part: usize,
     range: Stretch,
-    lines: Vec<(usize, Hsla)>,
-    scale: Scale,
-    is_flipped: bool,
+    /// Each with its place in `scales`.
+    lines: Vec<(usize, Hsla, usize)>,
+    /// Whether each has its lowest number at the top.
+    scales: Vec<(Scale, bool)>,
+    /// Lines across, for the numbers of the only axis.
+    has_grid: bool,
     times: Rc<[f64]>,
     lost: Rc<[(f64, f64)]>,
     /// The seconds that the person drags over.
@@ -985,10 +1096,10 @@ impl Plot {
             let part = (seconds - self.range.from) / self.range.length();
             origin.x + room.width * part.clamp(-1., 2.) as f32
         };
-        let up = |value: f64| {
-            let part = ((value - self.scale.low) / (self.scale.high - self.scale.low)) as f32;
+        let up = |value: f64, (scale, is_flipped): &(Scale, bool)| {
+            let part = ((value - scale.low) / (scale.high - scale.low)) as f32;
             // Whole lines at the very edge stay in view.
-            let part = if self.is_flipped { part } else { 1. - part };
+            let part = if *is_flipped { part } else { 1. - part };
             origin.y + px(1.) + (room.height - px(2.)) * part
         };
         let mut area = |(from, to): (f64, f64), colour| {
@@ -1005,9 +1116,14 @@ impl Plot {
         if let Some(chosen) = self.chosen {
             area(chosen, self.shade);
         }
-        for value in &self.scale.ticks {
-            let line = Bounds::new(point(origin.x, up(*value)), size(room.width, px(1.)));
-            window.paint_quad(fill(line, self.grid));
+        if let ([scale], true) = (&self.scales[..], self.has_grid) {
+            for value in &scale.0.ticks {
+                let start = point(origin.x, up(*value, scale));
+                window.paint_quad(fill(
+                    Bounds::new(start, size(room.width, px(1.))),
+                    self.grid,
+                ));
+            }
         }
         for time in self.times.iter() {
             let line = Bounds::new(point(across(*time), origin.y), size(px(1.), room.height));
@@ -1015,16 +1131,17 @@ impl Plot {
         }
         let dots = f32::from(room.width * window.scale_factor()).ceil() as usize;
         let Stretch { from, to } = self.range;
-        for (column, colour) in &self.lines {
+        for (column, colour, scale) in &self.lines {
+            let scale = &self.scales[*scale];
             for line in self.log.trace(*column, self.part, from, to, dots) {
                 if let [(seconds, value)] = line[..] {
-                    let middle = point(across(seconds) - px(1.5), up(value) - px(1.5));
+                    let middle = point(across(seconds) - px(1.5), up(value, scale) - px(1.5));
                     window.paint_quad(fill(Bounds::new(middle, size(px(3.), px(3.))), *colour));
                     continue;
                 }
                 let mut path = PathBuilder::stroke(px(1.5));
                 for (index, (seconds, value)) in line.into_iter().enumerate() {
-                    let at = point(across(seconds), up(value));
+                    let at = point(across(seconds), up(value, scale));
                     match index {
                         0 => path.move_to(at),
                         _ => path.line_to(at),
@@ -1042,12 +1159,19 @@ impl Plot {
     }
 }
 
-fn line_colour(colour: usize, cx: &App) -> Hsla {
-    let colours = match cx.theme().mode.is_dark() {
-        true => DARK,
-        false => LIGHT,
-    };
-    rgb(colours[colour % LINES]).into()
+/// The room for the graphs.
+#[derive(Clone, Copy)]
+struct Room {
+    /// For the axes of each, and the names above them.
+    left: Pixels,
+    /// The most y axes that each has.
+    axes: usize,
+    /// The least of each.
+    height: Pixels,
+}
+
+fn line_colour(paint: Paint, cx: &App) -> Hsla {
+    paint.on(cx.theme().background, cx.theme().mode.is_dark())
 }
 
 fn swatch(colour: Hsla) -> impl IntoElement {
@@ -1061,19 +1185,40 @@ fn swatch(colour: Hsla) -> impl IntoElement {
 
 impl Render for LogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let graphs = graphs(&self.shown);
-        let room = window.viewport_size().width - SIDE_WIDTH - AXIS - GAP * 2.;
+        self.update_pickers(window, cx);
+        let graphs = self.looks.graphs(&self.shown);
+        let all = window.viewport_size().width - SIDE_WIDTH - GAP * 2.;
+        // The lines need at least half of it.
+        let axes = match self.looks.hides_axes {
+            true => 0,
+            false => ((all * 0.5) / NARROW_AXIS).max(1.) as usize,
+        };
+        let shown_axes = graphs.iter().map(Vec::len).max().unwrap_or(0).min(axes);
+        let left = match shown_axes {
+            0 if self.bands.is_empty() => px(0.),
+            0 | 1 => AXIS,
+            more => NARROW_AXIS * more as f32,
+        };
+        let height = match self.looks.is_split {
+            true => SMALLEST_GRAPH,
+            false => SMALLEST_ONLY_GRAPH,
+        };
+        let space = Room { left, axes, height };
+        let room = all - left;
         let most = (f32::from(room) / 90.).max(2.) as usize;
         let ticks = time_ticks(self.range.from, self.range.to, most);
         let places: Rc<[f64]> = ticks.iter().map(|(at, _)| *at).collect();
         let bands: Vec<_> = (self.bands.iter())
-            .map(|band| self.band(band, cx).into_any_element())
+            .map(|band| self.band(band, left, cx).into_any_element())
             .collect();
         let shown: Vec<_> = (graphs.iter().enumerate())
-            .map(|(number, graph)| self.graph(number, graph, &places, cx).into_any_element())
+            .map(|(number, graph)| {
+                self.graph(number, graph, &places, space, cx)
+                    .into_any_element()
+            })
             .collect();
         // They get higher in a large window, and scroll if there are many.
-        let least = (SMALLEST_GRAPH + px(12.)) * graphs.len() as f32;
+        let least = (height + px(12.)) * graphs.len() as f32;
         let content = match shown.is_empty() {
             true => hint("Tick something on the left to see its graph.", cx).into_any_element(),
             false => div()
@@ -1107,7 +1252,7 @@ impl Render for LogView {
                     .child(self.header(cx))
                     .children(bands)
                     .child(content)
-                    .child(self.times(&ticks, cx)),
+                    .child(self.times(&ticks, left, cx)),
             )
     }
 }
@@ -1148,38 +1293,9 @@ pub mod tests {
         text
     }
 
-    fn column(log: &Log, name: &str) -> usize {
+    pub fn column(log: &Log, name: &str) -> usize {
         let mut names = log.columns().iter();
         names.position(|column| column.name() == name).unwrap()
-    }
-
-    #[test]
-    fn puts_each_unit_in_its_own_graph() {
-        let log = Log::parse(made_up_log().as_bytes()).unwrap();
-        let mut shown = Vec::new();
-        for name in ["CH1", "RxBt", "CH2", "CH3", "TxBat", "CH4", "CH5", "SA"] {
-            tick(&mut shown, &log, column(&log, name));
-        }
-        let names = |graph: &Graph| {
-            let names = graph.lines.iter();
-            let names = names.map(|(index, colour)| (log.columns()[*index].name(), *colour));
-            names.collect::<Vec<_>>()
-        };
-        let all = graphs(&shown);
-        assert_eq!(all.len(), 4);
-        let channels = [("CH1", 0), ("CH2", 1), ("CH3", 2), ("CH4", 3)];
-        assert_eq!(names(&all[0]), channels);
-        assert_eq!(names(&all[1]), [("RxBt", 0), ("TxBat", 1)]);
-        // There is no room for a fifth line.
-        assert_eq!(names(&all[2]), [("CH5", 0)]);
-        assert_eq!(all[3].axis, Axis::Positions);
-
-        // The others keep their colours, and a new one takes the free one.
-        tick(&mut shown, &log, column(&log, "CH2"));
-        let left = [("CH1", 0), ("CH3", 2), ("CH4", 3)];
-        assert_eq!(names(&graphs(&shown)[0]), left);
-        tick(&mut shown, &log, column(&log, "CH6"));
-        assert_eq!(names(&graphs(&shown)[0])[1], ("CH6", 1));
     }
 
     #[test]

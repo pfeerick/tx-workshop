@@ -91,6 +91,8 @@ pub struct Places {
     pub report: PathBuf,
     /// Which sections of a page are open.
     pub sections: PathBuf,
+    /// How the person wants to see logs.
+    pub logs: PathBuf,
 }
 
 impl gpui::Global for Places {}
@@ -126,6 +128,7 @@ impl Places {
             zoom: data.join("zoom.txt"),
             sound: data.join("sound.txt"),
             sections: data.join("sections.txt"),
+            logs: data.join("logs.txt"),
             report: data.join("report.txt"),
             preferences: data.join("preferences.txt"),
         }
