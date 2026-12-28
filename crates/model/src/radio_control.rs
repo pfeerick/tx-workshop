@@ -25,6 +25,8 @@ pub enum RadioControl {
         value: String,
         max_bytes: usize,
     },
+    /// Any colour, as `0xRRGGBB`. `None` if the file has something else.
+    Colour(Option<u32>),
 }
 
 impl RadioControl {
@@ -39,6 +41,7 @@ impl RadioControl {
             }
             RadioControl::Number(number) => number.value.map(RadioValue::Number),
             RadioControl::Text { value, .. } => Some(RadioValue::Text(value.clone())),
+            RadioControl::Colour(colour) => colour.map(RadioValue::Colour),
         }
     }
 
@@ -68,6 +71,9 @@ impl RadioControl {
                 let error = "this can only have unaccented letters, digits and symbols, and no more \
                              than the radio has room for";
                 return check_name(text, *max_bytes, error);
+            }
+            (RadioControl::Colour(_), RadioValue::Colour(colour)) => {
+                (*colour <= 0xFF_FFFF, "there is no such colour")
             }
             _ => (false, "not a value for this setting"),
         };
@@ -150,6 +156,8 @@ pub enum RadioValue {
     Choice(String),
     Number(i32),
     Text(String),
+    /// As `0xRRGGBB`.
+    Colour(u32),
 }
 
 /// How a number in the file becomes the one on the radio's screens.

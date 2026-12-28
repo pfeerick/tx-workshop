@@ -106,8 +106,9 @@ pub struct Button {
     pub off_colour: Option<u32>,
 }
 
-const COLOURS: [&str; 2] = ["onColor", "offColor"];
-const PARTS: [&str; 3] = ["r", "g", "b"];
+pub(crate) const COLOURS: [&str; 2] = ["onColor", "offColor"];
+/// Below each colour, with a number up to 255.
+pub(crate) const PARTS: [&str; 3] = ["r", "g", "b"];
 
 /// The name in the file.
 fn entry(number: u8, switch: Option<SwitchLetter>) -> String {
