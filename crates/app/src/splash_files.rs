@@ -119,7 +119,7 @@ pub fn find_picture(path: &Path, format: Format) -> Result<Found, String> {
     Ok(Found::Other(Box::new(original), conversion))
 }
 
-fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     let data = fs::metadata(path)?;
     // Something else, such as a pipe, could take forever.
     if !data.is_file() {

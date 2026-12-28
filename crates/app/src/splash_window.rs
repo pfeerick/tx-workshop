@@ -29,6 +29,7 @@ use tx_workshop_splash::{
 
 use crate::app::{APP_NAME, Redo, Save, Undo, in_main_window, open_window, window_with};
 use crate::card_picture::for_screen;
+use crate::firmware_window;
 use crate::form::{conflict, hint, labelled};
 use crate::reports;
 use crate::splash_files::{Found, Opened, find_picture, write_file};
@@ -125,6 +126,8 @@ pub struct SplashWindow {
     /// Reads or writes a file.
     job: Option<Task<()>>,
     note: Option<SharedString>,
+    /// The new firmware that the note is about.
+    saved: Option<PathBuf>,
     error: Option<SharedString>,
     focus: FocusHandle,
     _place: Entity<Keeper>,
@@ -152,6 +155,7 @@ impl SplashWindow {
             drawn: None,
             job: None,
             note: None,
+            saved: None,
             error: None,
             focus,
             _place: cx.new(|cx| Keeper::new(Which::Splash, window, cx)),
@@ -253,6 +257,7 @@ impl SplashWindow {
         cx: &mut Context<Self>,
     ) {
         self.note = None;
+        self.saved = None;
         self.error = None;
         let work = cx.background_spawn(async move { work() });
         self.job = Some(cx.spawn(async move |this, cx| {
@@ -414,9 +419,10 @@ impl SplashWindow {
         let done = |this: &mut Self, written: Result<PathBuf, String>, _: &mut Context<Self>| {
             let file = written.map_err(|error| format!("The firmware wasn't saved: {error}"))?;
             this.keep(picture);
+            this.saved = Some(file.clone());
             Ok(Some(format!(
-                "Saved as {}. To put it on the radio, copy it to the FIRMWARE folder of its SD \
-                 card, and choose it in the menu of the radio's bootloader.",
+                "Saved as {}. To put it on the radio, connect the radio, or copy the file to the \
+                 FIRMWARE folder of its SD card and choose it in the menu of its bootloader.",
                 file.display()
             )))
         };
@@ -458,6 +464,7 @@ impl SplashWindow {
         if let Some(open) = self.open.as_mut().filter(|_| self.fitting.is_none()) {
             edit(&mut open.editor);
             self.note = None;
+            self.saved = None;
             cx.notify();
         }
     }
@@ -948,7 +955,23 @@ impl SplashWindow {
         let said = match (&self.job, &self.error, &self.note) {
             (Some(_), ..) => Spinner::new().into_any_element(),
             (None, Some(error), _) => conflict(error.clone(), cx).into_any_element(),
-            (None, None, Some(note)) => div().child(note.clone()).into_any_element(),
+            (None, None, Some(note)) => v_flex()
+                .gap_2()
+                .child(note.clone())
+                .children(self.saved.clone().map(|file| {
+                    h_flex().child(
+                        Button::new("write-to-radio")
+                            .small()
+                            .outline()
+                            .label("Write it to a connected radio…")
+                            .debug_selector(|| "write-to-radio".into())
+                            .on_click(move |_, _, cx| {
+                                let file = file.clone();
+                                cx.defer(move |cx| firmware_window::open_file(file, cx));
+                            }),
+                    )
+                }))
+                .into_any_element(),
             (None, None, None) => return None,
         };
         Some(

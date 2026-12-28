@@ -371,7 +371,7 @@ impl SimulatorsView {
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
                                     .when(is_busy, |status| status.child(Spinner::new().xsmall()))
-                                    .child(status),
+                                    .child(div().flex_1().min_w_0().child(status)),
                             )
                             .when(!is_tested, |names| {
                                 names.child(

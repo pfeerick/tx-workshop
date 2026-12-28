@@ -18,6 +18,8 @@ use gpui_component::{
 use tx_workshop_model::{RadioType, T15};
 use tx_workshop_packs::Kind;
 
+use crate::firmware_window;
+use crate::firmwares::{Firmwares, FirmwaresView};
 use crate::form::{conflict, hint};
 use crate::job::megabytes;
 use crate::packs::Packs;
@@ -33,10 +35,17 @@ pub enum Part {
     Cards,
     Voices,
     Themes,
+    Firmware,
 }
 
 impl Part {
-    const ALL: [Part; 4] = [Part::Simulators, Part::Cards, Part::Voices, Part::Themes];
+    const ALL: [Part; 5] = [
+        Part::Simulators,
+        Part::Cards,
+        Part::Voices,
+        Part::Themes,
+        Part::Firmware,
+    ];
 
     fn title(self) -> &'static str {
         match self {
@@ -44,6 +53,7 @@ impl Part {
             Part::Cards => "SD card packs",
             Part::Voices => "Voices",
             Part::Themes => "Themes",
+            Part::Firmware => "Firmware",
         }
     }
 }
@@ -164,14 +174,39 @@ impl Render for ThemesPage {
     }
 }
 
+/// The page for firmware.
+struct FirmwarePage(Entity<FirmwaresView>);
+
+impl Render for FirmwarePage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let to_radio = Button::new("firmware-to-radio")
+            .small()
+            .link()
+            .label("Put firmware on a radio")
+            .on_click(|_, _, cx| cx.defer(|cx| firmware_window::open(None, cx)));
+        let content = v_flex()
+            .gap_4()
+            .p_4()
+            .child(self.0.clone())
+            .child(h_flex().child(to_radio))
+            .child(hint(
+                "The copies that you saved of a radio's firmware aren't here. They are in the \
+                 Firmware window.",
+                cx,
+            ));
+        div().size_full().child(content).overflow_y_scrollbar()
+    }
+}
+
 pub struct DownloadsWindow {
     part: Part,
     simulators: Entity<Simulators>,
     packs: Entity<Packs>,
     themes: Entity<Themes>,
+    firmwares: Entity<Firmwares>,
     /// In the order of [`Part::ALL`].
-    pages: [AnyView; 4],
-    _changes: [Subscription; 3],
+    pages: [AnyView; 5],
+    _changes: [Subscription; 4],
     _place: Entity<Keeper>,
 }
 
@@ -194,14 +229,28 @@ impl DownloadsWindow {
         // Themes only change how colour screens look.
         let colour = if radio.has_colour_screen { radio } else { &T15 };
         let gallery = cx.new(|cx| ThemesPage::new(themes.clone(), colour, cx));
+        let firmwares = Firmwares::shared(cx);
+        let board = tx_workshop_firmware::Radio::for_board(radio.board);
+        let board = board.unwrap_or(&tx_workshop_firmware::Radio::ALL[0]);
+        let shown = firmwares.clone();
+        let firmware = cx.new(|cx| FirmwaresView::new(shown, board, true, window, cx));
+        let firmware = cx.new(|_| FirmwarePage(firmware));
         DownloadsWindow {
             part,
-            pages: [list.into(), cards.into(), voices.into(), gallery.into()],
+            pages: [
+                list.into(),
+                cards.into(),
+                voices.into(),
+                gallery.into(),
+                firmware.into(),
+            ],
             _changes: [
                 cx.observe(&simulators, |_, _, cx| cx.notify()),
                 cx.observe(&packs, |_, _, cx| cx.notify()),
                 cx.observe(&themes, |_, _, cx| cx.notify()),
+                cx.observe(&firmwares, |_, _, cx| cx.notify()),
             ],
+            firmwares,
             simulators,
             packs,
             themes,
@@ -221,6 +270,7 @@ impl DownloadsWindow {
             Part::Cards => self.packs.read(cx).size(Kind::Card),
             Part::Voices => self.packs.read(cx).size(Kind::Voice),
             Part::Themes => self.themes.read(cx).size(),
+            Part::Firmware => self.firmwares.read(cx).size(),
         }
     }
 
@@ -331,6 +381,7 @@ mod tests {
         let simulators = cx.update(|cx| cx.new(|cx| Simulators::new(cx)));
         let packs = cx.update(|cx| cx.new(|cx| Packs::new(cx)));
         seed_themes(&place.join("themes"));
+        crate::firmwares::tests::seed_firmware(&place.join("firmware"));
         let themes = cx.update(|cx| cx.new(Themes::new));
         let shown = packs.clone();
         let window = cx.add_window(|window, cx| {
@@ -368,6 +419,12 @@ mod tests {
         click("remove-themes", cx);
         assert!(cx.debug_bounds("gallery-0").is_none());
         assert!(cx.debug_bounds("remove-themes").is_none());
+
+        click("downloads-Firmware", cx);
+        assert!(cx.debug_bounds("use-firmware-0").is_none());
+        click("remove-firmware-0", cx);
+        assert!(cx.debug_bounds("firmware-0").is_none());
+        assert!(cx.debug_bounds("look-for-releases").is_some());
         let _ = std::fs::remove_dir_all(place);
     }
 }

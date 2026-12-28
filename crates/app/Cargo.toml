@@ -30,6 +30,7 @@ jiff.workspace = true
 tempfile = "3"
 
 [dev-dependencies]
+sha2 = "0.10"
 gpui = { workspace = true, features = ["test-support"] }
 wat = "1"
 zip = { version = "9", default-features = false }
