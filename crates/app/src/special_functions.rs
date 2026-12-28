@@ -5,9 +5,9 @@
 use std::rc::Rc;
 
 use tx_workshop_model::{
-    Action, Adjustment, CHANNELS, MAX_FILE_NAME_BYTES, MAX_HAPTIC_PATTERN, Model, Module, Part,
-    PlainAction, Reading, Repeat, ResetTarget, Sound, Source, SourceKind, SpecialFunction,
-    SpecialFunctionEdit, TrainerControl,
+    Action, Adjustment, CHANNELS, FileKind, MAX_HAPTIC_PATTERN, Model, Module, Part, PlainAction,
+    Reading, Repeat, ResetTarget, Sound, Source, SourceKind, SpecialFunction, SpecialFunctionEdit,
+    TrainerControl,
 };
 
 use crate::describe::buttons;
@@ -85,13 +85,11 @@ fn warnings(special: &SpecialFunction, document: &Document) -> Vec<String> {
              copy this model to a radio before you have changed or cleared it."
         ));
     }
-    if let Action::PlayTrack { file, .. }
-    | Action::PlayMusic { file }
-    | Action::RunScript { file, .. }
-    | Action::RunLights { file, .. } = action
-        && file.is_empty()
-    {
-        warnings.push("Type the name of a file.".into());
+    if let Some((kind, name)) = action.file() {
+        match name.is_empty() {
+            true => warnings.push("Choose a file.".into()),
+            false => warnings.extend(document.files().missing(kind, name)),
+        }
     }
     match (special.is_used(), special.switch.is_none()) {
         (true, true) => warnings.push(
@@ -316,8 +314,12 @@ fn form(document: &Document, number: u8) -> Layout {
 
     let mut notes = Vec::new();
     notes.extend(note(now).map(str::to_owned));
+    if let Some((kind, _)) = now.file() {
+        notes.extend(form::file_notes(document, kind));
+    }
     notes.extend(warnings(special, document));
     Layout {
+        picture: None,
         conflict: None,
         rows,
         notes,
@@ -349,11 +351,10 @@ fn note(action: &Action) -> Option<&'static str> {
             "This only works when the radio's key lock setting is on."
         }
         Action::PlayTrack { .. } | Action::PlayMusic { .. } => {
-            "The name of a .wav file in the folder of the radio's language, such as SOUNDS/en, \
-             without the .wav."
+            "The list has the .wav files in the folder of the radio's voice, such as SOUNDS/en."
         }
-        Action::RunScript { .. } => "The name of a script in SCRIPTS/FUNCTIONS.",
-        Action::RunLights { .. } => "The name of a script in SCRIPTS/RGBLED.",
+        Action::RunScript { .. } => "The list has the scripts in SCRIPTS/FUNCTIONS.",
+        Action::RunLights { .. } => "The list has the scripts in SCRIPTS/RGBLED.",
         Action::AdjustVariable { .. } => "The result stays within the variable's limits.",
         _ => return None,
     })
@@ -375,11 +376,16 @@ fn settings(document: &Document, now: &Action, set: Set) -> Vec<Control> {
         let set = set.clone();
         Control::source("Source", document, now, move |source| set(make(source)))
     };
-    let file = |now: &str, make: Box<dyn Fn(String) -> Action>| {
+    let file = |file: &str, make: Box<dyn Fn(String) -> Action>| {
         let set = set.clone();
-        Control::name("File", now, MAX_FILE_NAME_BYTES, move |name| {
-            set(make(name.trim().to_owned()))
-        })
+        let kind = now.file().map_or(FileKind::Track, |(kind, _)| kind);
+        const NONE: &str = "Choose a file";
+        let change = move |file| set(make(file));
+        let mut control = Control::file("File", document, kind, NONE, file, change);
+        if !file.is_empty() {
+            control.leave_out(NONE);
+        }
+        control
     };
     let script = |now: bool, make: Box<dyn Fn(bool) -> Action>| {
         let set = set.clone();
@@ -701,10 +707,35 @@ fn adjust(document: &Document, which: u8, now: &Adjustment, set: &Set) -> Vec<Co
 
 #[cfg(test)]
 mod tests {
-    use tx_workshop_model::RadioSettings;
+    use tx_workshop_model::{Card, RadioSettings};
 
     use super::*;
+    use crate::card_files::CardFiles;
     use crate::test_card::TestCard;
+
+    /// The card may not be the one that the model is for.
+    #[test]
+    fn a_file_stays_until_another_is_chosen() {
+        let card = TestCard::new();
+        for name in ["Hello.wav", "bye.wav", "gr\u{fc}n.wav", "a,b.wav"] {
+            let folder = card.folder.join("SOUNDS/en");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+        let open = Card::open(&card.folder).unwrap();
+        let settings = open.radio_settings().unwrap();
+        let mut document = Document::new(card.model(), &settings);
+        document.set_files(CardFiles::read(&open, &settings));
+        let names = |now| -> Vec<String> {
+            let choices = form::file_choices(&document, FileKind::Track, "None", now);
+            choices.into_iter().map(|choice| choice.value).collect()
+        };
+        assert_eq!(names(""), ["", "bye", "Hello"]);
+        assert_eq!(names("hello"), ["", "bye", "hello"]);
+        assert_eq!(names("gone"), ["", "gone", "bye", "Hello"]);
+        let notes = form::file_notes(&document, FileKind::Track);
+        assert!(notes[0].contains("a,b.wav and gr"), "{notes:?}");
+    }
 
     #[test]
     fn offers_what_the_radio_lists() {

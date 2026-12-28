@@ -1,60 +1,138 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a card has beside its models that a model's screens can show.
+//! What a card has beside its models that a model's screens can show. It is all
+//! read at once, away from the screens, because cards can be slow.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use tx_workshop_model::{Card, FileKind, RadioSettings, RadioType, ThemeColours, WidgetTypes};
+use tx_workshop_model::{
+    Card, FileKind, FileList, RadioSettings, RadioType, ThemeColours, WidgetSettingKind,
+    WidgetTypes,
+};
+
+const KINDS: [FileKind; 5] = [
+    FileKind::Track,
+    FileKind::FunctionScript,
+    FileKind::LightScript,
+    FileKind::TelemetryScript,
+    FileKind::Picture,
+];
 
 #[derive(Clone)]
 pub struct CardFiles {
-    folder: Option<PathBuf>,
     pub widgets: Arc<WidgetTypes>,
     pub theme: ThemeColours,
-    /// Those that a telemetry screen can have.
-    pub telemetry_scripts: Vec<String>,
+    /// The folder that the lists of tracks are for.
+    voice_folder: &'static str,
+    card: Option<PathBuf>,
+    /// One for each kind that could be read.
+    lists: Arc<Vec<(FileKind, FileList)>>,
+    /// The files in the folders that widgets name.
+    widget_files: Arc<BTreeMap<String, Vec<String>>>,
 }
 
 impl CardFiles {
+    /// Blocks while it reads the card.
     pub fn read(card: &Card, settings: &RadioSettings) -> CardFiles {
+        let widgets = card.widget_types(settings.hardware().radio);
+        let settings_of_widgets = widgets.all().iter().flat_map(|own| own.settings.iter());
+        let folders = settings_of_widgets
+            .flatten()
+            .filter_map(|own| match &own.kind {
+                WidgetSettingKind::File { folder } => Some(folder.clone()),
+                _ => None,
+            });
+        let widget_files = folders.map(|folder| {
+            let names = names_in(card.folder(), &folder);
+            (folder, names)
+        });
+        let lists = KINDS.into_iter();
+        let lists = lists.filter_map(|kind| Some((kind, card.file_list(kind, settings).ok()?)));
         CardFiles {
-            folder: Some(card.folder().to_owned()),
-            widgets: Arc::new(card.widget_types(settings.hardware().radio)),
+            widget_files: Arc::new(widget_files.collect()),
             theme: card.theme_colours(settings),
-            telemetry_scripts: (card.file_list(FileKind::TelemetryScript, settings))
-                .map_or_else(|_| Vec::new(), |scripts| scripts.names),
+            voice_folder: settings.voice_folder(),
+            card: Some(card.folder().to_owned()),
+            lists: Arc::new(lists.collect()),
+            widgets: Arc::new(widgets),
         }
     }
 
     /// What a radio has without a card.
     pub fn none(radio: &'static RadioType) -> CardFiles {
         CardFiles {
-            folder: None,
             widgets: Arc::new(WidgetTypes::built_in(radio)),
             theme: ThemeColours::default(),
-            telemetry_scripts: Vec::new(),
+            voice_folder: "",
+            card: None,
+            lists: Arc::default(),
+            widget_files: Arc::default(),
         }
     }
 
-    /// The names of the files in a folder of the card, such as `/IMAGES`.
-    pub fn names_in(&self, folder: &str) -> Vec<String> {
-        let Some(card) = &self.folder else {
-            return Vec::new();
-        };
-        // A script names the folder, so it must not lead out of the card.
-        let parts = Path::new(folder).components();
-        let parts = parts.filter(|part| matches!(part, Component::Normal(_)));
-        let files = fs::read_dir(card.join(parts.collect::<PathBuf>()));
-        let files = files.into_iter().flatten().flatten();
-        let files = files.filter(|file| file.path().is_file());
-        let names = files.filter_map(|file| file.file_name().into_string().ok());
-        // macOS adds files that start with a dot to SD cards.
-        let mut names: Vec<_> = names.filter(|name| !name.starts_with('.')).collect();
-        names.sort_by_cached_key(|name| name.to_ascii_lowercase());
-        names
+    /// Whether the radio with these settings looks for tracks somewhere else.
+    pub fn is_for_another_voice(&self, settings: &RadioSettings) -> bool {
+        self.card.is_some() && self.voice_folder != settings.voice_folder()
     }
+
+    /// The files to choose from, or `None` if the card couldn't be read.
+    pub fn list(&self, kind: FileKind) -> Option<&FileList> {
+        let mut lists = self.lists.iter();
+        lists.find(|(own, _)| *own == kind).map(|(_, list)| list)
+    }
+
+    /// Says so if the card doesn't have the file that a setting names.
+    pub fn missing(&self, kind: FileKind, name: &str) -> Option<String> {
+        let list = self.list(kind)?;
+        if name.is_empty() || list.find(name).is_some() {
+            return None;
+        }
+        let ending = match kind {
+            FileKind::Track => ".wav",
+            // A colour radio's setting has it already.
+            FileKind::Picture if name.contains('.') => "",
+            FileKind::Picture => ".bmp",
+            _ => ".lua",
+        };
+        Some(format!(
+            "The card has no {name}{ending} in {}.",
+            list.folder
+        ))
+    }
+
+    /// The model's picture, if the card has it.
+    pub fn picture(&self, name: &str) -> Option<PathBuf> {
+        let list = self.list(FileKind::Picture)?;
+        let name = list.find(name)?;
+        let file = match name.contains('.') {
+            true => name.to_owned(),
+            false => format!("{name}.bmp"),
+        };
+        Some(self.card.as_ref()?.join(&list.folder).join(file))
+    }
+
+    /// The names of the files in a folder that a widget's setting names, such as
+    /// `/IMAGES`.
+    pub fn widget_files(&self, folder: &str) -> &[String] {
+        self.widget_files.get(folder).map_or(&[], Vec::as_slice)
+    }
+}
+
+fn names_in(card: &Path, folder: &str) -> Vec<String> {
+    // A script names the folder, so it must not lead out of the card.
+    let parts = Path::new(folder).components();
+    let parts = parts.filter(|part| matches!(part, Component::Normal(_)));
+    let files = fs::read_dir(card.join(parts.collect::<PathBuf>()));
+    let files = files.into_iter().flatten().flatten();
+    let files = files.filter(|file| file.path().is_file());
+    let names = files.filter_map(|file| file.file_name().into_string().ok());
+    // macOS adds files that start with a dot to SD cards.
+    let mut names: Vec<_> = names.filter(|name| !name.starts_with('.')).collect();
+    names.sort_by_cached_key(|name| name.to_ascii_lowercase());
+    names
 }
 
 #[cfg(test)]
@@ -70,11 +148,31 @@ mod tests {
         for name in ["b.png", "A.png", "._b.png"] {
             fs::write(images.join(name), "").unwrap();
         }
-        let card = Card::open(&card.folder).unwrap();
-        let files = CardFiles::read(&card, &card.radio_settings().unwrap());
-        assert_eq!(files.names_in("/IMAGES"), ["A.png", "b.png"]);
-        assert_eq!(files.names_in("/RADIO/../IMAGES").len(), 0);
-        assert_eq!(files.names_in("/../IMAGES"), ["A.png", "b.png"]);
-        assert_eq!(files.names_in("/NONE").len(), 0);
+        let names = |folder| names_in(&card.folder, folder);
+        assert_eq!(names("/IMAGES"), ["A.png", "b.png"]);
+        assert_eq!(names("/RADIO/../IMAGES").len(), 0);
+        assert_eq!(names("/../IMAGES"), ["A.png", "b.png"]);
+        assert_eq!(names("/NONE").len(), 0);
+    }
+
+    #[test]
+    fn says_what_the_card_lacks() {
+        let card = TestCard::new();
+        let folder = card.folder.join("SOUNDS/en");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("Hello.WAV"), "").unwrap();
+        fs::create_dir_all(card.folder.join("IMAGES")).unwrap();
+        fs::write(card.folder.join("IMAGES/Jet.png"), "").unwrap();
+        let open = Card::open(&card.folder).unwrap();
+        let files = CardFiles::read(&open, &open.radio_settings().unwrap());
+        assert_eq!(files.missing(FileKind::Track, ""), None);
+        assert_eq!(files.missing(FileKind::Track, "hello"), None);
+        let missing = files.missing(FileKind::Track, "bye").unwrap();
+        assert_eq!(missing, "The card has no bye.wav in SOUNDS/en.");
+        assert!(files.picture("jet.png").unwrap().is_file());
+        assert_eq!(files.picture("plane.png"), None);
+        // Without a card, there is nothing to say.
+        let none = CardFiles::none(open.radio_settings().unwrap().hardware().radio);
+        assert_eq!(none.missing(FileKind::Track, "bye"), None);
     }
 }

@@ -3,8 +3,8 @@
 //! The Telemetry screens page of the radios without colour.
 
 use tx_workshop_model::{
-    Model, Part, Source, TELEMETRY_LINES, TelemetryBar, TelemetryScreen, TelemetryScreenEdit,
-    TelemetryScreenKind,
+    FileKind, Model, Part, Source, TELEMETRY_LINES, TelemetryBar, TelemetryScreen,
+    TelemetryScreenEdit, TelemetryScreenKind,
 };
 
 use crate::describe::telemetry_screens::{contents, kind_name, summaries};
@@ -38,12 +38,10 @@ const BARS: [[&str; 3]; TELEMETRY_LINES] = [
 ];
 
 fn warnings(screen: &TelemetryScreen, document: &Document) -> Vec<String> {
-    let scripts = &document.files().telemetry_scripts;
     match screen {
-        TelemetryScreen::Script(file)
-            if !file.is_empty() && !scripts.iter().any(|own| own.eq_ignore_ascii_case(file)) =>
-        {
-            vec![format!("The card has no {file}.lua in SCRIPTS/TELEMETRY.")]
+        TelemetryScreen::Script(file) => {
+            let missing = document.files().missing(FileKind::TelemetryScript, file);
+            missing.into_iter().collect()
         }
         TelemetryScreen::Unknown => {
             vec!["The app doesn't know this type of screen, and neither does the radio.".into()]
@@ -120,18 +118,16 @@ fn form(document: &Document, number: u8) -> Layout {
             );
         }
         TelemetryScreen::Script(file) => {
-            let scripts = document.files().telemetry_scripts.iter();
-            let mut scripts: Vec<_> = scripts
-                .map(|name| Choice::new(name.clone(), name.clone()))
-                .collect();
-            if scripts.is_empty() {
-                notes.push("The card has no scripts in SCRIPTS/TELEMETRY.".into());
-            }
-            scripts.insert(0, Choice::new("---", String::new()));
-            let scripts = form::with_current(scripts, file.clone(), || file.clone());
-            rows[0].push(Control::choose("Script", scripts, file, move |file| {
-                set(TelemetryScreenEdit::Script(file))
-            }));
+            let kind = FileKind::TelemetryScript;
+            notes.extend(form::file_notes(document, kind));
+            rows[0].push(Control::file(
+                "Script",
+                document,
+                kind,
+                "---",
+                file,
+                move |file| set(TelemetryScreenEdit::Script(file)),
+            ));
         }
         _ => {}
     }
@@ -211,6 +207,7 @@ mod tests {
     use tx_workshop_model::Card;
 
     use super::*;
+    use crate::card_files::CardFiles;
     use crate::test_card::TestCard;
 
     #[test]
@@ -223,7 +220,9 @@ mod tests {
                        file: \"gps\"\n";
         card.write(&format!("{}{screens}", card.read()));
         let settings = Card::open(&card.folder).unwrap().radio_settings().unwrap();
-        let document = Document::new(card.model(), &settings);
+        let mut document = Document::new(card.model(), &settings);
+        let open = Card::open(&card.folder).unwrap();
+        document.set_files(CardFiles::read(&open, &settings));
         let texts: Vec<_> = rows(&document).into_iter().map(|row| row.summary).collect();
         assert_eq!(
             texts,

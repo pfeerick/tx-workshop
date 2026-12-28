@@ -20,8 +20,8 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{
-    Amount, CURVES, CustomCurve, FLIGHT_MODES, MAX_NAME_BYTES, Model, PartProblem, RadioType,
-    Source, SourceKind, SourceNames, Switch, SwitchKind,
+    Amount, CURVES, CustomCurve, FLIGHT_MODES, FileKind, MAX_NAME_BYTES, Model, PartProblem,
+    RadioType, Source, SourceKind, SourceNames, Switch, SwitchKind,
 };
 use tx_workshop_model::{LabelLanguage, MAX_LABEL_BYTES};
 
@@ -101,6 +101,60 @@ pub fn with_current<T: PartialEq>(
         choices.insert(0, Choice::new(label(), current));
     }
     choices
+}
+
+/// A list of the card's files. `none` is what having no file is called. The
+/// current one is always there.
+pub fn file_choices(
+    document: &Document,
+    kind: FileKind,
+    none: &'static str,
+    now: &str,
+) -> Vec<Choice<String>> {
+    let files = document.files().list(kind);
+    let names = files.into_iter().flat_map(|list| list.names.iter());
+    let mut choices = vec![Choice::new(none, String::new())];
+    choices.extend(names.map(|name| match name.eq_ignore_ascii_case(now) {
+        // It is the same file, so the setting can stay as it is written.
+        true => Choice::new(now.to_owned(), now.to_owned()),
+        false => Choice::new(name.clone(), name.clone()),
+    }));
+    if !choices.iter().any(|choice| choice.value == now) {
+        choices.insert(1, Choice::new(now.to_owned(), now.to_owned()));
+    }
+    choices
+}
+
+/// What a person can miss in a list of files, and why.
+pub fn file_notes(document: &Document, kind: FileKind) -> Vec<String> {
+    const MOST: usize = 5;
+    let Some(list) = document.files().list(kind) else {
+        return vec!["The app couldn't read the card's list of files.".into()];
+    };
+    let mut notes = Vec::new();
+    if list.names.is_empty() {
+        notes.push(format!(
+            "The card has no files for this in {}.",
+            list.folder
+        ));
+    }
+    if !list.left_out.is_empty() {
+        let mut names: Vec<_> = list.left_out.iter().take(MOST).cloned().collect();
+        let others = list.left_out.len() - names.len();
+        if others > 0 {
+            names.push(format!("{others} more"));
+        }
+        let comma = match kind {
+            FileKind::Track | FileKind::FunctionScript | FileKind::LightScript => " or a comma",
+            _ => "",
+        };
+        notes.push(format!(
+            "Not in the list: {}. The radio can't use a name that is too long, or that has \
+             accented letters{comma}. Give the file another name first.",
+            crate::parts::joined(&names)
+        ));
+    }
+    notes
 }
 
 pub fn source_choices(document: &Document) -> Vec<Choice<SourceKind>> {

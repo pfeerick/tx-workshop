@@ -20,7 +20,10 @@ pub struct GlobalFunctions {
 }
 
 fn copy_of(radio: &RadioDocument) -> Document {
-    Document::of_global_functions(radio.file().global_functions_as_model(), radio.settings())
+    let model = radio.file().global_functions_as_model();
+    let mut document = Document::of_global_functions(model, radio.settings());
+    document.set_files(radio.files().clone());
+    document
 }
 
 /// Makes the radio's functions the same as these.
@@ -95,10 +98,14 @@ impl GlobalFunctions {
     }
 
     fn follow_radio(&mut self, cx: &mut Context<Self>) {
-        let settings = self.radio.read(cx).settings().clone();
+        let radio = self.radio.read(cx);
+        let (settings, files) = (radio.settings().clone(), radio.files().clone());
         if self.is_same(cx) {
             // The names or the switches may be different.
-            (self.document).update(cx, |document, _| document.set_radio(&settings));
+            (self.document).update(cx, |document, _| {
+                document.set_radio(&settings);
+                document.set_files(files);
+            });
             self.table.update(cx, |_, cx| cx.notify());
             return;
         }

@@ -324,7 +324,7 @@ where
             vec![Control::name(title, &text, MAX_WIDGET_TEXT_BYTES, set).medium()]
         }
         (WidgetSettingKind::File { folder }, WidgetValue::Text(file)) => {
-            let names = document.files().names_in(folder).into_iter();
+            let names = document.files().widget_files(folder).iter().cloned();
             let names = names.filter(|name| form::name(name, MAX_WIDGET_TEXT_BYTES).is_ok());
             let mut choices = vec![Choice::new("---", String::new())];
             choices.extend(names.map(|name| Choice::new(name.clone(), name)));

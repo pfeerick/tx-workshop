@@ -6,12 +6,13 @@
 //! what the model holds now. So after every choice the form is made again.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, Focusable, HitboxBehavior, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render,
-    SharedString, Styled, Subscription, Window, canvas, div, prelude::*, px, rgb,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels,
+    Render, SharedString, Styled, Subscription, Window, canvas, div, img, prelude::*, px, rgb,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Sizable,
@@ -23,7 +24,9 @@ use gpui_component::{
     select::{Select, SelectEvent},
     v_flex,
 };
-use tx_workshop_model::{CustomCurve, Error, Model, Source, SourceKind, Switch, SwitchKind};
+use tx_workshop_model::{
+    CustomCurve, Error, FileKind, Model, Source, SourceKind, Switch, SwitchKind,
+};
 
 use crate::curve_drawing;
 use crate::document::{Document, Typing};
@@ -62,6 +65,8 @@ pub struct Layout {
     pub conflict: Option<String>,
     pub buttons: Vec<Action>,
     pub drawing: Option<Drawing>,
+    /// A picture from the card, at the end of the form.
+    pub picture: Option<PathBuf>,
 }
 
 /// A drawing of a curve, whose points can be dragged.
@@ -295,6 +300,22 @@ impl Control {
             check: None,
         };
         Control::new(title, kind)
+    }
+
+    /// A list of the card's files. `none` is what having no file is called.
+    pub fn file<C>(
+        title: &'static str,
+        document: &Document,
+        kind: FileKind,
+        none: &'static str,
+        now: &str,
+        change: impl Fn(String) -> C + 'static,
+    ) -> Control
+    where
+        C: FnOnce(&mut Model) -> Result<(), Error> + 'static,
+    {
+        let choices = form::file_choices(document, kind, none, now);
+        Control::choose(title, choices, &now.to_owned(), change)
     }
 
     pub fn check<C>(
@@ -1024,13 +1045,28 @@ impl Render for EntryForm {
             })
             .children(errors);
         let drawing = (self.layout.drawing.as_ref()).map(|drawing| self.drawing(drawing, cx));
+        let picture = self.layout.picture.clone().map(|file| {
+            img(file)
+                .debug_selector(|| "picture".into())
+                .w(px(192.))
+                .h(px(114.))
+                .flex_none()
+                .object_fit(ObjectFit::Contain)
+                .with_fallback(|| {
+                    div()
+                        .text_xs()
+                        .child("The app can't show this picture.")
+                        .into_any_element()
+                })
+        });
         form::body(cx)
             .child(
                 h_flex()
                     .items_start()
                     .gap_6()
                     .child(controls.flex_1().min_w_0())
-                    .children(drawing),
+                    .children(drawing)
+                    .children(picture),
             )
             .when(!self.alone || !buttons.is_empty(), |body| {
                 let done = (!self.alone).then(|| {
@@ -1147,6 +1183,18 @@ mod tests {
             "mt12",
             "x9d+2019",
         ];
+        for file in [
+            "SOUNDS/en/hello.wav",
+            "SCRIPTS/FUNCTIONS/lamp.lua",
+            "SCRIPTS/RGBLED/lights.lua",
+            "SCRIPTS/TELEMETRY/gps.lua",
+            "IMAGES/jet.png",
+            "IMAGES/jet.bmp",
+        ] {
+            let file = card.folder.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
         for board in BOARDS {
             let radio = card.folder.join("RADIO/radio.yml");
             std::fs::write(radio, format!("board: {board}\n")).unwrap();

@@ -325,6 +325,8 @@ pub struct MainWindow {
     side_scroll: ScrollHandle,
     simulator: Entity<SimulatorPanel>,
     simulator_shown: bool,
+    /// Reads the tracks of another voice.
+    voice_files: Option<gpui::Task<()>>,
     /// The simulator's own window, while it has one.
     simulator_window: Option<WindowHandle<Root>>,
     _place: Entity<Keeper>,
@@ -388,6 +390,7 @@ impl MainWindow {
             side_scroll: ScrollHandle::new(),
             simulator,
             simulator_shown: false,
+            voice_files: None,
             simulator_window: None,
             _place: cx.new(|cx| Keeper::new(Which::Main, window, cx)),
             simulators,
@@ -1150,6 +1153,10 @@ impl MainWindow {
         if !has_screen(contents.settings.hardware().radio, self.screen) {
             self.screen = Screen::Setup;
         }
+        radio.update(cx, |radio, cx| {
+            radio.set_files(files.clone());
+            cx.notify();
+        });
         let settings = radio.read(cx).settings().clone();
         let model = contents.model.map_err(|error| sentence(&error));
         self.open = Some(Open {
@@ -1259,6 +1266,10 @@ impl MainWindow {
         open.models = contents.models.clone();
         open.selected = contents.settings.selected_model().map(str::to_owned);
         labels::still_there(&mut self.ticked_labels, &open.models);
+        open.radio.update(cx, |radio, cx| {
+            radio.set_files(contents.files.clone());
+            cx.notify();
+        });
         if let Ok(model) = &open.model {
             // The form shows them the next time it opens.
             let labels = open.models.list.labels.clone();
@@ -1328,7 +1339,38 @@ impl MainWindow {
                 cx.notify();
             });
         }
+        self.follow_voice(cx);
         cx.notify();
+    }
+
+    /// Reads the list of tracks again if the radio's voice is another one now.
+    fn follow_voice(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let radio = open.radio.read(cx);
+        if !radio.files().is_for_another_voice(radio.settings()) {
+            self.voice_files = None;
+            return;
+        }
+        let (card, settings) = (open.card.clone(), radio.settings().clone());
+        let read = cx.background_spawn(async move { CardFiles::read(&card, &settings) });
+        // A newer change replaces this task.
+        self.voice_files = Some(cx.spawn(async move |this, cx| {
+            let files = read.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(open) = &this.open else { return };
+                if let Ok(model) = &open.model {
+                    let files = files.clone();
+                    (model.document).update(cx, |document, cx| {
+                        document.set_files(files);
+                        cx.notify();
+                    });
+                }
+                open.radio.update(cx, |radio, cx| {
+                    radio.set_files(files);
+                    cx.notify();
+                });
+            });
+        }));
     }
 
     /// Whether a form holds something that isn't valid. If so, shows it and says

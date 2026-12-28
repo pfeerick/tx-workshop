@@ -6,8 +6,8 @@
 use std::rc::Rc;
 
 use tx_workshop_model::{
-    Model, ModelSetup, Part, SetupEdit, SourceKind, Stick, StickFilter, TrimDisplay, TrimStep,
-    label_fits, throttle_source_choices,
+    FileKind, Model, ModelSetup, Part, SetupEdit, SourceKind, Stick, StickFilter, TrimDisplay,
+    TrimStep, label_fits, throttle_source_choices,
 };
 
 use crate::describe::Described;
@@ -94,9 +94,25 @@ fn general(document: &Document) -> Layout {
         radio.model_name_bytes,
         move |name| set(SetupEdit::Name(name)),
     );
+    let mut first = vec![name.medium()];
+    let mut picture_notes = Vec::new();
+    let mut picture = None;
+    if radio.has_model_pictures() {
+        let kind = FileKind::Picture;
+        let own = &model.setup.picture;
+        let change = move |picture| set(SetupEdit::Picture(picture));
+        first.push(Control::file(
+            "Picture", document, kind, "None", own, change,
+        ));
+        picture_notes = form::file_notes(document, kind);
+        picture_notes.extend(document.files().missing(kind, own));
+        picture = document.files().picture(own);
+    }
     if !radio.has_labels() {
         return Layout {
-            rows: vec![vec![name.medium()]],
+            rows: vec![first],
+            notes: picture_notes,
+            picture,
             ..Layout::default()
         };
     }
@@ -118,7 +134,7 @@ fn general(document: &Document) -> Layout {
     });
     let ticks: Vec<_> = ticks.collect();
     let is_full = ticks.iter().any(|tick| tick.disabled);
-    let mut rows = vec![vec![name.medium()]];
+    let mut rows = vec![first];
     if !ticks.is_empty() {
         rows.push(vec![Control::ticks("Labels", ticks, move |label, on| {
             set(SetupEdit::Label(label.to_owned(), on))
@@ -138,9 +154,11 @@ fn general(document: &Document) -> Layout {
     if is_full {
         notes.push("A model has no room for more labels, or not for ones that long.".into());
     }
+    notes.extend(picture_notes);
     Layout {
         rows,
         notes,
+        picture,
         ..Layout::default()
     }
 }

@@ -3,6 +3,7 @@
 //! The radio's own settings as they are in the app, with changes that aren't on
 //! the card.
 
+use crate::card_files::CardFiles;
 use tx_workshop_model::{Error, RadioChange, RadioFile, RadioSettings, RadioValue};
 
 pub struct RadioDocument {
@@ -13,12 +14,16 @@ pub struct RadioDocument {
     file: RadioFile,
     /// What `file` says.
     settings: RadioSettings,
+    /// The rest of the card.
+    files: CardFiles,
 }
 
 impl RadioDocument {
     pub fn new(file: RadioFile) -> RadioDocument {
+        let settings = file.settings();
         RadioDocument {
-            settings: file.settings(),
+            files: CardFiles::none(settings.hardware().radio),
+            settings,
             on_card: file.clone(),
             newer: None,
             file,
@@ -31,6 +36,14 @@ impl RadioDocument {
 
     pub fn settings(&self) -> &RadioSettings {
         &self.settings
+    }
+
+    pub fn files(&self) -> &CardFiles {
+        &self.files
+    }
+
+    pub fn set_files(&mut self, files: CardFiles) {
+        self.files = files;
     }
 
     /// The file as the card has it now.

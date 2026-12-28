@@ -155,6 +155,7 @@ fn form(document: &Document, number: u8) -> Layout {
             "The values are stored with the flight modes, which can't be edited: {problem}."
         ));
         return Layout {
+            picture: None,
             conflict: None,
             rows,
             notes,
@@ -221,6 +222,7 @@ fn form(document: &Document, number: u8) -> Layout {
         ),
     ];
     Layout {
+        picture: None,
         conflict: None,
         rows,
         notes,
