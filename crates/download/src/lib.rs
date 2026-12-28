@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Downloads a file, without a user interface. Only the addresses that the
+//! Downloads a file or a part of one, without a user interface. Only the addresses that the
 //! callers give are opened, and only when a person asked for it.
 
-use std::io::{Read, Write};
-use std::ops::ControlFlow;
-use std::sync::Arc;
+use std::io::{ErrorKind, Read, Write};
+use std::ops::{ControlFlow, Range};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use ureq::ResponseExt;
@@ -14,6 +14,8 @@ use ureq::http::{HeaderMap, StatusCode, header};
 /// A server that sends nothing for this long is given up on. A slow one isn't.
 const SILENCE_LIMIT: Duration = Duration::from_secs(30);
 const PIECE: usize = 64 * 1024;
+/// How many connections to one server stay open for the next download.
+const OPEN_CONNECTIONS: usize = 6;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -26,6 +28,8 @@ pub enum Error {
     TooLarge,
     #[error("the download stopped after {received} of {expected} bytes")]
     Incomplete { received: u64, expected: u64 },
+    #[error("the server doesn't send parts of the file")]
+    NoParts,
     #[error("{0}")]
     Http(#[from] ureq::Error),
     /// Reading from the server or writing the file failed.
@@ -64,6 +68,22 @@ pub struct Received {
     pub redirects: Vec<String>,
 }
 
+/// A part of a file, and what the server said about the file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Part {
+    pub bytes: Vec<u8>,
+    /// How many bytes the whole file has.
+    pub length: u64,
+    /// The server's name for this version of the file. Parts with different ones
+    /// don't belong together.
+    pub tag: Option<String>,
+    /// When the file was last changed, in the server's words.
+    pub changed: Option<String>,
+    /// Where the part came from after redirects. This saves asking for more parts
+    /// in a roundabout way, but it can stop working after a while.
+    pub address: String,
+}
+
 /// Gets a file and writes it to `to`, or returns `None` if it is still the one
 /// that [`Request::unless_tag`] names. Blocks, and calls `progress` before it
 /// starts and then often; to cancel, return `Break` from it. It isn't called while
@@ -74,7 +94,7 @@ pub fn fetch(
     to: &mut dyn Write,
     progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
 ) -> Result<Option<Received>, Error> {
-    fetch_from(request, to, progress, true)
+    fetch_with(&AGENT, request, to, progress)
 }
 
 /// A `progress` for [`fetch`] that only asks whether the file is still the same,
@@ -88,12 +108,70 @@ pub fn only_ask() -> impl FnMut(Progress) -> ControlFlow<()> {
     }
 }
 
-fn fetch_from(
-    request: &Request,
-    to: &mut dyn Write,
+/// Gets the bytes of a file in `range`, or fewer if the file ends before. The
+/// range can't be empty. Otherwise the same as [`fetch`]. Several threads can get
+/// parts at the same time.
+pub fn fetch_part(
+    address: &str,
+    range: Range<u64>,
     progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
-    https_only: bool,
-) -> Result<Option<Received>, Error> {
+) -> Result<Part, Error> {
+    fetch_part_with(&AGENT, address, range, progress)
+}
+
+/// Keeps connections open for a moment, because opening one takes longer than
+/// getting a small file.
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| agent(true));
+
+fn fetch_part_with(
+    agent: &ureq::Agent,
+    address: &str,
+    range: Range<u64>,
+    progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
+) -> Result<Part, Error> {
+    let last = range.end.saturating_sub(1);
+    let wanted = format!("bytes={}-{last}", range.start);
+    let mut response = call(agent, address, Some((header::RANGE, &wanted)), progress)?;
+    let headers = response.headers();
+    // Such as `bytes 0-99/1234`.
+    let sent = text(headers, header::CONTENT_RANGE);
+    let (sent, length) = (sent.as_deref())
+        .and_then(|sent| sent.strip_prefix("bytes ")?.split_once('/'))
+        .ok_or(Error::NoParts)?;
+    let length: u64 = length.parse().map_err(|_| Error::NoParts)?;
+    let last = last.min(length.saturating_sub(1));
+    if last < range.start
+        || response.status() != StatusCode::PARTIAL_CONTENT
+        || sent != format!("{}-{last}", range.start)
+    {
+        return Err(Error::NoParts);
+    }
+    let mut part = Part {
+        bytes: Vec::new(),
+        length,
+        tag: text(headers, header::ETAG),
+        changed: text(headers, header::LAST_MODIFIED),
+        address: response.get_uri().to_string(),
+    };
+    let expected = last + 1 - range.start;
+    let mut body = response.body_mut().as_reader();
+    receive(
+        &mut body,
+        Some(expected),
+        expected,
+        &mut part.bytes,
+        progress,
+    )?;
+    Ok(part)
+}
+
+/// Asks for a file, and says that nothing is there yet.
+fn call(
+    agent: &ureq::Agent,
+    address: &str,
+    header: Option<(header::HeaderName, &str)>,
+    progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
+) -> Result<ureq::http::Response<ureq::Body>, Error> {
     let start = Progress {
         received: 0,
         expected: None,
@@ -101,16 +179,42 @@ fn fetch_from(
     if progress(start).is_break() {
         return Err(Error::Cancelled);
     }
-    let mut call = agent(https_only).get(request.address);
-    if let Some(tag) = request.unless_tag {
-        call = call.header(header::IF_NONE_MATCH, tag);
-    }
-    let mut response = match call.call() {
-        Err(ureq::Error::StatusCode(404)) => {
-            return Err(Error::NotThere(request.address.to_owned()));
+    let ask = || {
+        let mut call = agent.get(address);
+        if let Some((name, value)) = header.clone() {
+            call = call.header(name, value);
         }
-        response => response?,
+        call.call()
     };
+    let response = match ask() {
+        // The server may close a kept connection just when it is used again.
+        Err(ureq::Error::Io(e)) if is_closed(&e) => ask(),
+        response => response,
+    };
+    match response {
+        Err(ureq::Error::StatusCode(404)) => Err(Error::NotThere(address.to_owned())),
+        response => Ok(response?),
+    }
+}
+
+fn is_closed(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::UnexpectedEof
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+    )
+}
+
+fn fetch_with(
+    agent: &ureq::Agent,
+    request: &Request,
+    to: &mut dyn Write,
+    progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
+) -> Result<Option<Received>, Error> {
+    let tag = request.unless_tag.map(|tag| (header::IF_NONE_MATCH, tag));
+    let mut response = call(agent, request.address, tag, progress)?;
     if response.status() == StatusCode::NOT_MODIFIED {
         return Ok(None);
     }
@@ -121,19 +225,29 @@ fn fetch_from(
         return Err(Error::TooLarge);
     }
     let history = response.get_redirect_history().unwrap_or_default();
-    let mut received = Received {
+    let received = Received {
         bytes: 0,
         tag: text(headers, header::ETAG),
         changed: text(headers, header::LAST_MODIFIED),
         redirects: history.iter().skip(1).map(|uri| uri.to_string()).collect(),
     };
     let mut body = response.body_mut().as_reader();
+    let bytes = receive(&mut body, expected, request.limit, to, progress)?;
+    Ok(Some(Received { bytes, ..received }))
+}
+
+/// Writes what the server sends to `to`. Returns how many bytes that were.
+fn receive(
+    body: &mut dyn Read,
+    expected: Option<u64>,
+    limit: u64,
+    to: &mut dyn Write,
+    progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
+) -> Result<u64, Error> {
+    let mut received = 0;
     let mut piece = vec![0; PIECE];
     loop {
-        let so_far = Progress {
-            received: received.bytes,
-            expected,
-        };
+        let so_far = Progress { received, expected };
         if progress(so_far).is_break() {
             return Err(Error::Cancelled);
         }
@@ -141,18 +255,15 @@ fn fetch_from(
         if length == 0 {
             break;
         }
-        received.bytes += length as u64;
-        if received.bytes > request.limit {
+        received += length as u64;
+        if received > limit {
             return Err(Error::TooLarge);
         }
         to.write_all(&piece[..length])?;
     }
     match expected {
-        Some(expected) if expected != received.bytes => Err(Error::Incomplete {
-            received: received.bytes,
-            expected,
-        }),
-        _ => Ok(Some(received)),
+        Some(expected) if expected != received => Err(Error::Incomplete { received, expected }),
+        _ => Ok(received),
     }
 }
 
@@ -166,6 +277,7 @@ fn agent(https_only: bool) -> ureq::Agent {
         .timeout_connect(Some(SILENCE_LIMIT))
         .timeout_per_read(Some(SILENCE_LIMIT))
         .save_redirect_history(true)
+        .max_idle_connections_per_host(OPEN_CONNECTIONS)
         // Nothing here names the person or their computer.
         .user_agent("tx-workshop")
         .tls_config(
@@ -222,12 +334,8 @@ mod tests {
             unless_tag: tag,
         };
         let mut bytes = Vec::new();
-        let result = fetch_from(
-            &request,
-            &mut bytes,
-            &mut |_| ControlFlow::Continue(()),
-            false,
-        );
+        let mut go_on = |_| ControlFlow::Continue(());
+        let result = fetch_with(&agent(false), &request, &mut bytes, &mut go_on);
         (result, bytes)
     }
 
@@ -275,7 +383,7 @@ mod tests {
             unless_tag: Some("\"old\""),
         };
         let mut bytes = Vec::new();
-        let result = fetch_from(&request, &mut bytes, &mut only_ask(), false);
+        let result = fetch_with(&agent(false), &request, &mut bytes, &mut only_ask());
         assert!(matches!(result, Err(Error::Cancelled)) && bytes.is_empty());
         // The server was asked.
         assert_eq!(requests.join().unwrap().len(), 1);
@@ -303,6 +411,90 @@ mod tests {
     }
 
     #[test]
+    fn gets_a_part_of_a_file() {
+        let moved = "HTTP/1.1 302 Found\r\nLocation: HOST/v1/file\r\nContent-Length: 0\r\n\
+                     Connection: close\r\n\r\n";
+        let part = |range: &str, bytes: &str| {
+            format!(
+                "HTTP/1.1 206 Partial Content\r\nETag: \"one\"\r\nContent-Range: {range}\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{bytes}",
+                bytes.len()
+            )
+        };
+        let (address, requests) = server(vec![
+            moved.into(),
+            part("bytes 2-3/9", "ll"),
+            part("bytes 7-8/9", "ld"),
+            // These all are something else than the part.
+            HELLO.into(),
+            part("bytes 0-3/9", "hell"),
+            part("bytes 2-3/*", "ll"),
+            part("bytes 2-1/2", ""),
+            part("bytes 2-3/9", "l"),
+        ]);
+        let get = |range| {
+            let mut go_on = |_| ControlFlow::Continue(());
+            fetch_part_with(&agent(false), &address, range, &mut go_on)
+        };
+        let expected = Part {
+            bytes: b"ll".into(),
+            length: 9,
+            tag: Some("\"one\"".into()),
+            changed: None,
+            address: format!("{address}/v1/file"),
+        };
+        assert_eq!(get(2..4).unwrap(), expected);
+        // The file ends before.
+        assert_eq!(get(7..20).unwrap().bytes, b"ld");
+        for _ in 0..4 {
+            assert!(matches!(get(2..4), Err(Error::NoParts)));
+        }
+        assert!(matches!(get(2..4), Err(Error::Incomplete { .. })));
+        let requests = requests.join().unwrap();
+        assert!(
+            requests[..2]
+                .iter()
+                .all(|request| request.contains("range: bytes=2-3"))
+        );
+        assert!(requests[2].contains("range: bytes=7-19"));
+    }
+
+    #[test]
+    fn asks_again_if_a_kept_connection_ends() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let read = |stream: &std::net::TcpStream| {
+                let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let lines = lines.map(Result::unwrap);
+                lines.take_while(|line| !line.is_empty()).count()
+            };
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(read(&stream) > 0);
+                let answer = HELLO.replace("Connection: close\r\n", "");
+                stream.write_all(answer.as_bytes()).unwrap();
+                // Ends with the next question, without an answer to it.
+                read(&stream);
+            }
+        });
+        let agent = agent(false);
+        let request = Request {
+            address: &address,
+            limit: 5,
+            unless_tag: None,
+        };
+        for _ in 0..2 {
+            let mut bytes = Vec::new();
+            let mut go_on = |_| ControlFlow::Continue(());
+            fetch_with(&agent, &request, &mut bytes, &mut go_on).unwrap();
+            assert_eq!(bytes, b"hello");
+        }
+        drop(agent);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn can_be_cancelled_and_refuses_plain_http() {
         let (address, requests) = server(vec![HELLO.into()]);
         let request = Request {
@@ -322,7 +514,7 @@ mod tests {
                     ControlFlow::Continue(())
                 }
             };
-            let result = fetch_from(&request, &mut bytes, &mut stop, false);
+            let result = fetch_with(&agent(false), &request, &mut bytes, &mut stop);
             assert!(matches!(result, Err(Error::Cancelled)) && bytes.is_empty());
         }
         assert_eq!(requests.join().unwrap().len(), 1);
