@@ -1164,7 +1164,7 @@ impl MainWindow {
             models: contents.models,
             selected: contents.settings.selected_model().map(str::to_owned),
             chosen: contents.chosen,
-            settings_page: cx.new(|cx| SectionPage::of_radio(&radio, saving.clone(), cx)),
+            settings_page: cx.new(|cx| SectionPage::of_radio(&radio, saving.clone(), window, cx)),
             list_settings: cx
                 .new(|cx| RadioGroup::new(radio.clone(), "Manage models", cx).only_editable()),
             _radio_observer: cx.observe_in(&radio, window, |this, _, window, cx| {
@@ -3465,6 +3465,34 @@ pub(crate) mod tests {
         cx.simulate_prompt_answer("Change");
         cx.run_until_parked();
         assert!(names(cx).starts_with("General ("), "{}", names(cx));
+
+        // A search shows only what it finds, without opening it for good.
+        let field = page.read_with(cx, |page, _| page.search_field().unwrap());
+        let search = |text: &'static str, cx: &mut VisualTestContext| {
+            field.update_in(cx, |field, window, cx| {
+                field.set_value("", window, cx);
+                field.focus(window, cx);
+            });
+            cx.simulate_input(text);
+            cx.run_until_parked();
+        };
+        search("sound volume", cx);
+        assert!(cx.debug_bounds("radio-speakerVolume").is_some());
+        assert!(cx.debug_bounds("section-General").is_none());
+        search("nothing like this", cx);
+        assert!(cx.debug_bounds("section-Sound").is_none());
+        assert!(cx.debug_bounds("nothing-found").is_some());
+        search("global", cx);
+        assert!(cx.debug_bounds("section-Global functions").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("section-General").is_some());
+        assert!(cx.debug_bounds("radio-speakerVolume").is_none());
+        // The list at the side leaves the search.
+        search("volume", cx);
+        click("jump-General", cx);
+        assert!(cx.debug_bounds("section-General").is_some());
+        assert!(field.read_with(cx, |field, _| field.value().is_empty()));
 
         // The table of global functions is there, though the card has none.
         page.update_in(cx, |page, window, cx| {

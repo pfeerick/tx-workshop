@@ -35,6 +35,7 @@ pub struct RadioGroup {
     title: &'static str,
     /// Whether settings that can't be changed are left out.
     only_editable: bool,
+    search: Search,
     fields: BTreeMap<Path, Field>,
     _observer: Subscription,
 }
@@ -183,7 +184,46 @@ pub fn summary(settings: &[Setting]) -> String {
     parts.join(if is_simple { ", " } else { "; " })
 }
 
+/// What a person looks for among the settings.
+#[derive(Clone, Default, PartialEq)]
+pub struct Search(Vec<String>);
+
+impl Search {
+    pub fn new(text: &str) -> Search {
+        Search(text.split_whitespace().map(str::to_lowercase).collect())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Takes away the words that `name` has.
+    pub fn without(&self, name: &str) -> Search {
+        let name = name.to_lowercase();
+        let rest = self.0.iter().filter(|word| !name.contains(*word));
+        Search(rest.cloned().collect())
+    }
+
+    /// Whether the names of a setting, or of one inside it, have every word.
+    fn finds(&self, setting: &Setting) -> bool {
+        let rest = self.without(&setting.label);
+        rest.is_empty() || setting.children.iter().any(|child| rest.finds(child))
+    }
+
+    pub fn finds_any(&self, settings: &[Setting]) -> bool {
+        self.is_empty() || settings.iter().any(|setting| self.finds(setting))
+    }
+}
+
 impl RadioGroup {
+    /// Shows only the settings that it finds.
+    pub fn search(&mut self, search: Search, cx: &mut Context<Self>) {
+        if self.search != search {
+            self.search = search;
+            cx.notify();
+        }
+    }
+
     pub fn new(
         radio: Entity<RadioDocument>,
         title: &'static str,
@@ -194,6 +234,7 @@ impl RadioGroup {
             radio,
             title,
             only_editable: false,
+            search: Search::default(),
             fields: BTreeMap::new(),
             _observer: observer,
         }
@@ -630,6 +671,7 @@ impl Render for RadioGroup {
         if self.only_editable {
             settings.retain(has_control);
         }
+        settings.retain(|setting| self.search.finds(setting));
         let mut rows = Vec::new();
         for setting in &settings {
             self.prepare(setting, window, cx);
@@ -670,6 +712,32 @@ mod tests {
                 "SA: Type 3POS; SF: Type Toggle, Name Trn"
             ]
         );
+    }
+
+    #[test]
+    fn finds_settings() {
+        let text = b"speakerVolume: 9\nbeepVolume: 1\nswitchConfig:\n  SA:\n    type: 3POS\n    \
+                     name: Gear\n  SF:\n    type: TOGGLE\n    name: Trn\n";
+        let settings = RadioSettings::from_bytes(text);
+        let found = |text| {
+            let search = Search::new(text);
+            let settings = settings.groups().iter().flat_map(|group| &group.settings);
+            let found = settings.filter(|setting| search.finds(setting));
+            found.map(|setting| &*setting.label).collect::<Vec<_>>()
+        };
+        assert_eq!(found("VOLUME"), ["Volume", "Beep volume"]);
+        assert_eq!(found(" volume  be"), ["Beep volume"]);
+        assert_eq!(found("type"), ["SA", "SF"]);
+        assert_eq!(found("sf type"), ["SF"]);
+        // Only names count.
+        assert_eq!(found("gear"), [""; 0]);
+        assert_eq!(found("").len(), 4);
+        assert!(
+            !Search::new("switches sa")
+                .without("Switches")
+                .finds_any(&[])
+        );
+        assert!(Search::new("switches").without("Switches").finds_any(&[]));
     }
 
     #[test]
