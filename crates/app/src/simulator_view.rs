@@ -3,10 +3,10 @@
 //! Draws the simulator panel.
 
 use gpui::{
-    AnyElement, App, Axis, Bounds, Context, Div, HitboxBehavior, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Render, Role, ScrollEvent, SharedString, Size, Stateful, Styled, Window, black, canvas, div,
-    img, prelude::*, px, relative, rgb, size, white,
+    AnyElement, App, Axis, Context, Div, HitboxBehavior, Hsla, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Role,
+    ScrollEvent, SharedString, Size, Stateful, Styled, Window, black, canvas, div, img, prelude::*,
+    px, relative, rgb, size, white,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, Selectable, Sizable,
@@ -24,6 +24,7 @@ use tx_workshop_simulator::{Analog, Key, LiveButton, Position, fixed_position, p
 
 use crate::describe::buttons;
 use crate::form;
+use crate::knob::KNOB;
 use crate::packs::language_name;
 use crate::radio_document;
 use crate::simulator_panel::{Drag, Holder, PanelEvent, Press, SimulatorPanel, Sync};
@@ -48,10 +49,6 @@ const PAD: Pixels = px(116.);
 /// A line that can have a small button.
 const NOTE: Pixels = px(22.);
 const HANDLE: Pixels = px(18.);
-/// Knobs and sliders.
-const MOST_BETWEEN_STICKS: usize = 4;
-/// The same if there are buttons too.
-const MOST_BESIDE_BUTTONS: usize = 2;
 /// Of a stick with its trim and captions.
 const STICK_HEIGHT: Pixels = px(186.);
 /// Between a stick and its trims.
@@ -61,8 +58,10 @@ const ROOM_BETWEEN_STICKS: Pixels = px(496.);
 /// On both sides of the panel.
 const PADDING: Pixels = px(16.);
 const SMALLEST_BUTTON: f32 = 40.;
-/// Two buttons next to each other, which is enough for knobs too.
-const ROOM_FOR_KNOBS: Pixels = px(2. * SMALLEST_BUTTON + 4.);
+/// Between buttons, or knobs.
+const SMALL_GAP: f32 = 4.;
+/// Two buttons or knobs next to each other.
+const ROOM_FOR_KNOBS: Pixels = px(2. * SMALLEST_BUTTON + SMALL_GAP);
 /// What a knob with six fixed positions takes, and what holds the sticks.
 const ROOM_FOR_POSITIONS: Pixels = px(150.);
 const ROOM_FOR_HOLD: Pixels = px(110.);
@@ -133,6 +132,15 @@ impl Between {
             centre: if are_upright { rest } else { all },
         }
     }
+}
+
+fn is_round(kind: KnobType) -> bool {
+    matches!(kind, KnobType::Knob | KnobType::KnobWithCentre)
+}
+
+fn knob_row(knobs: Vec<AnyElement>) -> Option<impl IntoElement> {
+    let row = h_flex().flex_wrap().justify_around().gap(px(SMALL_GAP));
+    (!knobs.is_empty()).then(|| row.children(knobs))
 }
 
 impl Render for SimulatorPanel {
@@ -962,10 +970,11 @@ impl SimulatorPanel {
                         .into_any_element()
                 })
                 .collect();
-            sliders.extend(self.knobs(|_| true, cx));
+            sliders.extend(self.knobs(|kind| !is_round(kind), cx));
             return v_flex()
                 .gap_3()
                 .child(grid(sliders))
+                .children(knob_row(self.knobs(is_round, cx)))
                 .children(self.other_trims(cx))
                 .children(self.custom_buttons(3, cx))
                 .child(hold);
@@ -991,22 +1000,25 @@ impl SimulatorPanel {
         let [left, mut right] = upright;
         // Those that are nearest to the stick come first.
         right.reverse();
-        let is_other = |kind| !(are_upright && is_slider(kind));
         // More would make the space between the sticks much taller than they are.
-        let most_knobs = match has_buttons {
-            true => MOST_BESIDE_BUTTONS,
-            false => MOST_BETWEEN_STICKS,
+        let rows = match (has_buttons, has_room) {
+            (true, true) => 1.,
+            (true, false) => 0.,
+            (false, _) => 2.,
         };
-        let has_room_for = |kind| kind != KnobType::SixPositions || centre >= ROOM_FOR_POSITIONS;
-        let fit = self.knobs_that(|kind| is_other(kind) && has_room_for(kind));
-        let has_place = has_room && centre >= ROOM_FOR_KNOBS;
-        let (knobs, below) = match has_place && fit.count() <= most_knobs {
-            true => (
-                self.knobs(|kind| is_other(kind) && has_room_for(kind), cx),
-                self.knobs(|kind| is_other(kind) && !has_room_for(kind), cx),
-            ),
-            false => (Vec::new(), self.knobs(is_other, cx)),
+        let in_a_row = ((centre + px(SMALL_GAP)) / (KNOB + px(SMALL_GAP))).floor();
+        let knobs = self.knobs(is_round, cx);
+        let (knobs, knobs_below) = match knobs.len() as f32 <= in_a_row.max(0.) * rows {
+            true => (knobs, Vec::new()),
+            false => (Vec::new(), knobs),
         };
+        // One with six positions is wide.
+        let has_place = !has_buttons && centre >= ROOM_FOR_POSITIONS;
+        let is_between = |kind| has_place && kind == KnobType::SixPositions;
+        let positions = self.knobs(is_between, cx);
+        let is_below =
+            |kind| !(is_round(kind) || is_between(kind) || are_upright && is_slider(kind));
+        let below = self.knobs(is_below, cx);
         let columns = match (has_room, centre >= px(3. * SMALLEST_BUTTON) + px(8.)) {
             (true, true) => 3,
             (true, false) => 2,
@@ -1033,7 +1045,8 @@ impl SimulatorPanel {
                     .flex_1()
                     .min_w_0()
                     .gap_3()
-                    .children(knobs)
+                    .children(knob_row(knobs))
+                    .children(positions)
                     .children(buttons)
                     .children(hold_between)
             }))
@@ -1048,6 +1061,7 @@ impl SimulatorPanel {
             .gap_3()
             .child(sticks)
             .children(self.other_trims(cx))
+            .children(knob_row(knobs_below))
             .when(!below.is_empty(), |all| all.child(grid(below)))
             .children(hold_below)
     }
@@ -1071,6 +1085,7 @@ impl SimulatorPanel {
         let knobs = self.knobs_that(is_wanted).map(|(knob, name)| {
             match self.hardware.knob_type(knob.into()) {
                 KnobType::SixPositions => self.fixed_positions(name, knob, cx).into_any_element(),
+                kind if is_round(kind) => self.knob(name, Analog::Knob(knob), cx),
                 _ => self.slider(name, Analog::Knob(knob), cx).into_any_element(),
             }
         });
@@ -1295,12 +1310,8 @@ impl SimulatorPanel {
 
     /// Covers its parent and follows the mouse from a press on it until the
     /// release, also outside it.
-    fn drag_area(&self, what: Drag, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn drag_area(&self, what: Drag, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let panel = cx.entity();
-        let part = |position: gpui::Point<Pixels>, bounds: Bounds<Pixels>| {
-            let from = position - bounds.origin;
-            (from.x / bounds.size.width, from.y / bounds.size.height)
-        };
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
@@ -1311,8 +1322,7 @@ impl SimulatorPanel {
                             && event.button == MouseButton::Left
                             && hitbox.is_hovered(window)
                         {
-                            let (x, y) = part(event.position, bounds);
-                            panel.update(cx, |this, cx| this.drag_to(what, x, y, cx));
+                            panel.update(cx, |this, cx| this.begin_drag(what, bounds, event, cx));
                         }
                     }
                 });
@@ -1320,11 +1330,10 @@ impl SimulatorPanel {
                     let panel = panel.clone();
                     move |event: &MouseMoveEvent, phase, _, cx| {
                         if phase.capture() && panel.read(cx).is_dragging(what) {
-                            let (x, y) = part(event.position, bounds);
                             panel.update(cx, |this, cx| {
                                 // The release can happen outside the window.
                                 if event.pressed_button == Some(MouseButton::Left) {
-                                    this.drag_to(what, x, y, cx);
+                                    this.drag_on(what, bounds, event.position, cx);
                                 } else {
                                     this.end_drag(cx);
                                 }

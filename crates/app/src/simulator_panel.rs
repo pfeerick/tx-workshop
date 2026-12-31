@@ -9,8 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, RenderImage, ScrollHandle,
-    SharedString, Subscription, Task, WeakEntity, Window, prelude::*,
+    App, AsyncApp, Bounds, Context, Entity, EventEmitter, FocusHandle, MouseDownEvent, Pixels,
+    Point, RenderImage, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
+    prelude::*,
 };
 use gpui_component::slider::{SliderEvent, SliderState};
 use tx_workshop_etx::EtxFile;
@@ -78,6 +79,23 @@ pub enum Sync {
     NotEditable,
 }
 
+/// A press on a knob. Places are in parts of the knob's size.
+#[derive(Clone, Copy, Default)]
+struct Grab {
+    from: (f32, f32),
+    /// Where the mouse was when it last turned the knob.
+    at: (f32, f32),
+    /// Whether it was more than a click.
+    has_turned: bool,
+}
+
+/// How far the mouse turns a knob if it moves by the knob's size.
+const KNOB_SPEED: f32 = 2048. / 3.;
+/// How near its middle a knob clicks.
+const CLICK: f32 = 40.;
+/// How far a mouse can move during a click, in parts of the knob's size.
+const JITTER: f32 = 0.06;
+
 /// A control that the mouse is moving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drag {
@@ -88,6 +106,8 @@ pub enum Drag {
     Slider(Analog),
     /// One that goes up and down.
     Upright(Analog),
+    /// A round knob, which turns by how far the mouse moves.
+    Turn(Analog),
 }
 
 impl Drag {
@@ -96,7 +116,7 @@ impl Drag {
             Drag::Screen => Vec::new(),
             Drag::LeftStick => vec![Analog::LeftStickAcross, Analog::LeftStickUp],
             Drag::RightStick => vec![Analog::RightStickAcross, Analog::RightStickUp],
-            Drag::Slider(input) | Drag::Upright(input) => vec![input],
+            Drag::Slider(input) | Drag::Upright(input) | Drag::Turn(input) => vec![input],
         }
     }
 }
@@ -172,6 +192,16 @@ pub struct SimulatorPanel {
     /// The switches that are held down, and since when.
     held_down: HashMap<SwitchLetter, (Holder, Instant)>,
     drag: Option<Drag>,
+    /// Where the control was when the drag began. A note that appears above it can
+    /// push it down.
+    dragged_in: Bounds<Pixels>,
+    /// The last press on a knob.
+    grab: Grab,
+    /// The knob that was turned last, and where it would be if it didn't click in
+    /// its middle.
+    turned: Option<(Analog, f32)>,
+    /// The knob that the person moved the mouse to.
+    pub(crate) pointed_at: Option<Analog>,
     /// When the finger went down on the radio's screen.
     touched: Option<Instant>,
     pressed: HashMap<Press, (Holder, Instant)>,
@@ -286,6 +316,10 @@ impl SimulatorPanel {
             held: HashSet::new(),
             held_down: HashMap::new(),
             drag: None,
+            dragged_in: Bounds::default(),
+            grab: Grab::default(),
+            turned: None,
+            pointed_at: None,
             touched: None,
             pressed: HashMap::new(),
             scrolled: 0.,
@@ -1213,10 +1247,66 @@ impl SimulatorPanel {
         self.drag == Some(what)
     }
 
+    /// The mouse went down on a control.
+    pub(crate) fn begin_drag(
+        &mut self,
+        what: Drag,
+        bounds: Bounds<Pixels>,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.dragged_in = bounds;
+        let (x, y) = part(event.position, bounds);
+        let Drag::Turn(input) = what else {
+            return self.drag_to(what, x, y, cx);
+        };
+        let grab = Grab {
+            from: (x, y),
+            at: (x, y),
+            has_turned: false,
+        };
+        let last = std::mem::replace(&mut self.grab, grab);
+        // Some systems also count two quick pulls as a double click.
+        if event.click_count == 2 && !last.has_turned {
+            self.turned = None;
+            self.set_analog(input, 0);
+            self.leave(vec![input]);
+        } else {
+            self.drag = Some(what);
+        }
+        cx.notify();
+    }
+
+    /// The mouse moved while it was down. `bounds` is where the control is now.
+    pub(crate) fn drag_on(
+        &mut self,
+        what: Drag,
+        bounds: Bounds<Pixels>,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let bounds = match what {
+            Drag::Screen => bounds,
+            // It would jump if it was pushed down meanwhile.
+            _ => self.dragged_in,
+        };
+        let (x, y) = part(position, bounds);
+        self.drag_to(what, x, y, cx);
+    }
+
     /// Moves a control to a place in its area. `x` goes from 0 on the left to 1
     /// on the right, and `y` from 0 at the top to 1 at the bottom.
     pub(crate) fn drag_to(&mut self, what: Drag, x: f32, y: f32, cx: &mut Context<Self>) {
         self.drag = Some(what);
+        if let Drag::Turn(input) = what {
+            // It goes on from where it is, wherever the mouse is on it.
+            let Grab { from, at, .. } = self.grab;
+            self.grab.at = (x, y);
+            self.grab.has_turned |= (x - from.0).abs().max((y - from.1).abs()) > JITTER;
+            self.turn(input, ((x - at.0) - (y - at.1)) * KNOB_SPEED);
+            cx.notify();
+            return;
+        }
         let (x, y) = (x.clamp(0., 1.), y.clamp(0., 1.));
         let across = (x * 2048.).round() as i16 - 1024;
         let up = 1024 - (y * 2048.).round() as i16;
@@ -1241,7 +1331,36 @@ impl SimulatorPanel {
             }
             Drag::Slider(input) => self.set_analog(input, across),
             Drag::Upright(input) => self.set_analog(input, up),
+            Drag::Turn(_) => {}
         }
+        cx.notify();
+    }
+
+    /// Turns a knob from where it is, to the right if `by` is above 0.
+    fn turn(&mut self, input: Analog, by: f32) {
+        let now = self.controls.analog(input);
+        let place = match self.turned {
+            Some((knob, place)) if knob == input && self.clicked(input, place) == now => place,
+            _ => now.into(),
+        };
+        let place = (place + by).clamp(-1024., 1024.);
+        self.turned = Some((input, place));
+        self.set_analog(input, self.clicked(input, place));
+    }
+
+    /// Where a knob stops. Some click in their middle, which is easy to find then.
+    fn clicked(&self, input: Analog, place: f32) -> i16 {
+        let has_click = matches!(input, Analog::Knob(number)
+            if self.hardware.knob_type(number.into()) == KnobType::KnobWithCentre);
+        match has_click && place.abs() <= CLICK {
+            true => 0,
+            false => place.round() as i16,
+        }
+    }
+
+    pub(crate) fn scroll_knob(&mut self, input: Analog, by: f32, cx: &mut Context<Self>) {
+        self.turn(input, by);
+        self.leave(vec![input]);
         cx.notify();
     }
 
@@ -1270,11 +1389,16 @@ impl SimulatorPanel {
             Some(drag) => drag.inputs(),
             None => return,
         };
-        match self.hold_sticks {
-            true => self.take_from_joystick(&sticks),
-            false => self.let_go(sticks),
-        }
+        self.leave(sticks);
         cx.notify();
+    }
+
+    /// The mouse no longer moves these.
+    fn leave(&mut self, inputs: Vec<Analog>) {
+        match self.hold_sticks {
+            true => self.take_from_joystick(&inputs),
+            false => self.let_go(inputs),
+        }
     }
 
     pub(crate) fn is_dragged(&self, input: Analog) -> bool {
@@ -1355,6 +1479,12 @@ fn middle(hardware: &Hardware) -> Controls {
         }
     }
     controls
+}
+
+/// How far a place is across and down, from 0 to 1 inside the bounds.
+fn part(position: Point<Pixels>, bounds: Bounds<Pixels>) -> (f32, f32) {
+    let from = position - bounds.origin;
+    (from.x / bounds.size.width, from.y / bounds.size.height)
 }
 
 fn set_pressed(radio: &Radio, press: Press, down: bool) {
@@ -1665,7 +1795,7 @@ pub(crate) mod tests {
         });
 
         let knob = cx.debug_bounds("S1").expect("the knob is shown");
-        let end = point(knob.right(), knob.center().y);
+        let end = point(knob.center().x, knob.center().y - px(70.));
         cx.simulate_mouse_down(knob.center(), MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
@@ -2402,6 +2532,31 @@ pub(crate) mod tests {
                 let usual = radio.knobs.iter();
                 let usual = usual.filter(|place| place.usual_type == KnobType::Slider);
                 assert_eq!(sliders.len(), usual.count(), "{}", radio.name);
+                let round = hardware.knobs().filter(|(number, _)| {
+                    let kind = hardware.knob_type(*number);
+                    matches!(kind, KnobType::Knob | KnobType::KnobWithCentre)
+                });
+                let round: Vec<_> = (round.map(|(_, place)| place.label))
+                    .map(|name| cx.debug_bounds(name).unwrap())
+                    .collect();
+                for knob in &round {
+                    assert_eq!(knob.size, gpui::size(px(40.), px(40.)), "{}", radio.name);
+                }
+                // Four sliders take all the space between the sticks.
+                let has_room = width > 1300. && sliders.len() <= 2;
+                if has_room && round.len() <= 2 && !radio.is_for_cars() {
+                    let [left, right] =
+                        ["LeftStick", "RightStick"].map(|stick| cx.debug_bounds(stick).unwrap());
+                    for knob in &round {
+                        assert!(
+                            left.right() < knob.left()
+                                && knob.right() < right.left()
+                                && knob.bottom() < left.bottom(),
+                            "{}: a knob isn't between the sticks",
+                            radio.name
+                        );
+                    }
+                }
                 // They stand beside the sticks if there is room. Four have none in a
                 // narrow panel, and switches need some of it as well.
                 let is_wide = width > 1300.;
@@ -2512,6 +2667,174 @@ pub(crate) mod tests {
                 assert_eq!(now.collect::<Vec<_>>(), [0, 0, 1024, 0]);
             });
         });
+    }
+
+    #[gpui::test]
+    async fn knobs_turn_with_the_mouse(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_main, panel, cx) = open(&card, true, cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        cx.run_until_parked();
+        let turned = |knob, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            panel.read_with(cx, |panel, _| panel.controls.analog(Analog::Knob(knob)))
+        };
+        let (none, left) = (Modifiers::none(), MouseButton::Left);
+        // It turns from where it is, also if the mouse isn't in its middle.
+        let [first, second] = ["S1", "S2"].map(|name| cx.debug_bounds(name).expect(name));
+        let from = first.origin + point(px(8.), px(12.));
+        cx.simulate_mouse_down(from, left, none);
+        assert_eq!(turned(0, cx), 0);
+        cx.simulate_mouse_move(from - point(px(0.), px(6.)), left, none);
+        assert_eq!(turned(0, cx), 102);
+        // To the right is the same as up.
+        cx.simulate_mouse_move(from - point(px(-6.), px(6.)), left, none);
+        assert_eq!(turned(0, cx), 205);
+        // It turns back at once from its end.
+        cx.simulate_mouse_move(from - point(px(0.), px(300.)), left, none);
+        assert_eq!(turned(0, cx), 1024);
+        cx.simulate_mouse_move(from - point(px(0.), px(270.)), left, none);
+        assert_eq!(turned(0, cx), 512);
+        cx.simulate_mouse_up(from, left, none);
+        cx.simulate_mouse_move(from, None, none);
+        assert_eq!(turned(0, cx), 512);
+
+        // S2 clicks in its middle, and goes on from there.
+        let from = second.center();
+        cx.simulate_mouse_down(from, left, none);
+        for (up, after) in [(1., 0), (2., 0), (3., 51), (1., 0), (-3., -51)] {
+            cx.simulate_mouse_move(from - point(px(0.), px(up)), left, none);
+            assert_eq!(turned(1, cx), after, "{up}");
+        }
+        cx.simulate_mouse_up(from, left, none);
+
+        // The wheel turns the knob that the mouse was moved to.
+        let scroll = |place, by: f32, cx: &mut VisualTestContext| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: place,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(by))),
+                ..Default::default()
+            });
+        };
+        cx.simulate_mouse_move(first.center(), None, none);
+        scroll(first.center(), 10., cx);
+        scroll(first.center(), 15., cx);
+        assert_eq!(turned(0, cx), 612);
+        // Slow scrolling gets past the click in the middle too.
+        cx.simulate_mouse_move(second.center(), None, none);
+        for _ in 0..30 {
+            scroll(second.center(), 1., cx);
+        }
+        assert_eq!(turned(1, cx), 69);
+        // One that came under the mouse because the panel scrolled stays.
+        panel.update(cx, |panel, _| panel.pointed_at = None);
+        scroll(second.center(), 10., cx);
+        assert_eq!(turned(1, cx), 69);
+
+        // A key doesn't move the mouse away.
+        cx.simulate_mouse_move(second.center(), None, none);
+        cx.simulate_keystrokes("pagedown");
+        scroll(second.center(), 10., cx);
+        assert_eq!(turned(1, cx), 109);
+    }
+
+    #[gpui::test]
+    async fn a_double_click_puts_a_knob_in_its_middle(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_main, panel, cx) = open(&card, true, cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        cx.run_until_parked();
+        let turned = |knob, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            panel.read_with(cx, |panel, _| panel.controls.analog(Analog::Knob(knob)))
+        };
+        let (none, left) = (Modifiers::none(), MouseButton::Left);
+        // Presses there, moves up and lets go.
+        let pull = |from, up: f32, click_count, cx: &mut VisualTestContext| {
+            cx.simulate_event(MouseDownEvent {
+                position: from,
+                button: left,
+                click_count,
+                modifiers: none,
+                first_mouse: false,
+            });
+            let to = from - point(px(0.), px(up));
+            cx.simulate_mouse_move(to, left, none);
+            cx.simulate_mouse_up(to, left, none);
+        };
+        let [first, second] = ["S1", "S2"].map(|name| cx.debug_bounds(name).expect(name).center());
+
+        // Windows and Linux count two quick pulls as two clicks.
+        pull(first, 3., 1, cx);
+        assert_eq!(turned(0, cx), 51);
+        pull(first, 3., 2, cx);
+        assert_eq!(turned(0, cx), 102);
+        // The mouse can move a little during a click.
+        pull(first, 1., 1, cx);
+        assert_eq!(turned(0, cx), 119);
+        pull(first, 1., 2, cx);
+        assert_eq!(turned(0, cx), 0);
+        assert!(panel.read_with(cx, |panel, _| panel.drag.is_none()));
+        // The next pull starts there, also if it clicked there before.
+        pull(second, 2., 1, cx);
+        pull(second, 0., 2, cx);
+        pull(second, 2., 1, cx);
+        assert_eq!(turned(1, cx), 0);
+    }
+
+    #[gpui::test]
+    async fn a_control_stays_if_it_is_moved_away_from_the_mouse(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_main, panel, cx) = open(&card, true, cx);
+        let (none, left) = (Modifiers::none(), MouseButton::Left);
+        for (name, input) in [
+            ("S1", Analog::Knob(0)),
+            ("RightStick", Analog::RightStickAcross),
+        ] {
+            cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+            cx.run_until_parked();
+            let before = cx.debug_bounds(name).expect(name);
+            let place = before.center() + point(px(6.), px(0.));
+            cx.simulate_mouse_down(before.center(), left, none);
+            cx.simulate_mouse_move(place, left, none);
+            let value = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                panel.read_with(cx, |panel, _| panel.controls.analog(input))
+            };
+            let turned = value(cx);
+            assert!(turned > 0, "{name}");
+            // The panel is on the right.
+            cx.simulate_resize(gpui::size(px(1420.), px(900.)));
+            cx.run_until_parked();
+            assert_ne!(cx.debug_bounds(name), Some(before));
+            cx.simulate_mouse_move(place, left, none);
+            assert_eq!(value(cx), turned, "{name}");
+            cx.simulate_mouse_up(place, left, none);
+        }
+    }
+
+    #[gpui::test]
+    async fn a_knobs_help_does_not_cover_its_value(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_main, _panel, cx) = open(&card, true, cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        cx.run_until_parked();
+        let knob = cx.debug_bounds("S1").expect("the knob is shown").center();
+        let (none, left) = (Modifiers::none(), MouseButton::Left);
+        let is_shown = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            cx.debug_bounds("knob-help").is_some()
+        };
+        cx.simulate_mouse_move(knob, None, none);
+        assert!(is_shown(cx));
+        cx.simulate_mouse_down(knob, left, none);
+        let place = knob - point(px(0.), px(5.));
+        cx.simulate_mouse_move(place, left, none);
+        assert!(!is_shown(cx));
+        cx.simulate_mouse_up(place, left, none);
+        cx.simulate_mouse_move(knob, None, none);
+        assert!(is_shown(cx));
     }
 
     #[gpui::test]

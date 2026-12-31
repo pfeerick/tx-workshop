@@ -36,6 +36,7 @@ mod input_table;
 mod job;
 mod joystick;
 mod joystick_view;
+mod knob;
 mod labels;
 mod lines;
 mod live_values;
