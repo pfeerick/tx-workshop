@@ -216,6 +216,37 @@ fn tells_no_value_from_zero() {
 }
 
 #[test]
+fn tells_pressed_trims_from_other_changes() {
+    let original = model(RADIO);
+    let only_trims = |text: &str| {
+        let other = model(text);
+        let result = original.only_trims_differ(&other);
+        assert_eq!(other.only_trims_differ(&original), result);
+        result
+    };
+    let trimmed = RADIO.replace("value: 40", "value: 42");
+    assert!(only_trims(&trimmed));
+    assert!(only_trims(&trimmed.replace("value: -7", "value: 9")));
+    // A trim that wasn't in the file yet.
+    assert!(only_trims(&RADIO.replace(
+        "            mode: 7\n",
+        "            mode: 7\n            value: 3\n"
+    )));
+    assert!(!only_trims(RADIO));
+    for (from, to) in [
+        ("extendedTrims: 0", "extendedTrims: 1"),
+        ("mode: 31", "mode: 18"),
+        ("val: 30", "val: 31"),
+        ("\"Launch\"", "\"Land\""),
+        ("flightModeData:", "flightModeData:\n   x: 1"),
+        ("other: 1", "timers:\n   0:\n      start: 5"),
+    ] {
+        assert!(RADIO.contains(from));
+        assert!(!only_trims(&trimmed.replace(from, to)), "{to}");
+    }
+}
+
+#[test]
 fn undoes_what_the_radio_drops() {
     let sent = model(RADIO);
     let from_radio = RADIO

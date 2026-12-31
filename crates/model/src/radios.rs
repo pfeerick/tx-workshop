@@ -276,6 +276,31 @@ impl RadioType {
         }
     }
 
+    /// What the stick at a place controls. The simulator module counts the places
+    /// from 0: across and up on the left, then up and across on the right, or the
+    /// wheel and the trigger. `stick_mode` is the number in the settings, 0 for
+    /// mode 1, and says nothing on a radio for cars.
+    pub fn stick_at(&self, place: u8, stick_mode: u8) -> Option<Stick> {
+        let across_change = !self.is_for_cars() && matches!(stick_mode, 2 | 3);
+        let up_change = !self.is_for_cars() && matches!(stick_mode, 1 | 3);
+        let stick = match place {
+            0 | 3 if across_change => 3 - place,
+            1 | 2 if up_change => 3 - place,
+            _ => place,
+        };
+        self.sticks.get(usize::from(stick)).copied()
+    }
+
+    /// The place in [`FlightMode::trims`](crate::FlightMode::trims) of the trim
+    /// that the simulator module gives a number. It counts the trims of the sticks
+    /// by their places, see [`stick_at`](Self::stick_at), and a model by what the
+    /// sticks control.
+    pub fn trim_in_model(&self, trim: u8, stick_mode: u8) -> Option<usize> {
+        let stick = self.stick_at(trim, stick_mode);
+        let of_stick = stick.and_then(|stick| self.sticks.iter().position(|own| *own == stick));
+        (trim < self.trims).then(|| of_stick.unwrap_or(usize::from(trim)))
+    }
+
     pub fn knob(&self, knob: Knob) -> Option<&'static KnobPlace> {
         self.knobs.iter().find(|place| place.knob == knob)
     }
@@ -576,6 +601,41 @@ mod tests {
         assert_eq!(GX12.button_switch(9), None);
         assert_eq!(T15.button_count(), T15.buttons);
         assert_eq!(GX12.switch_number(SwitchLetter::D), Some(3));
+    }
+
+    #[test]
+    fn the_stick_mode_says_what_sticks_and_their_trims_do() {
+        use Stick::*;
+        for (stick_mode, sticks) in [
+            [Rudder, Elevator, Throttle, Aileron],
+            [Rudder, Throttle, Elevator, Aileron],
+            [Aileron, Elevator, Throttle, Rudder],
+            [Aileron, Throttle, Elevator, Rudder],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (place, stick) in sticks.into_iter().enumerate() {
+                let (place, stick_mode) = (place as u8, stick_mode as u8);
+                assert_eq!(T15.stick_at(place, stick_mode), Some(stick));
+                let trim = T15.trim_in_model(place, stick_mode).unwrap();
+                assert_eq!(T15.sticks[trim], stick);
+                assert_eq!(TX16S_MK3.trim_in_model(place, stick_mode), Some(trim));
+            }
+        }
+        assert_eq!(T15.stick_at(4, 3), None);
+        assert_eq!(T15.trim_in_model(4, 3), None);
+        assert_eq!(TX16S_MK3.trim_in_model(5, 3), Some(5));
+        assert_eq!(TX16S_MK3.trim_in_model(6, 3), None);
+
+        let car = RadioType::for_board("mt12").unwrap();
+        for stick_mode in 0..4 {
+            assert_eq!(car.stick_at(1, stick_mode), Some(Trigger));
+            assert_eq!(car.stick_at(2, stick_mode), None);
+            for trim in 0..5 {
+                assert_eq!(car.trim_in_model(trim, stick_mode), Some(trim.into()));
+            }
+        }
     }
 
     #[test]

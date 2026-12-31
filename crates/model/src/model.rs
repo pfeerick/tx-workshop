@@ -1811,6 +1811,21 @@ impl Model {
         different
     }
 
+    /// Whether two copies differ in the values of their trims and in nothing else,
+    /// as they do after someone pressed the trim buttons.
+    pub fn only_trims_differ(&self, other: &Model) -> bool {
+        let is_value = |path: &String| {
+            let steps: Vec<_> = path.split('.').collect();
+            matches!(steps[..], ["flightModeData", _, "trim", _, "value"])
+        };
+        let settings = self.different_settings(Part::FlightModes, other);
+        self.differences(other) == [Part::FlightModes]
+            && self.problem(Part::FlightModes).is_none()
+            && other.problem(Part::FlightModes).is_none()
+            && !settings.is_empty()
+            && settings.iter().all(is_value)
+    }
+
     /// Whether there is anything to save.
     pub fn has_changes(&self) -> bool {
         self.blocks.iter().any(Block::has_changes)
