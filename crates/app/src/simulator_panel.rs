@@ -86,6 +86,8 @@ pub enum Drag {
     RightStick,
     /// Something that moves in one direction, such as a knob or a car's wheel.
     Slider(Analog),
+    /// One that goes up and down.
+    Upright(Analog),
 }
 
 impl Drag {
@@ -94,7 +96,7 @@ impl Drag {
             Drag::Screen => Vec::new(),
             Drag::LeftStick => vec![Analog::LeftStickAcross, Analog::LeftStickUp],
             Drag::RightStick => vec![Analog::RightStickAcross, Analog::RightStickUp],
-            Drag::Slider(input) => vec![input],
+            Drag::Slider(input) | Drag::Upright(input) => vec![input],
         }
     }
 }
@@ -1237,6 +1239,7 @@ impl SimulatorPanel {
                 self.set_analog(Analog::RightStickUp, up);
             }
             Drag::Slider(input) => self.set_analog(input, across),
+            Drag::Upright(input) => self.set_analog(input, up),
         }
         cx.notify();
     }
@@ -2323,6 +2326,11 @@ pub(crate) mod tests {
         fs::write(&file, &*STAND_IN).unwrap();
         for radio in RadioType::ALL.iter().skip(first).step_by(4) {
             let card = TestCard::new();
+            // Without these, it has everything that a new radio has.
+            let controls = "potsConfig:\n   P1:\n      type: without_detent\n   P2:\n      \
+                            type: with_detent\nswitchConfig:\n   SA:\n      type: 3POS\n      \
+                            name: Flaps\n   SE:\n      type: TOGGLE\n   SF:\n      type: 2POS\n";
+            card.change_radio(controls, "");
             card.change_radio("board: t15", &format!("board: {}", radio.board));
             let (_main, panel, cx) = open(&card, true, cx);
             let simulators = panel.read_with(cx, |panel, _| panel.simulators.clone());
@@ -2381,6 +2389,34 @@ pub(crate) mod tests {
                         );
                     }
                     places.push((name, place));
+                }
+                let sliders = hardware.knobs();
+                let sliders = sliders
+                    .filter(|(number, _)| hardware.knob_type(*number) == KnobType::Slider)
+                    .map(|(_, place)| cx.debug_bounds(place.label).unwrap());
+                let mut sliders: Vec<_> = sliders.collect();
+                let usual = radio.knobs.iter();
+                let usual = usual.filter(|place| place.usual_type == KnobType::Slider);
+                assert_eq!(sliders.len(), usual.count(), "{}", radio.name);
+                // They stand beside the sticks if there is room. Four have none in a
+                // narrow panel, and switches need some of it as well.
+                let is_wide = width > 1300.;
+                let has_room = match radio.button_count() {
+                    0 => is_wide || sliders.len() <= 2,
+                    _ => is_wide && sliders.len() <= 2,
+                };
+                if has_room && !radio.is_for_cars() {
+                    let sticks =
+                        ["LeftStick", "RightStick"].map(|stick| cx.debug_bounds(stick).unwrap());
+                    // Those on the right come last.
+                    sliders.sort_by_key(|slider| slider.left());
+                    let mut last = sticks[0];
+                    for slider in sliders.iter().chain([&sticks[1]]) {
+                        assert_eq!(slider.top(), sticks[0].top(), "{} at {width}", radio.name);
+                        assert_eq!(slider.size.height, sticks[0].size.height);
+                        assert!(last.right() < slider.left(), "{} at {width}", radio.name);
+                        last = *slider;
+                    }
                 }
                 if let Some(button) = cx.debug_bounds("press-SW1") {
                     let [left, right] =
@@ -2498,6 +2534,31 @@ pub(crate) mod tests {
         }
         let screen = cx.debug_bounds("radio-screen").unwrap().size;
         assert!((screen.width / screen.height - 800. / 480.).abs() < 0.01);
+
+        // The mouse moves a slider up and down, also when it leaves it.
+        let slider = cx.debug_bounds("LS").unwrap();
+        assert!(slider.size.height > slider.size.width * 4.);
+        let input = panel.read_with(cx, |panel, _| {
+            let mut knobs = panel.hardware.knobs();
+            let (number, _) = knobs.find(|(_, place)| place.label == "LS").unwrap();
+            Analog::Knob(number as u8)
+        });
+        let position = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            panel.read_with(cx, |panel, _| panel.controls.analog(input))
+        };
+        let (none, left) = (Modifiers::none(), MouseButton::Left);
+        cx.simulate_mouse_down(slider.center(), left, none);
+        assert!(position(cx).abs() <= 8);
+        let above = gpui::point(slider.center().x, slider.top() - px(20.));
+        cx.simulate_mouse_move(above, left, none);
+        assert_eq!(position(cx), 1024);
+        let below = gpui::point(slider.center().x, slider.bottom() + px(20.));
+        cx.simulate_mouse_move(below, left, none);
+        assert_eq!(position(cx), -1024);
+        cx.simulate_mouse_up(below, left, none);
+        cx.simulate_mouse_move(slider.center(), None, none);
+        assert_eq!(position(cx), -1024);
 
         // They all fit, also in the narrow panel of a small window.
         let shown = [

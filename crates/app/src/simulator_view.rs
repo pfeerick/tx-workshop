@@ -56,8 +56,16 @@ const MOST_BESIDE_BUTTONS: usize = 2;
 const STICK_HEIGHT: Pixels = px(186.);
 /// Between a stick and its trims.
 const TRIM_GAP: Pixels = px(4.);
-/// In a panel narrower than this, there is no room between the sticks.
-const ROOM_BETWEEN_STICKS: Pixels = px(480.);
+/// In a panel narrower than this, there is little room between the sticks.
+const ROOM_BETWEEN_STICKS: Pixels = px(496.);
+/// On both sides of the panel.
+const PADDING: Pixels = px(16.);
+const SMALLEST_BUTTON: f32 = 40.;
+/// Two buttons next to each other, which is enough for knobs too.
+const ROOM_FOR_KNOBS: Pixels = px(2. * SMALLEST_BUTTON + 4.);
+/// What a knob with six fixed positions takes, and what holds the sticks.
+const ROOM_FOR_POSITIONS: Pixels = px(150.);
+const ROOM_FOR_HOLD: Pixels = px(110.);
 /// The simulator's own window shows all live values next to the radio from this
 /// width on.
 const ROOM_FOR_LIVE_VALUES: Pixels = px(900.);
@@ -90,6 +98,43 @@ fn key_for(name: &str, radio: &RadioType) -> Option<Key> {
     (radio.keys.iter().any(|(_, number)| *number == key.0)).then_some(key)
 }
 
+/// How the space between the sticks is used.
+struct Between {
+    has_room: bool,
+    gap: Pixels,
+    /// How wide an upright slider is.
+    slider: Pixels,
+    /// Whether the sliders stand beside the sticks.
+    are_upright: bool,
+    /// How much is left for the rest.
+    centre: Pixels,
+}
+
+impl Between {
+    fn new(width: Pixels, sliders: usize, has_buttons: bool) -> Self {
+        let has_room = width >= ROOM_BETWEEN_STICKS;
+        let (gap, slider) = match has_room {
+            true => (px(12.), px(30.)),
+            false => (TRIM_GAP, px(26.)),
+        };
+        let stick = PAD + TRIM_GAP + THICKNESS;
+        let all = width - PADDING * 2. - (stick + gap) * 2.;
+        let rest = all - (slider + gap) * sliders as f32;
+        let are_upright = match has_buttons {
+            true => has_room && rest >= ROOM_FOR_KNOBS,
+            // Without anything between them, there is one gap less.
+            false => rest >= px(0.) - gap,
+        };
+        Self {
+            has_room,
+            gap,
+            slider,
+            are_upright,
+            centre: if are_upright { rest } else { all },
+        }
+    }
+}
+
 impl Render for SimulatorPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wide = window.viewport_size().width >= WIDE_WINDOW;
@@ -115,7 +160,7 @@ impl Render for SimulatorPanel {
             // Someone who wants it large can do with less of the rest.
             Zoom::Times(_) => (room.height * part).max(room.height - SMALLEST_REST),
         };
-        let screen_room = size(width - px(32.) - BORDERS, tallest - BORDERS);
+        let screen_room = size(width - PADDING * 2. - BORDERS, tallest - BORDERS);
         let screen_size = zoom.size(dots, screen_room);
         let scale = screen_size.width / px(f32::from(dots.0)) * window.scale_factor();
         self.sharpen(scale, cx);
@@ -774,7 +819,7 @@ impl SimulatorPanel {
             .debug_selector(|| format!("press-{label}"))
             .px_2()
             .py_1()
-            .min_w(px(40.))
+            .min_w(px(SMALLEST_BUTTON))
             .flex()
             .items_center()
             .justify_center()
@@ -884,19 +929,6 @@ impl SimulatorPanel {
             3 => [["Ail", "Thr"], ["Rud", "Ele"]],
             _ => [["Rud", "Thr"], ["Ail", "Ele"]],
         };
-        let mut knobs: Vec<_> = (self.hardware.knobs())
-            .map(|(number, place)| {
-                let knob = number as u8;
-                match self.hardware.knob_type(number) {
-                    KnobType::SixPositions => self
-                        .fixed_positions(place.label, knob, cx)
-                        .into_any_element(),
-                    _ => self
-                        .slider(place.label, Analog::Knob(knob), cx)
-                        .into_any_element(),
-                }
-            })
-            .collect();
         let is_car = self.hardware.radio.is_for_cars();
         let hold = Toggle::new("hold-sticks")
             .small()
@@ -930,55 +962,82 @@ impl SimulatorPanel {
                         .into_any_element()
                 })
                 .collect();
-            sliders.append(&mut knobs);
+            sliders.extend(self.knobs(|_| true, cx));
             return v_flex()
                 .gap_3()
                 .child(grid(sliders))
                 .children(self.other_trims(cx))
-                .children(self.custom_buttons(true, cx))
+                .children(self.custom_buttons(3, cx))
                 .child(hold);
         }
-        let has_room = width >= ROOM_BETWEEN_STICKS;
-        let buttons = self.custom_buttons(has_room, cx);
+        let is_slider = |kind| kind == KnobType::Slider;
+        let has_buttons = !self.shown_buttons(cx).is_empty();
+        let sliders = self.knobs_that(is_slider).count();
+        let Between {
+            has_room,
+            gap,
+            slider: slider_width,
+            are_upright,
+            centre,
+        } = Between::new(width, sliders, has_buttons);
+        let mut upright = [Vec::new(), Vec::new()];
+        if are_upright {
+            // The first one on the left, the second one on the right, and so on.
+            for (index, (knob, name)) in self.knobs_that(is_slider).enumerate() {
+                let slider = self.upright_slider(name, Analog::Knob(knob), slider_width, cx);
+                upright[index % 2].push(slider);
+            }
+        }
+        let [left, mut right] = upright;
+        // Those that are nearest to the stick come first.
+        right.reverse();
+        let is_other = |kind| !(are_upright && is_slider(kind));
         // More would make the space between the sticks much taller than they are.
-        let most_knobs = match buttons {
-            Some(_) => MOST_BESIDE_BUTTONS,
-            None => MOST_BETWEEN_STICKS,
+        let most_knobs = match has_buttons {
+            true => MOST_BESIDE_BUTTONS,
+            false => MOST_BETWEEN_STICKS,
         };
-        let below = if knobs.len() > most_knobs || !has_room {
-            std::mem::take(&mut knobs)
-        } else {
-            Vec::new()
+        let has_room_for = |kind| kind != KnobType::SixPositions || centre >= ROOM_FOR_POSITIONS;
+        let fit = self.knobs_that(|kind| is_other(kind) && has_room_for(kind));
+        let has_place = has_room && centre >= ROOM_FOR_KNOBS;
+        let (knobs, below) = match has_place && fit.count() <= most_knobs {
+            true => (
+                self.knobs(|kind| is_other(kind) && has_room_for(kind), cx),
+                self.knobs(|kind| is_other(kind) && !has_room_for(kind), cx),
+            ),
+            false => (Vec::new(), self.knobs(is_other, cx)),
         };
-        let (hold_between, hold_below) = match has_room {
+        let columns = match (has_room, centre >= px(3. * SMALLEST_BUTTON) + px(8.)) {
+            (true, true) => 3,
+            (true, false) => 2,
+            (false, _) => 1,
+        };
+        let buttons = self.custom_buttons(columns, cx);
+        let (hold_between, hold_below) = match has_room && centre >= ROOM_FOR_HOLD {
             true => (Some(hold), None),
             false => (None, Some(hold)),
         };
         let sticks = h_flex()
             .items_start()
             .justify_between()
-            .map(|row| {
-                if has_room {
-                    row.gap_3()
-                } else {
-                    row.gap(TRIM_GAP)
-                }
-            })
+            .gap(gap)
             .child(self.stick(
                 Drag::LeftStick,
                 [Analog::LeftStickAcross, Analog::LeftStickUp],
                 names[0],
                 cx,
             ))
-            .child(
+            .children(left)
+            .children((centre >= px(0.)).then(|| {
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_3()
                     .children(knobs)
                     .children(buttons)
-                    .children(hold_between),
-            )
+                    .children(hold_between)
+            }))
+            .children(right)
             .child(self.stick(
                 Drag::RightStick,
                 [Analog::RightStickAcross, Analog::RightStickUp],
@@ -991,6 +1050,31 @@ impl SimulatorPanel {
             .children(self.other_trims(cx))
             .when(!below.is_empty(), |all| all.child(grid(below)))
             .children(hold_below)
+    }
+
+    /// The simulator's numbers and the names of the knobs and sliders of some
+    /// kinds.
+    fn knobs_that(
+        &self,
+        is_wanted: impl Fn(KnobType) -> bool,
+    ) -> impl Iterator<Item = (u8, &'static str)> {
+        let knobs = self.hardware.knobs();
+        let knobs = knobs.filter(move |(number, _)| is_wanted(self.hardware.knob_type(*number)));
+        knobs.map(|(number, place)| (number as u8, place.label))
+    }
+
+    fn knobs(
+        &self,
+        is_wanted: impl Fn(KnobType) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let knobs = self.knobs_that(is_wanted).map(|(knob, name)| {
+            match self.hardware.knob_type(knob.into()) {
+                KnobType::SixPositions => self.fixed_positions(name, knob, cx).into_any_element(),
+                _ => self.slider(name, Analog::Knob(knob), cx).into_any_element(),
+            }
+        });
+        knobs.collect()
     }
 
     /// A knob with six fixed positions.
@@ -1157,6 +1241,58 @@ impl SimulatorPanel {
             )
     }
 
+    /// One that stands beside a stick and is as high as that, as on most radios.
+    fn upright_slider(
+        &self,
+        name: &'static str,
+        input: Analog,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let position = self.controls.analog(input);
+        let area = self.drag_area(Drag::Upright(input), cx);
+        let theme = cx.theme();
+        let track = div()
+            .debug_selector(|| name.into())
+            .relative()
+            .h(PAD)
+            .w(px(14.))
+            .rounded_full()
+            .overflow_hidden()
+            .border_1()
+            .border_color(theme.input)
+            .bg(theme.muted)
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .w_full()
+                    .rounded_full()
+                    .h(relative((f32::from(position) + 1024.) / 2048.))
+                    .bg(theme.primary),
+            )
+            .child(area);
+        v_flex()
+            .w(width)
+            .flex_none()
+            .items_center()
+            .gap(TRIM_GAP)
+            .text_xs()
+            .child(track)
+            .child(name)
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_color(theme.muted_foreground)
+                    // The narrow one has just enough room for the number.
+                    .child(match width < px(30.) {
+                        true => percent(position).replace('%', ""),
+                        false => percent(position),
+                    }),
+            )
+            .into_any_element()
+    }
+
     /// Covers its parent and follows the mouse from a press on it until the
     /// release, also outside it.
     fn drag_area(&self, what: Drag, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1298,9 +1434,9 @@ impl SimulatorPanel {
             .children(lock)
     }
 
-    /// The buttons that each model sets up for itself, in one column if there is
-    /// little room. That is as high as a stick with its trim and captions.
-    fn custom_buttons(&self, has_room: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The buttons that each model sets up for itself. One column of them is as
+    /// high as a stick with its trim and captions.
+    fn custom_buttons(&self, columns: u16, cx: &mut Context<Self>) -> Option<AnyElement> {
         let buttons = self.shown_buttons(cx).into_iter().map(|number| {
             let name = buttons::label(number, self.hardware.radio);
             // The simulator counts from 0.
@@ -1312,11 +1448,11 @@ impl SimulatorPanel {
         if buttons.is_empty() {
             return None;
         }
-        Some(match has_room {
-            true => (div().grid().grid_cols(3).gap_1())
+        Some(match columns {
+            2.. => (div().grid().grid_cols(columns).gap_1())
                 .children(buttons)
                 .into_any_element(),
-            false => {
+            _ => {
                 let gaps = px(3.) * (buttons.len() - 1) as f32;
                 let height = (STICK_HEIGHT - gaps) / buttons.len() as f32;
                 let buttons = buttons.into_iter();
