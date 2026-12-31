@@ -223,8 +223,11 @@
   (func (export "simuGetNumCustomSwitches") (result i32) (i32.const 2))
   (func (export "simuGetCustomSwitchIndex") (param i32) (result i32)
     (i32.add (local.get 0) (i32.const 20)))
-  (func (export "simuGetCustomSwitchState") (param i32) (result i32)
+  (func $lit (export "simuGetCustomSwitchState") (param i32) (result i32)
     (i32.eq (local.get 0) (i32.load (i32.const 44))))
+  ;; Orange when it is on, and a dark blue when it is off.
+  (func (export "simuGetCustomSwitchColor") (param i32) (result i32)
+    (select (i32.const 0xFF8000) (i32.const 0x000040) (call $lit (local.get 0))))
   (func (export "simuRotaryEncoderEvent") (param i32))
 
   (func $trim_address (param $trim i32) (result i32)

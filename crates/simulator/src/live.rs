@@ -4,6 +4,9 @@
 /// empty if the module can't tell.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveValues {
+    /// The buttons that a model sets up, in the order of
+    /// [`Simulator::buttons`](crate::Simulator::buttons).
+    pub buttons: Vec<LiveButton>,
     /// The channel outputs. 1024 is 100%.
     pub channels: Vec<i16>,
     /// What the mixes give each channel, before its subtrim, limits and curve.
@@ -23,6 +26,16 @@ pub struct LiveValues {
     /// How far a button moves a trim to each side: 128, or 512 for a model with
     /// extended trims. The sum of two flight modes' trims can already be further.
     pub trim_range: i16,
+}
+
+/// The light of a button.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LiveButton {
+    pub is_on: bool,
+    /// What the light shows now, as `0xRRGGBB`. It can have a colour while the
+    /// button is off, too. On a radio whose lights have no colours, this is white
+    /// or black. `None` if the module can't tell.
+    pub colour: Option<u32>,
 }
 
 /// The value of a global variable.

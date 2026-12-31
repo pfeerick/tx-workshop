@@ -9,8 +9,8 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use tx_workshop_simulator::{
-    Analog, Controls, Error, Event, Firmware, Key, LiveValues, LiveVariable, Position, Simulator,
-    StartOptions, Switch, TrimButton, WorkingCard,
+    Analog, Controls, Error, Event, Firmware, Key, LiveButton, LiveValues, LiveVariable, Position,
+    Simulator, StartOptions, Switch, TrimButton, WorkingCard,
 };
 
 const SA: Switch = Switch(0);
@@ -81,6 +81,12 @@ fn inputs_reach_the_channels() {
     wait_until("the first button", || radio.buttons() == [true, false]);
     radio.set_button(1, true).unwrap();
     wait_until("the second button", || radio.buttons() == [false, true]);
+    let button = |is_on, colour| LiveButton {
+        is_on,
+        colour: Some(colour),
+    };
+    let buttons = [button(false, 0x000040), button(true, 0xFF8000)];
+    assert_eq!(radio.live_values().buttons, buttons);
     radio.stop().unwrap();
 }
 
@@ -154,6 +160,7 @@ fn a_module_can_do_without_live_values() {
         "simuGetFlightMode",
         "simuGetNumGVars",
         "simuGetGVar",
+        "simuGetCustomSwitchColor",
     ];
     let mut text = STAND_IN_TEXT.to_owned();
     for function in functions {
@@ -170,8 +177,13 @@ fn a_module_can_do_without_live_values() {
     radio.set_trim(0, 10).unwrap();
     wait_until("the channel", || radio.channels().get(1) == Some(&100));
     let live = radio.live_values();
+    let button = |is_on| LiveButton {
+        is_on,
+        colour: None,
+    };
     let expected = LiveValues {
         channels: live.channels.clone(),
+        buttons: vec![button(true), button(false)],
         ..LiveValues::default()
     };
     assert_eq!(live, expected);

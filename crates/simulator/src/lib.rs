@@ -28,7 +28,7 @@ pub use controls::{
 };
 pub use error::{Error, Result};
 pub use firmware::Firmware;
-pub use live::{LiveValues, LiveVariable};
+pub use live::{LiveButton, LiveValues, LiveVariable};
 pub use screen::Screen;
 pub use simulator::{Event, Simulator, StartOptions};
 pub use sound::Sound;
