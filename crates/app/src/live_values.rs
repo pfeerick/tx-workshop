@@ -50,6 +50,34 @@ fn text(variable: LiveVariable) -> String {
     format.with_unit(variable.value.into())
 }
 
+/// Shows a place, from 0 to 1, as a line from the middle.
+pub fn bar(to: f32, cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    let line = div()
+        .absolute()
+        .h_full()
+        .left(relative(to.min(0.5)))
+        .w(relative((to - 0.5).abs()))
+        .bg(theme.primary);
+    let middle = div()
+        .absolute()
+        .left(relative(0.5))
+        .h_full()
+        .w(px(1.))
+        .bg(theme.muted_foreground);
+    let track = div()
+        .absolute()
+        .top(px(2.))
+        .w_full()
+        .h(px(8.))
+        .rounded_full()
+        .overflow_hidden()
+        .bg(theme.muted)
+        .child(line)
+        .child(middle);
+    div().relative().h(px(12.)).child(track)
+}
+
 /// Where a channel is in its bar, from 0 to 1.
 fn place(value: i16) -> f32 {
     0.5 + (f32::from(value) / FURTHEST).clamp(-1., 1.) / 2.
@@ -137,37 +165,8 @@ impl SimulatorPanel {
                 let output = self.live.channels.get(channel).copied();
                 let mixer = self.live.mixes.get(channel).copied();
                 let name = format!("CH{}", channel + 1);
-                let to = place(output.unwrap_or(0));
-                let bar = div()
-                    .relative()
+                let bar = bar(place(output.unwrap_or(0)), cx)
                     .flex_1()
-                    .h(px(12.))
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(2.))
-                            .w_full()
-                            .h(px(8.))
-                            .rounded_full()
-                            .overflow_hidden()
-                            .bg(theme.muted)
-                            .child(
-                                div()
-                                    .absolute()
-                                    .h_full()
-                                    .left(relative(to.min(0.5)))
-                                    .w(relative((to - 0.5).abs()))
-                                    .bg(theme.primary),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(relative(0.5))
-                                    .h_full()
-                                    .w(px(1.))
-                                    .bg(theme.muted_foreground),
-                            ),
-                    )
                     .children(mixer.map(|mixer| {
                         div()
                             .absolute()

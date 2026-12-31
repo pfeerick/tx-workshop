@@ -119,6 +119,7 @@ impl Render for SimulatorPanel {
         let screen_size = zoom.size(dots, screen_room);
         let scale = screen_size.width / px(f32::from(dots.0)) * window.scale_factor();
         self.sharpen(scale, cx);
+        self.look_for_joysticks(cx);
         let error = self.error.clone().map(|error| note(error, true, cx));
         let (top, rest) = if is_ready {
             let top = v_flex()
@@ -135,6 +136,7 @@ impl Render for SimulatorPanel {
                 .children(self.keys(cx))
                 .child(self.sound(cx))
                 .child(self.flight_mode(cx))
+                .child(self.control_with(width, cx))
                 .child(self.sticks(width, cx))
                 .child(self.switches(cx))
                 .when(!has_all_values, |rest| rest.child(self.live_values(cx)))
@@ -1332,7 +1334,7 @@ pub(crate) fn heading(text: impl Into<SharedString>, cx: &App) -> impl IntoEleme
         .child(text.into())
 }
 
-fn note(text: impl Into<SharedString>, is_error: bool, cx: &App) -> gpui::Div {
+pub(crate) fn note(text: impl Into<SharedString>, is_error: bool, cx: &App) -> gpui::Div {
     let color = if is_error {
         cx.theme().danger
     } else {

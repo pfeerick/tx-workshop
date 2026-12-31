@@ -2968,6 +2968,7 @@ impl MainWindow {
             .children(self.tools_menu(cx))
             .child(
                 Button::new("simulator")
+                    .debug_selector(|| "simulator".into())
                     .small()
                     .outline()
                     .label("Simulator")
@@ -3844,6 +3845,11 @@ impl Render for MainWindow {
         };
         let is_open = self.open.is_some();
         let has_own_window = self.simulator.read(cx).has_own_window;
+        let shows_simulator = is_open && self.simulator_shown && !has_own_window;
+        if !shows_simulator && !has_own_window {
+            self.simulator
+                .update(cx, |simulator, cx| simulator.leave_joysticks(cx));
+        }
 
         v_flex()
             .size_full()
@@ -3896,9 +3902,7 @@ impl Render for MainWindow {
                                     .child(div().flex_1().min_h_0().w_full().child(content)),
                             ),
                     )
-                    .when(is_open && self.simulator_shown && !has_own_window, |row| {
-                        row.child(self.simulator.clone())
-                    }),
+                    .when(shows_simulator, |row| row.child(self.simulator.clone())),
             )
     }
 }

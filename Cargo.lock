@@ -7666,6 +7666,7 @@ dependencies = [
  "tx-workshop-describe",
  "tx-workshop-etx",
  "tx-workshop-firmware",
+ "tx-workshop-joystick",
  "tx-workshop-logs",
  "tx-workshop-model",
  "tx-workshop-packs",

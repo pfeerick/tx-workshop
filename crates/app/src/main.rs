@@ -34,6 +34,8 @@ mod heli;
 mod input_editor;
 mod input_table;
 mod job;
+mod joystick;
+mod joystick_view;
 mod labels;
 mod lines;
 mod live_values;

@@ -86,6 +86,8 @@ pub struct Places {
     pub zoom: PathBuf,
     /// Says how loud the simulated radio is.
     pub sound: PathBuf,
+    /// How the person set up joysticks for the simulated radio.
+    pub joysticks: PathBuf,
     /// The app's own settings.
     pub preferences: PathBuf,
     /// How reports look, and what is in them.
@@ -128,6 +130,7 @@ impl Places {
             windows: data.join("windows.txt"),
             zoom: data.join("zoom.txt"),
             sound: data.join("sound.txt"),
+            joysticks: data.join("joysticks.txt"),
             sections: data.join("sections.txt"),
             logs: data.join("logs.txt"),
             report: data.join("report.txt"),

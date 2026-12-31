@@ -28,6 +28,7 @@ use tx_workshop_sound::{Player, Status, Volume};
 use crate::card_picture::for_screen;
 use crate::describe;
 use crate::document::Document;
+use crate::joystick::JoystickInput;
 use crate::live_values::Kind;
 use crate::moved_trims::{self, MovedTrim};
 use crate::parts;
@@ -87,6 +88,17 @@ pub enum Drag {
     Slider(Analog),
 }
 
+impl Drag {
+    fn inputs(self) -> Vec<Analog> {
+        match self {
+            Drag::Screen => Vec::new(),
+            Drag::LeftStick => vec![Analog::LeftStickAcross, Analog::LeftStickUp],
+            Drag::RightStick => vec![Analog::RightStickAcross, Analog::RightStickUp],
+            Drag::Slider(input) => vec![input],
+        }
+    }
+}
+
 /// Something that is held down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Press {
@@ -101,6 +113,7 @@ pub enum Press {
 pub enum Holder {
     Mouse,
     Keyboard,
+    Joystick,
 }
 
 struct OpenModel {
@@ -181,6 +194,7 @@ pub struct SimulatorPanel {
     pub(crate) live: LiveValues,
     /// What a narrow panel shows of it.
     pub(crate) live_kind: Kind,
+    pub(crate) joystick: JoystickInput,
     /// Of the radio's screen.
     pub(crate) focus: FocusHandle,
     /// Of the whole panel, with everything in it.
@@ -246,7 +260,6 @@ impl SimulatorPanel {
             no_sound: None,
             _volume: follow_volume,
             zooms: Zooms::read(&places.zoom),
-            places,
             model: None,
             stick_mode: 1,
             controls: middle(&hardware),
@@ -281,9 +294,11 @@ impl SimulatorPanel {
             live: LiveValues::default(),
             flight_modes: Vec::new(),
             live_kind: Kind::default(),
+            joystick: JoystickInput::new(places.joysticks.clone()),
             focus,
             inside,
             has_own_window: false,
+            places,
             _blur: blur,
             _refresh: None,
             _watch: None,
@@ -389,6 +404,8 @@ impl SimulatorPanel {
             self.show_radio(settings);
             self.controls = middle(&self.hardware);
             self.controls.set_analog(self.throttle(), -1024);
+            self.give_back_to_joystick();
+            self.joystick_for_radio(cx);
         }
         self.model = opened.map(|(folder, document)| OpenModel {
             _observers: [
@@ -424,6 +441,7 @@ impl SimulatorPanel {
     fn show_radio(&mut self, settings: &RadioSettings) {
         if self.hardware.radio != settings.hardware().radio {
             self.controls = middle(settings.hardware());
+            self.give_back_to_joystick();
         }
         self.hardware = settings.hardware().clone();
         self.is_known = settings.radio().is_some();
@@ -928,18 +946,19 @@ impl SimulatorPanel {
 
     /// The sticks do what the settings of the radio that is on say, which can
     /// differ from those in the app.
-    fn follow_stick_mode(&mut self, cx: &App) {
+    fn follow_stick_mode(&mut self, cx: &mut Context<Self>) {
         let Some(model) = &self.model else { return };
         let session = self.session.as_ref().filter(|_| self.radio.is_some());
         let running = session.map(|session| {
             let changed = self.radio_settings.as_ref();
             changed.unwrap_or(&session.sent_settings)
         });
-        let mode = match running.filter(|settings| !settings.is_damaged()) {
-            Some(settings) => settings.settings().stick_mode(),
-            None => model.radio.read(cx).settings().stick_mode(),
+        let settings = match running.filter(|settings| !settings.is_damaged()) {
+            Some(settings) => settings.settings(),
+            None => model.radio.read(cx).settings().clone(),
         };
-        self.stick_mode = mode.unwrap_or(1);
+        self.stick_mode = settings.stick_mode().unwrap_or(1);
+        self.show_channels(&settings, cx);
     }
 
     /// Works out how the radio's own settings compare with those in the app.
@@ -1037,7 +1056,7 @@ impl SimulatorPanel {
     }
 
     /// The simulator's number for a switch.
-    fn numbered(&self, switch: SwitchLetter) -> Option<Switch> {
+    pub(crate) fn numbered(&self, switch: SwitchLetter) -> Option<Switch> {
         self.hardware.radio.switch_number(switch).map(Switch)
     }
 
@@ -1122,7 +1141,16 @@ impl SimulatorPanel {
             && !self.held_down.contains_key(&switch)
             && self.switch_position(switch) != Position::Up
         {
-            self.set_switch(switch, Position::Up, cx);
+            let number = self.numbered(switch);
+            match number.is_some_and(|number| self.joystick.holds_down(number)) {
+                // It did so before, but something else held the switch, or its type
+                // was another one.
+                true => {
+                    let held = (Holder::Joystick, Instant::now());
+                    self.held_down.insert(switch, held);
+                }
+                false => self.set_switch(switch, Position::Up, cx),
+            }
         }
     }
 
@@ -1232,20 +1260,24 @@ impl SimulatorPanel {
                 .detach();
                 return;
             }
-            Some(Drag::LeftStick) => vec![Analog::LeftStickAcross, Analog::LeftStickUp],
-            Some(Drag::RightStick) => vec![Analog::RightStickAcross, Analog::RightStickUp],
-            Some(Drag::Slider(input)) => vec![input],
+            Some(drag) => drag.inputs(),
             None => return,
         };
-        if !self.hold_sticks {
-            self.let_go(sticks);
+        match self.hold_sticks {
+            true => self.take_from_joystick(&sticks),
+            false => self.let_go(sticks),
         }
         cx.notify();
+    }
+
+    pub(crate) fn is_dragged(&self, input: Analog) -> bool {
+        self.drag.is_some_and(|drag| drag.inputs().contains(&input))
     }
 
     pub(crate) fn set_hold_sticks(&mut self, hold: bool, cx: &mut Context<Self>) {
         self.hold_sticks = hold;
         if !hold {
+            self.give_back_to_joystick();
             self.let_go(self.controls.inputs().collect());
         }
         cx.notify();
@@ -1262,10 +1294,14 @@ impl SimulatorPanel {
         }
     }
 
-    fn let_go(&mut self, inputs: Vec<Analog>) {
+    /// Puts controls back where a joystick holds them, or where they spring to.
+    pub(crate) fn let_go(&mut self, inputs: Vec<Analog>) {
         for input in inputs {
-            if self.is_sprung(input) && self.controls.analog(input) != 0 {
-                self.set_analog(input, 0);
+            let middle = self.is_sprung(input).then_some(0);
+            if let Some(place) = self.joystick.position(input).or(middle)
+                && self.controls.analog(input) != place
+            {
+                self.set_analog(input, place);
             }
         }
     }
@@ -1376,7 +1412,7 @@ async fn watch(this: WeakEntity<SimulatorPanel>, cx: &mut AsyncApp) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
 
     use gpui::{
@@ -1392,7 +1428,7 @@ mod tests {
     use crate::workspace::{MainWindow, tests as main_window};
 
     /// Opens a card in a window with the panel, for the stand-in module.
-    fn open<'a>(
+    pub fn open<'a>(
         card: &TestCard,
         has_module: bool,
         cx: &'a mut TestAppContext,
@@ -1444,7 +1480,7 @@ mod tests {
         });
     }
 
-    fn switch_on(panel: &Entity<SimulatorPanel>, cx: &mut VisualTestContext) {
+    pub fn switch_on(panel: &Entity<SimulatorPanel>, cx: &mut VisualTestContext) {
         panel.update(cx, |panel, cx| panel.start(cx));
         cx.run_until_parked();
         panel.read_with(cx, |panel, _| {
@@ -1453,8 +1489,16 @@ mod tests {
         });
     }
 
+    /// The settings of the radio that the open model is for.
+    pub(crate) fn radio_of(
+        panel: &Entity<SimulatorPanel>,
+        cx: &mut VisualTestContext,
+    ) -> Entity<RadioDocument> {
+        panel.read_with(cx, |panel, _| panel.model.as_ref().unwrap().radio.clone())
+    }
+
     /// The radio has a clock of its own, unlike the rest of a test.
-    fn wait_until(
+    pub fn wait_until(
         what: &str,
         panel: &Entity<SimulatorPanel>,
         cx: &mut VisualTestContext,
@@ -1536,6 +1580,13 @@ mod tests {
         assert_eq!(position(SwitchLetter::E, cx), Position::Down);
         let away = point(down.x + px(90.), down.y);
         cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
+        assert_eq!(position(SwitchLetter::E, cx), Position::Up);
+        // A quick click lasts long enough for the radio.
+        click("SE-Down", cx);
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.switch_position(SwitchLetter::E), Position::Down);
+        });
         assert_eq!(position(SwitchLetter::E, cx), Position::Up);
         click("SF-Down", cx);
         assert_eq!(position(SwitchLetter::F, cx), Position::Down);
@@ -2299,6 +2350,7 @@ mod tests {
             let switches = hardware.switches().filter(|switch| !as_button(switch));
             shown.extend(switches.map(|switch| format!("{switch}-Down")));
             shown.extend(radio.keys.iter().map(|(key, _)| format!("press-{key}")));
+            shown.push("control-with".into());
             shown.extend(
                 (1..=radio.trims)
                     .flat_map(|trim| ["down", "up"].map(|way| format!("trim-{trim}-{way}"))),
