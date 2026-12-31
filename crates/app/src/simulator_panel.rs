@@ -1109,7 +1109,7 @@ impl SimulatorPanel {
     ) {
         // A key that is held down repeats.
         let held = self.held_down.entry(switch);
-        held.or_insert_with(|| (holder, Instant::now()));
+        held.or_insert_with(|| (holder, cx.background_executor().now()));
         if self.switch_position(switch) != position {
             self.set_switch(switch, position, cx);
         }
@@ -1128,7 +1128,7 @@ impl SimulatorPanel {
             return;
         };
         self.held_down.remove(&switch);
-        let rest = SHORTEST_PRESS.saturating_sub(since.elapsed());
+        let rest = SHORTEST_PRESS.saturating_sub(cx.background_executor().now() - since);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(rest).await;
             let _ = this.update(cx, |this, cx| this.spring_back(switch, cx));
@@ -1148,7 +1148,7 @@ impl SimulatorPanel {
                 // It did so before, but something else held the switch, or its type
                 // was another one.
                 true => {
-                    let held = (Holder::Joystick, Instant::now());
+                    let held = (Holder::Joystick, cx.background_executor().now());
                     self.held_down.insert(switch, held);
                 }
                 false => self.set_switch(switch, Position::Up, cx),
@@ -1167,7 +1167,7 @@ impl SimulatorPanel {
     pub(crate) fn press(&mut self, press: Press, holder: Holder, cx: &mut Context<Self>) {
         let Some(radio) = &self.radio else { return };
         if let Entry::Vacant(free) = self.pressed.entry(press) {
-            free.insert((holder, Instant::now()));
+            free.insert((holder, cx.background_executor().now()));
             set_pressed(radio, press, true);
             cx.notify();
         }
@@ -1182,7 +1182,7 @@ impl SimulatorPanel {
         };
         self.pressed.remove(&press);
         cx.notify();
-        let rest = SHORTEST_PRESS.saturating_sub(since.elapsed());
+        let rest = SHORTEST_PRESS.saturating_sub(cx.background_executor().now() - since);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(rest).await;
             let _ = this.update(cx, |this, _| {
@@ -1222,7 +1222,8 @@ impl SimulatorPanel {
         let up = 1024 - (y * 2048.).round() as i16;
         match what {
             Drag::Screen => {
-                self.touched.get_or_insert_with(Instant::now);
+                self.touched
+                    .get_or_insert_with(|| cx.background_executor().now());
                 if let (Some(radio), Some(screen)) = (&self.radio, &self.screen) {
                     let place = |part: f32, size: u32| (part * (size - 1) as f32).round() as u16;
                     let _ = radio
@@ -1248,8 +1249,11 @@ impl SimulatorPanel {
         let sticks = match self.drag.take() {
             Some(Drag::Screen) => {
                 // Like a key, not so soon that the radio misses it.
-                let since = self.touched.take().unwrap_or_else(Instant::now);
-                let rest = SHORTEST_PRESS.saturating_sub(since.elapsed());
+                let since = self
+                    .touched
+                    .take()
+                    .unwrap_or_else(|| cx.background_executor().now());
+                let rest = SHORTEST_PRESS.saturating_sub(cx.background_executor().now() - since);
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(rest).await;
                     let _ = this.update(cx, |this, _| {
