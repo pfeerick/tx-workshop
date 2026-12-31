@@ -1,6 +1,6 @@
 # EdgeTX radio specification
 
-> This is a copy, exported on 28 December 2026. The [live document](https://claude.ai/artifact/FbdrafQDDQixsvDA2k64iQ) is the master copy, so questions and corrections belong there. Don’t edit this file. It has other examples where that one quotes real files. Otherwise it is the same.
+> This is a copy, exported on 31 December 2026. The [live document](https://claude.ai/artifact/FbdrafQDDQixsvDA2k64iQ) is the master copy, so questions and corrections belong there. Don’t edit this file. It has other examples where that one quotes real files. Otherwise it is the same.
 
 This is what a builder needs for TX Workshop, an app to open, edit and save models and settings for EdgeTX radios, and to try them in the simulator. It covers all 49 radios that have a simulator. Rules that follow the screen are given by screen type, such as colourlcd or bw128, and “Screen types” explains those names. Rules that don’t follow the screen are given by radio. Where a rule names neither, it is the same on all radios as far as we know. It holds facts only, with no EdgeTX or Companion code. It was written by a Claude thread that has read their source, so builders must not contact that thread or open that source.
 
@@ -314,7 +314,7 @@ Input lines are the items of the top-level list `expoData`, sorted by `chn`. A m
 | `weight`, `offset` | Percentage from -100 to 100, or a source to take it from | R, limits S |
 | `curve` | A nested `type` and `value`, see Curves | R |
 | `swtch`, `flightModes` | As for mixes | R for `swtch`, `flightModes` S |
-| `trimSource` | `0` uses the stick’s own trim, `1` none, `-1` to `-4` trim T1 to T4 | Stored R, effect S |
+| `trimSource` | `0` uses the stick’s own trim, `1` none, `-1` to `-4` trim T1 to T4 | R for 0, -2 and -3, rest S |
 | `scale` | Only for a telemetry source: the sensor value that counts as 100%, with the sensor’s decimals. `200` is 20.0 V for a sensor with one decimal. | R |
 | `name` | Names this line only, up to 6 bytes | S |
 
@@ -1302,9 +1302,13 @@ These are at the top level of the model file.
 | `throttleReversed` | `1` turns the throttle stick around | R |
 | `thrTraceSrc` | What counts as the throttle for timers and the throttle warning: `Thr`, a knob or slider such as `P1`, or a channel such as `ch(4)`. Anything else becomes `Thr`, also a name with `!` in front. | Names R, use S |
 | `thrTrim` | `1` makes the throttle trim move only the idle end | R |
-| `thrTrimSw` | Which trim is the throttle’s: `0` its own, `1` the elevator’s, `2` the rudder’s, `3` the aileron’s. The two trims swap places. | `0` and `2` R, rest S |
+| `thrTrimSw` | Which stick’s trim moves only the idle end, when thrTrim is 1: `0` the throttle’s, `1` the elevator’s, `2` the rudder’s, `3` the aileron’s. The two trims don’t swap places, see below. | `R` |
 
 With `thrTrim: 1`, idle is -100% with the trim at -128, -75% at 0 and -50% at 128. Full throttle stays at 100% (R). Each click of the throttle trim is then 4, whatever `trimInc` says (S).
+
+**`thrTrimSw` alone doesn’t give the throttle another trim.** Every trim keeps its place, its value and its stick (R). With `thrTrim: 1` and `thrTrimSw: 1`, the elevator’s trim acts on the elevator in the idle-end way, and the throttle’s trim becomes a normal one. That is rarely what a person wants. To really use the elevator’s trim for the throttle’s idle, also change the inputs: `trimSource: -2` in the throttle’s line and `trimSource: -3` in the elevator’s. Then the elevator’s trim moved only the throttle’s idle, from -75% to -50%, and the throttle’s trim moved the elevator (R).
+
+With `thrTrim: 0`, `thrTrimSw` changes nothing (R), except that with `throttleReversed: 1` the chosen trim is the one that is turned around (S). The steps of 4 also belong to the chosen trim (S).
 
 ### Checks before flight
 
@@ -1433,6 +1437,41 @@ These matter when the radio is plugged into a computer as a joystick. The simula
 
 - A channel uses the buttons from `btn_num` to `btn_num` plus `switch_npos`, or one fewer for two or three positions in Companion mode. Keep the last at 31 or below.
 - Warn when two channels use the same button, axis or sim axis. The radio warns too, but allows it. It doesn’t warn about slider, dial and wheel, which can be used more than once.
+
+**What the computer gets in classic mode.** The radio calls itself a game pad. Each report has 19 bytes, without a report number (S):
+
+| Bytes | What |
+| --- | --- |
+| 0 to 2 | 24 buttons, one bit each. Channel 9 is button 1, the lowest bit of byte 0. Channel 32 is button 24. A button is on while its channel is above 0. |
+| 3 and 4 | Channel 1: X |
+| 5 and 6 | Channel 2: Y |
+| 7 and 8 | Channel 3: Z |
+| 9 and 10 | Channel 4: rotX |
+| 11 and 12 | Channel 5: rotY |
+| 13 and 14 | Channel 6: rotZ |
+| 15 and 16 | Channel 7: slider |
+| 17 and 18 | Channel 8: dial. In 2.8 a second slider. |
+
+Each axis has 16 bits with the low byte first. -100% is 0, 0% is 1024 and 100% is the highest value. Anything beyond -100% or 100% is cut off. The highest value depends on the version and the radio:
+
+| Firmware | Highest value | Battery |
+| --- | --- | --- |
+| Up to 2.10 | 2047 | No |
+| 2.11.0 to 2.12.2 | 2048 | One more byte at the end, 0 to 100% |
+| From 2.12.3, with 3.0 and 3.1 | 2047 | No |
+| The nine radios below, from 2.11 | 2048 | No |
+
+So the app should read the layout and the range from the radio’s own HID description.
+
+**Nine radios have no advanced mode** from 2.11 on: `commando8`, `pocket`, `t20`, `tprov2`, `tx12mk2`, `x7access`, `x9dp2019`, `x9e` and `zorro` (S, and seen in the release files). They always use classic mode. The `x9dp2019` had none in 2.10 either. The settings stay in the model file (R for the `x9e`), but do nothing.
+
+**Advanced mode** sends axes from 0 to 2048 from 2.11 on, and adds a battery byte (S).
+
+**Serial number:** every radio sends one, but most send the same (S, and seen in the release files).
+
+- Radios with a `.bin` file, such as the `t15` and `gx12`, all send `00000000001B`. It can’t tell two radios apart.
+- Radios with a `.uf2` file, such as the `tx16smk3`, send 12 hex digits made from the number in their processor. It should differ for each radio, and stay the same for one radio.
+- To know the type of radio, use the product name, such as `Jumper T15 Joystick` or `RadioMaster GX12 Joystick`. The manufacturer’s name is always `OpenTX`, and the USB number is `1209:4F54` for all.
 
 **What the computer sees when two channels share one.** All of this is S, the same in 2.12.6 and 3.1. It was not tried with a real radio and computer.
 
