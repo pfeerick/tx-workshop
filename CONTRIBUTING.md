@@ -92,6 +92,12 @@ It saves the radio's screen as `screen.ppm`. If you change `crates/simulator`, a
 cargo test --release -p tx-workshop-simulator --test real_module -- --ignored
 ```
 
+If you change how the app compares the model with the one on the simulated radio, also run this test with the module of a radio that has sticks and a colour screen. Set `TX_WORKSHOP_MODULE` as above, and `TX_WORKSHOP_BOARD` to the radio's name in `radio.yml`, such as `tx16smk3`. Without that, it is a T15:
+
+```sh
+cargo test -p tx-workshop a_real_radio -- --ignored
+```
+
 The tests for sound don't need speakers and don't make any noise. If you change `crates/sound`, also listen to it on a computer with speakers. It should be smooth, without gaps or clicks:
 
 ```sh
