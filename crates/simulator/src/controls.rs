@@ -126,6 +126,10 @@ impl Controls {
         self.trims
     }
 
+    pub fn switch_count(&self) -> usize {
+        self.switches.len()
+    }
+
     /// The sticks and then the knobs.
     pub fn inputs(&self) -> impl Iterator<Item = Analog> + use<> {
         let knobs = self.analogs.len() - self.sticks.len();

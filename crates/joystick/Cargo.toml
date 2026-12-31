@@ -1,0 +1,22 @@
+[package]
+name = "tx-workshop-joystick"
+description = "Moves TX Workshop's simulated radio with a USB joystick or a connected radio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tx-workshop-simulator.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+evdev = "0.13.2"
+rustix = { version = "1", features = ["event"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+# On a Mac, other programs can use the joystick at the same time.
+hidapi = { version = "2.6.7", default-features = false, features = ["macos-shared-device"] }
+
+[dev-dependencies]
+tempfile = "3"
