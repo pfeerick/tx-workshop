@@ -26,6 +26,14 @@ impl Analog {
         Analog::RightStickAcross,
     ];
     const CAR: &[Analog] = &[Analog::Steering, Analog::Trigger];
+
+    /// The number of the trim next to this control, counted from 0. Knobs have
+    /// none, and some radios have more trims that belong to no control.
+    pub fn trim(self) -> Option<u8> {
+        let place = |all: &[Analog]| all.iter().position(|input| *input == self);
+        let trim = place(Self::STICKS).or_else(|| place(Self::CAR))?;
+        Some(trim as u8)
+    }
 }
 
 /// How far to turn a knob that has six fixed positions, for one of them counted
@@ -57,6 +65,23 @@ impl Key {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Switch(pub u8);
 
+/// One of the two buttons of a trim. Trims are counted from 0 for T1. The first
+/// ones belong to the sticks, or to a car's wheel and trigger, see
+/// [`Analog::trim`]. The others belong to no control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TrimButton {
+    pub trim: u8,
+    /// The button that raises the trim: up, or right.
+    pub up: bool,
+}
+
+impl TrimButton {
+    /// The module's number for it.
+    pub(crate) fn number(self) -> i32 {
+        i32::from(self.trim) * 2 + i32::from(self.up)
+    }
+}
+
 /// Where the sticks, knobs and switches are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Controls {
@@ -65,6 +90,7 @@ pub struct Controls {
     /// The sticks and then the knobs.
     analogs: Vec<i16>,
     switches: Vec<Position>,
+    trims: u8,
 }
 
 impl Controls {
@@ -85,7 +111,19 @@ impl Controls {
             sticks,
             analogs: vec![0; sticks.len() + knobs],
             switches: vec![Position::Up; switches],
+            trims: 0,
         }
+    }
+
+    /// The same with this many trims. Without this, the radio has none to press
+    /// or read. The number has to be right: a module doesn't check it, and
+    /// setting a trim that the radio lacks changes something else in its model.
+    pub fn with_trims(self, trims: u8) -> Self {
+        Self { trims, ..self }
+    }
+
+    pub fn trims(&self) -> u8 {
+        self.trims
     }
 
     /// The sticks and then the knobs.

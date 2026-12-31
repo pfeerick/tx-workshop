@@ -10,10 +10,11 @@ use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 use wasmtime::{Instance, Linker, Store, TypedFunc, WasmParams, WasmResults};
 
-use crate::controls::{Analog, Controls, Key, Position, Switch};
+use crate::controls::{Analog, Controls, Key, Position, Switch, TrimButton};
 use crate::error::{AtPath, Error, Result};
 use crate::firmware::Firmware;
 use crate::host::{self, Shared, ThreadState};
+use crate::live::{LiveValues, LiveVariable};
 use crate::memory::GuestMemory;
 use crate::screen::Screen;
 use crate::sound::Sound;
@@ -27,6 +28,8 @@ const STOP_LIMIT: Duration = Duration::from_secs(15);
 const END_LIMIT: Duration = Duration::from_secs(5);
 const MOST_CHANNELS: u32 = 64;
 const MOST_BUTTONS: i32 = 32;
+const MOST_LOGICAL_SWITCHES: u32 = 128;
+const MOST_VARIABLES: i32 = 64;
 
 /// Something the simulated radio did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +48,8 @@ pub enum Command {
     Key(Key, bool),
     Switch(i32, i32),
     Button(u8, bool),
+    TrimButton(TrimButton, bool),
+    Trim(u8, i16),
     Scroll(i32),
     Touch(Option<(u16, u16)>),
     Stop(Sender<Result<()>>),
@@ -67,8 +72,8 @@ pub struct StartOptions {
 #[derive(Default)]
 struct Latest {
     screen: Option<Arc<Screen>>,
-    channels: Vec<i16>,
     buttons: Vec<bool>,
+    live: LiveValues,
 }
 
 /// A running simulated radio.
@@ -157,7 +162,13 @@ impl Simulator {
 
     /// The latest channel outputs, updated 50 times a second. 1024 is 100%.
     pub fn channels(&self) -> Vec<i16> {
-        self.latest.lock().unwrap().channels.clone()
+        self.latest.lock().unwrap().live.channels.clone()
+    }
+
+    /// The channels and everything else that the radio works out, updated 50
+    /// times a second.
+    pub fn live_values(&self) -> LiveValues {
+        self.latest.lock().unwrap().live.clone()
     }
 
     /// Which of the buttons SW1 to SW6 are on, updated with the channels. Empty
@@ -199,6 +210,20 @@ impl Simulator {
     /// counted from 0.
     pub fn set_button(&self, button: u8, down: bool) -> Result<()> {
         self.send(Command::Button(button, down))
+    }
+
+    /// Presses or releases a trim button. The radio samples these too, so leave
+    /// some time, such as 100 ms, between the two. A real radio repeats the step
+    /// while the button is held, and so does this one.
+    pub fn set_trim_button(&self, button: TrimButton, down: bool) -> Result<()> {
+        self.send(Command::TrimButton(button, down))
+    }
+
+    /// Moves a trim, counted from 0, in the active flight mode. It goes no
+    /// further than [`LiveValues::trim_range`]. Nothing happens if the radio
+    /// doesn't have it, see [`Controls::with_trims`].
+    pub fn set_trim(&self, trim: u8, value: i16) -> Result<()> {
+        self.send(Command::Trim(trim, value))
     }
 
     /// Turns the scroll wheel.
@@ -245,9 +270,11 @@ struct Radio {
     instance: Instance,
     screen: Buffer,
     size: (u32, u32, u32),
-    channels: Buffer,
+    /// Room for the largest list of live values.
+    values: Buffer,
     /// The switch numbers of the buttons SW1 to SW6.
     buttons: Vec<i32>,
+    trims: u8,
 }
 
 /// Memory inside the module.
@@ -287,11 +314,12 @@ impl Radio {
                 length: 0,
             },
             size: (0, 0, 0),
-            channels: Buffer {
+            values: Buffer {
                 address: 0,
                 length: 0,
             },
             buttons: Vec::new(),
+            trims: options.controls.trims(),
         };
         if radio.has("_initialize") {
             radio.call::<_, ()>("_initialize", ())?;
@@ -310,7 +338,7 @@ impl Radio {
         let length = Screen::byte_length(width, height, depth)
             .ok_or_else(|| Error::Crashed("its screen has an impossible size".into()))?;
         radio.screen = radio.allocate(length)?;
-        radio.channels = radio.allocate(MOST_CHANNELS * 2)?;
+        radio.values = radio.allocate((MOST_CHANNELS * 2).max(MOST_LOGICAL_SWITCHES))?;
         radio.call::<_, ()>(
             "simuStart",
             (
@@ -340,6 +368,18 @@ impl Radio {
 
     fn has(&mut self, name: &str) -> bool {
         self.instance.get_func(&mut self.store, name).is_some()
+    }
+
+    /// Calls a function that a module can do without.
+    fn call_if_there<P: WasmParams, R: WasmResults>(
+        &mut self,
+        name: &str,
+        parameters: P,
+    ) -> Result<Option<R>> {
+        if !self.has(name) {
+            return Ok(None);
+        }
+        self.call(name, parameters).map(Some)
     }
 
     fn call<P: WasmParams, R: WasmResults>(&mut self, name: &str, parameters: P) -> Result<R> {
@@ -398,10 +438,10 @@ impl Radio {
             }
             if refreshed.elapsed() >= REFRESH {
                 refreshed = Instant::now();
-                let channels = self.copy_channels()?;
+                let live = self.live_values()?;
                 let buttons = self.buttons()?;
                 let mut latest = latest.lock().unwrap();
-                latest.channels = channels;
+                latest.live = live;
                 latest.buttons = buttons;
             }
         }
@@ -417,6 +457,23 @@ impl Radio {
                 Some(switch) => self.call("simuSetSwitch", (*switch, if down { 1 } else { -1 })),
                 None => Ok(()),
             },
+            Command::TrimButton(TrimButton { trim, .. }, _) | Command::Trim(trim, _)
+                if trim >= self.trims =>
+            {
+                Ok(())
+            }
+            Command::TrimButton(button, down) => {
+                let parameters = (button.number(), i32::from(down));
+                self.call_if_there("simuSetTrim", parameters)
+                    .map(Option::unwrap_or_default)
+            }
+            Command::Trim(trim, value) => {
+                // The radio takes any number, also one past the ends.
+                let range = self.trim_range()?;
+                let parameters = (i32::from(trim), i32::from(value.clamp(-range, range)));
+                self.call_if_there("simuSetTrimValue", parameters)
+                    .map(Option::unwrap_or_default)
+            }
             Command::Scroll(steps) => self.call("simuRotaryEncoderEvent", steps),
             Command::Touch(Some((x, y))) => {
                 self.call("simuTouchDown", (i32::from(x), i32::from(y)))
@@ -451,18 +508,65 @@ impl Radio {
             .collect()
     }
 
-    fn copy_channels(&mut self) -> Result<Vec<i16>> {
-        let count: u32 = self.call(
-            "simuCopyChannelOutputs",
-            (self.channels.address, MOST_CHANNELS),
-        )?;
-        let bytes = self.read(self.channels, count.min(MOST_CHANNELS) * 2)?;
+    fn live_values(&mut self) -> Result<LiveValues> {
+        let flight_mode: Option<i32> = self.call_if_there("simuGetFlightMode", ())?;
+        Ok(LiveValues {
+            channels: self.copy_outputs("simuCopyChannelOutputs")?,
+            mixes: self.copy_outputs("simuCopyMixOutputs")?,
+            logical_switches: self.copy_logical_switches()?,
+            flight_mode: flight_mode.map(|mode| mode as u8),
+            global_variables: self.global_variables(flight_mode.unwrap_or(0))?,
+            trims: self.trim_values()?,
+            trim_range: self.trim_range()?,
+        })
+    }
+
+    fn trim_values(&mut self) -> Result<Vec<i16>> {
+        if !self.has("simuGetTrimValue") {
+            return Ok(Vec::new());
+        }
+        (0..i32::from(self.trims))
+            .map(|trim| Ok(self.call::<_, i32>("simuGetTrimValue", trim)? as i16))
+            .collect()
+    }
+
+    fn trim_range(&mut self) -> Result<i16> {
+        let range: Option<i32> = self.call_if_there("simuGetTrimRange", ())?;
+        Ok(range.unwrap_or(0).clamp(0, i32::from(i16::MAX)) as i16)
+    }
+
+    fn global_variables(&mut self, flight_mode: i32) -> Result<Vec<LiveVariable>> {
+        let count: Option<i32> = self.call_if_there("simuGetNumGVars", ())?;
+        (0..count.unwrap_or(0).min(MOST_VARIABLES))
+            .map(|variable| {
+                let packed = self.call("simuGetGVar", (variable, flight_mode))?;
+                Ok(LiveVariable::from_packed(packed))
+            })
+            .collect()
+    }
+
+    /// Has the module copy a list of values, and returns how many it copied.
+    fn copy_values(&mut self, function: &str, most: u32) -> Result<u32> {
+        let parameters = (self.values.address, most);
+        let count: Option<u32> = self.call_if_there(function, parameters)?;
+        Ok(count.unwrap_or(0).min(most))
+    }
+
+    fn copy_outputs(&mut self, function: &str) -> Result<Vec<i16>> {
+        let count = self.copy_values(function, MOST_CHANNELS)?;
+        let bytes = self.read(self.values, count * 2)?;
         Ok(bytes
             .as_chunks::<2>()
             .0
             .iter()
             .map(|value| i16::from_le_bytes(*value))
             .collect())
+    }
+
+    fn copy_logical_switches(&mut self) -> Result<Vec<bool>> {
+        let count = self.copy_values("simuCopyLogicalSwitches", MOST_LOGICAL_SWITCHES)?;
+        let bytes = self.read(self.values, count)?;
+        Ok(bytes.into_iter().map(|byte| byte != 0).collect())
     }
 }
 
