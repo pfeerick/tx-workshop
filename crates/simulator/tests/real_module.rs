@@ -145,6 +145,11 @@ fn edited_mixes_arrive_after_a_stop_and_a_start() {
     wait_until("the button's light", || {
         radio.buttons() == [false, true, false, false, false, false]
     });
+    // A new model has white lights, also on a radio with colours.
+    let colours = (radio.live_values().buttons.iter())
+        .map(|button| button.colour.unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(colours, [0, 0xFF_FFFF, 0, 0, 0, 0]);
     radio.set_button(1, false).unwrap();
     radio.stop().unwrap();
 }

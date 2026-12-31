@@ -14,7 +14,7 @@ use crate::controls::{Analog, Controls, Key, Position, Switch, TrimButton};
 use crate::error::{AtPath, Error, Result};
 use crate::firmware::Firmware;
 use crate::host::{self, Shared, ThreadState};
-use crate::live::{LiveValues, LiveVariable};
+use crate::live::{LiveButton, LiveValues, LiveVariable};
 use crate::memory::GuestMemory;
 use crate::screen::Screen;
 use crate::sound::Sound;
@@ -72,7 +72,6 @@ pub struct StartOptions {
 #[derive(Default)]
 struct Latest {
     screen: Option<Arc<Screen>>,
-    buttons: Vec<bool>,
     live: LiveValues,
 }
 
@@ -174,7 +173,8 @@ impl Simulator {
     /// Which of the buttons SW1 to SW6 are on, updated with the channels. Empty
     /// if the module can't tell. The GX12 has SD and SA after them.
     pub fn buttons(&self) -> Vec<bool> {
-        self.latest.lock().unwrap().buttons.clone()
+        let buttons = self.live_values().buttons;
+        buttons.into_iter().map(|button| button.is_on).collect()
     }
 
     /// What the radio plays, with its own volume already applied. It ends when
@@ -439,10 +439,7 @@ impl Radio {
             if refreshed.elapsed() >= REFRESH {
                 refreshed = Instant::now();
                 let live = self.live_values()?;
-                let buttons = self.buttons()?;
-                let mut latest = latest.lock().unwrap();
-                latest.live = live;
-                latest.buttons = buttons;
+                latest.lock().unwrap().live = live;
             }
         }
         Ok(())
@@ -502,15 +499,22 @@ impl Radio {
         })
     }
 
-    fn buttons(&mut self) -> Result<Vec<bool>> {
+    fn buttons(&mut self) -> Result<Vec<LiveButton>> {
         (0..self.buttons.len() as i32)
-            .map(|button| Ok(self.call::<_, i32>("simuGetCustomSwitchState", button)? != 0))
+            .map(|button| {
+                let colour: Option<u32> = self.call_if_there("simuGetCustomSwitchColor", button)?;
+                Ok(LiveButton {
+                    is_on: self.call::<_, i32>("simuGetCustomSwitchState", button)? != 0,
+                    colour: colour.map(|colour| colour & 0xFF_FFFF),
+                })
+            })
             .collect()
     }
 
     fn live_values(&mut self) -> Result<LiveValues> {
         let flight_mode: Option<i32> = self.call_if_there("simuGetFlightMode", ())?;
         Ok(LiveValues {
+            buttons: self.buttons()?,
             channels: self.copy_outputs("simuCopyChannelOutputs")?,
             mixes: self.copy_outputs("simuCopyMixOutputs")?,
             logical_switches: self.copy_logical_switches()?,
