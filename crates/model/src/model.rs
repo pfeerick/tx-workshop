@@ -1740,8 +1740,13 @@ impl Model {
                 (Block::Section(section), Some(Block::Section(sent))) => {
                     for entry in sent.entries() {
                         let is_same = section.entry_meaning(&entry) == sent.entry_meaning(&entry);
-                        if !is_same && is_entry_after_saving(sent, section, &entry, radio) {
+                        if is_same {
+                            continue;
+                        }
+                        if is_entry_after_saving(sent, section, &entry, radio) {
                             section.replace_entry(&entry, sent);
+                        } else if section.kind.key == FLIGHT_MODE_DATA.key {
+                            flight_mode::restore_lost_trims(sent, section, &entry, radio);
                         }
                     }
                 }
@@ -1809,6 +1814,19 @@ impl Model {
             }
         }
         different
+    }
+
+    /// Whether two copies differ in the values of their trims and in nothing else
+    /// that can be edited, as they do after someone pressed the trim buttons.
+    pub fn only_trims_differ(&self, other: &Model) -> bool {
+        let is_value = |path: &String| {
+            let steps: Vec<_> = path.split('.').collect();
+            matches!(steps[..], ["flightModeData", _, "trim", _, "value"])
+        };
+        let settings = self.different_settings(Part::FlightModes, other);
+        let mut parts = self.differences(other);
+        parts.retain(|part| self.problem(*part).is_none() && other.problem(*part).is_none());
+        parts == [Part::FlightModes] && !settings.is_empty() && settings.iter().all(is_value)
     }
 
     /// Whether there is anything to save.

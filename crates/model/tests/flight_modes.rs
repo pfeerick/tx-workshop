@@ -216,6 +216,37 @@ fn tells_no_value_from_zero() {
 }
 
 #[test]
+fn tells_pressed_trims_from_other_changes() {
+    let original = model(RADIO);
+    let only_trims = |text: &str| {
+        let other = model(text);
+        let result = original.only_trims_differ(&other);
+        assert_eq!(other.only_trims_differ(&original), result);
+        result
+    };
+    let trimmed = RADIO.replace("value: 40", "value: 42");
+    assert!(only_trims(&trimmed));
+    assert!(only_trims(&trimmed.replace("value: -7", "value: 9")));
+    // A trim that wasn't in the file yet.
+    assert!(only_trims(&RADIO.replace(
+        "            mode: 7\n",
+        "            mode: 7\n            value: 3\n"
+    )));
+    assert!(!only_trims(RADIO));
+    for (from, to) in [
+        ("extendedTrims: 0", "extendedTrims: 1"),
+        ("mode: 31", "mode: 18"),
+        ("val: 30", "val: 31"),
+        ("\"Launch\"", "\"Land\""),
+        ("flightModeData:", "flightModeData:\n   x: 1"),
+        ("other: 1", "timers:\n   0:\n      start: 5"),
+    ] {
+        assert!(RADIO.contains(from));
+        assert!(!only_trims(&trimmed.replace(from, to)), "{to}");
+    }
+}
+
+#[test]
 fn undoes_what_the_radio_drops() {
     let sent = model(RADIO);
     let from_radio = RADIO
@@ -263,4 +294,13 @@ fn a_radio_can_have_more_trims() {
     };
     assert_eq!(restored(&T15), -9);
     assert_eq!(restored(&TX16S_MK3), 0);
+
+    // It comes back too if another trim was moved on the radio.
+    let mut from_radio = model(RADIO);
+    let edit = FlightModeEdit::TrimValue(1, 44);
+    from_radio.edit_flight_mode(0, edit, &T15).unwrap();
+    from_radio.restore_lost_settings(&sent, &T15);
+    let trims = from_radio.flight_modes()[0].trims;
+    assert_eq!((trims[1].value, trims[5].value), (44, -9));
+    assert!(sent.only_trims_differ(&from_radio));
 }
