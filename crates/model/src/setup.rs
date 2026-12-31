@@ -107,10 +107,11 @@ pub struct ModelSetup {
     pub throttle_reversed: bool,
     /// What counts as the throttle for timers and the check before flight.
     pub throttle_source: Source,
-    /// Whether the throttle's trim only moves its idle end.
+    /// Whether the trim of `throttle_trim` only moves the idle end of its stick.
     pub trims_idle_only: bool,
-    /// The stick whose trim is used for the throttle. The two sticks then swap
-    /// trims.
+    /// The stick whose trim `trims_idle_only` is for, normally the throttle. Each
+    /// trim stays with its stick. To trim the throttle with the elevator's trim,
+    /// their inputs have to take each other's trim as well.
     pub throttle_trim: Option<Stick>,
     pub stick_filter: Option<StickFilter>,
     /// The sticks and knobs that beep as they pass the middle, of those that the
