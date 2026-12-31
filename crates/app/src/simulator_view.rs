@@ -45,6 +45,8 @@ const BAR: Pixels = Scrollbar::width();
 /// Around the radio's screen.
 const BORDERS: Pixels = px(2.);
 const PAD: Pixels = px(116.);
+/// A line that can have a small button.
+const NOTE: Pixels = px(22.);
 const HANDLE: Pixels = px(18.);
 /// Knobs and sliders.
 const MOST_BETWEEN_STICKS: usize = 4;
@@ -464,6 +466,7 @@ impl SimulatorPanel {
         if busy || !(self.is_on() || has_changes) {
             return None;
         }
+        let has_trims = !self.moved_trims.is_empty();
         let row = |text: SharedString, buttons| question(text, buttons, cx);
         let changed = match self.changed.as_str() {
             "" => "The model was changed on the radio".to_owned(),
@@ -472,10 +475,14 @@ impl SimulatorPanel {
         match self.sync {
             Sync::Same if self.has_new_settings || !self.changed_settings.is_empty() => None,
             Sync::Same => Some(
-                div()
+                h_flex()
+                    .h(NOTE)
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("The radio has the same settings as the tables.")
+                    .child(match has_trims {
+                        true => "Only trims are different on the radio.",
+                        false => "The radio has the same settings as the tables.",
+                    })
                     .into_any_element(),
             ),
             Sync::NotEditable => Some(
@@ -523,6 +530,28 @@ impl SimulatorPanel {
                 ],
             )),
         }
+    }
+
+    /// Offers the trims that were moved on the radio.
+    fn trims_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let is_shown = !self.moved_trims.is_empty() && self.busy.is_none();
+        is_shown.then(|| {
+            h_flex()
+                .debug_selector(|| "moved-trims".into())
+                .flex_none()
+                .gap_2()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Trims were moved")
+                .child(
+                    Button::new("use-trims")
+                        .debug_selector(|| "use-trims".into())
+                        .xsmall()
+                        .outline()
+                        .label("Use in table")
+                        .on_click(cx.listener(|this, _, _, cx| this.ask_to_use_trims(cx))),
+                )
+        })
     }
 
     /// Says how the radio's own settings compare with those in the app.
@@ -819,16 +848,30 @@ impl SimulatorPanel {
             )
     }
 
-    /// The trims and variables that are shown are those of this mode.
-    fn flight_mode(&self, cx: &App) -> impl IntoElement + use<> {
+    /// The trims and variables that are shown are those of this mode. Moved trims
+    /// are offered in the same line, so that the trims below stay where they are.
+    fn flight_mode(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mode = self.flight_mode_label(cx).unwrap_or_else(|| "–".into());
-        h_flex()
+        let mode = h_flex()
             .id("flight-mode")
             .role(Role::Label)
             .aria_value(format!("Flight mode: {mode}"))
+            .flex_1()
+            .min_w_0()
             .gap_2()
-            .child(heading("Flight mode", cx))
-            .child(div().debug_selector(|| "active-mode".into()).child(mode))
+            .child(div().flex_none().child(heading("Flight mode", cx)))
+            .child(
+                div()
+                    .debug_selector(|| "active-mode".into())
+                    .min_w_0()
+                    .truncate()
+                    .child(mode),
+            );
+        h_flex()
+            .h(NOTE)
+            .gap_2()
+            .child(mode)
+            .children(self.trims_note(cx))
     }
 
     fn sticks(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement + use<> {

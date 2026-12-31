@@ -29,6 +29,7 @@ use crate::card_picture::for_screen;
 use crate::describe;
 use crate::document::Document;
 use crate::live_values::Kind;
+use crate::moved_trims::{self, MovedTrim};
 use crate::parts;
 use crate::previews::Previews;
 use crate::radio_document::RadioDocument;
@@ -50,6 +51,8 @@ pub enum PanelEvent {
     Send,
     /// Put the radio's changes in the table.
     Use(RadioChanges),
+    /// Move only these trims in the table, which is all that was changed.
+    UseTrims(RadioChanges, Vec<MovedTrim>),
     /// Ask what to keep: the table's version, or these changes.
     Compare(RadioChanges),
     /// Show the list of simulator modules.
@@ -129,6 +132,9 @@ pub struct SimulatorPanel {
     pub(crate) error: Option<SharedString>,
     /// What someone changed on the radio.
     radio_changes: Option<RadioChanges>,
+    /// Those that the table doesn't have yet, if trims are all that was changed
+    /// on the radio.
+    pub(crate) moved_trims: Vec<MovedTrim>,
     pub(crate) other_model: Option<String>,
     /// The radio's own settings, as the simulated radio has them.
     radio_settings: Option<RadioFile>,
@@ -252,6 +258,7 @@ impl SimulatorPanel {
             busy: None,
             error: None,
             radio_changes: None,
+            moved_trims: Vec::new(),
             other_model: None,
             radio_settings: None,
             changed_settings: Vec::new(),
@@ -307,6 +314,8 @@ impl SimulatorPanel {
     }
 
     /// Whether switching the radio off for good would lose someone's changes.
+    /// Moved trims don't count, because that would be nearly always. They stay
+    /// when it is switched on again.
     pub fn has_radio_changes(&self) -> bool {
         let model = self.radio_changes.is_some()
             && matches!(self.sync, Sync::RadioChanged | Sync::BothChanged);
@@ -511,7 +520,7 @@ impl SimulatorPanel {
     // Switching on and off
 
     /// Switches the radio on, with a fresh copy of the card and the table's
-    /// mixes.
+    /// mixes. Trims that were moved on it before stay there, as on a real one.
     pub fn start(&mut self, cx: &mut Context<Self>) {
         if self.work(cx).is_some() || !self.is_ready(cx) || self.is_on() || self.has_radio_changes()
         {
@@ -520,6 +529,8 @@ impl SimulatorPanel {
         let Some(model) = &self.model else { return };
         let (folder, file) = (model.folder.clone(), model.file.clone());
         let table = model.document.read(cx).model().clone();
+        let mut moved = std::mem::take(&mut self.moved_trims);
+        moved.retain(|trim| trim.is_untouched_in(&table));
         let settings = model.radio.read(cx).file().clone();
         let (firmware, changes) = self.simulators.read(cx).firmware(self.hardware.radio);
         let places = self.places.clone();
@@ -534,6 +545,7 @@ impl SimulatorPanel {
             move || -> Result<_> {
                 let firmware = firmware.map_or_else(|| places.load(radio), Ok)?;
                 let mut session = Session::prepare(&folder, &table, &settings, radio)?;
+                session.move_trims(&moved);
                 if let Some(file) = &file {
                     session.name_checklists(file)?;
                 }
@@ -850,12 +862,25 @@ impl SimulatorPanel {
     fn compare(&mut self, cx: &mut Context<Self>) {
         // The parts that were changed on the radio and not in the same way in
         // the table, since otherwise there is nothing to decide.
-        let undecided: Vec<_> = match (&self.radio_changes, self.table(cx)) {
+        let mut undecided: Vec<_> = match (&self.radio_changes, self.table(cx)) {
             (Some(changes), Some(table)) => (changes.parts.iter().copied())
                 .filter(|part| !table.has_same_part(*part, &changes.model))
                 .collect(),
             _ => Vec::new(),
         };
+        self.moved_trims = Vec::new();
+        if let (Some(changes), Some(table)) = (&self.radio_changes, self.table(cx))
+            && let Some(Some(sent)) = self.session.as_ref().map(|session| &session.sent)
+        {
+            let mut moved = moved_trims::only_moved(sent, changes);
+            if !moved.is_empty() {
+                moved.retain(|trim| !trim.is_in(table));
+                if moved.is_empty() {
+                    undecided.clear();
+                }
+            }
+            self.moved_trims = moved;
+        }
         if undecided.is_empty()
             && self.table(cx).is_some()
             && let Some(changes) = self.radio_changes.take()
@@ -868,11 +893,16 @@ impl SimulatorPanel {
         self.sync = match (table, sent) {
             (Some(table), Some(Some(sent))) => {
                 let on_radio = |part: &Part| {
+                    if !self.moved_trims.is_empty() {
+                        return false;
+                    }
                     let changes = self.radio_changes.as_ref();
                     changes.is_some_and(|c| c.parts.contains(part) && !undecided.contains(part))
                 };
                 let edited = parts::differing(table, sent);
-                match (edited.iter().all(on_radio), undecided.is_empty()) {
+                // Moved trims are there to use or leave, and nothing to decide.
+                let is_decided = undecided.is_empty() || !self.moved_trims.is_empty();
+                match (edited.iter().all(on_radio), is_decided) {
                     (true, true) => Sync::Same,
                     (false, true) => Sync::TableChanged,
                     (true, false) => Sync::RadioChanged,
@@ -954,6 +984,15 @@ impl SimulatorPanel {
             );
         }
         self.compare_settings(cx);
+    }
+
+    /// Asks for the trims that were moved on the radio to be moved in the table.
+    pub(crate) fn ask_to_use_trims(&mut self, cx: &mut Context<Self>) {
+        if let Some(changes) = self.radio_changes.clone()
+            && !self.moved_trims.is_empty()
+        {
+            cx.emit(PanelEvent::UseTrims(changes, self.moved_trims.clone()));
+        }
     }
 
     /// Asks for the radio's changes to be put in the table.
@@ -1713,6 +1752,59 @@ mod tests {
         assert_eq!(panel.read_with(cx, |panel, _| trims(panel)), ["–"; 4]);
     }
 
+    /// Run it with TX_WORKSHOP_MODULE set to the module of a T15 or another
+    /// radio with sticks and a colour screen, and TX_WORKSHOP_BOARD to its name
+    /// in the settings.
+    #[gpui::test]
+    #[ignore = "needs a real module"]
+    async fn a_real_radio_saves_its_trims_without_a_question(cx: &mut TestAppContext) {
+        let module = std::env::var_os("TX_WORKSHOP_MODULE").expect("set TX_WORKSHOP_MODULE");
+        let board = std::env::var("TX_WORKSHOP_BOARD").unwrap_or_else(|_| "t15".into());
+        let radio = RadioType::for_board(&board).unwrap();
+        let card = TestCard::new();
+        card.add_trims();
+        card.change_radio("board: t15", &format!("board: {board}"));
+        let (_main, panel, cx) = open(&card, true, cx);
+        let simulators = panel.read_with(cx, |panel, _| panel.simulators.clone());
+        simulators.update(cx, |all, cx| all.import(radio, module.into(), cx));
+        cx.run_until_parked();
+        switch_on(&panel, cx);
+        let trims = |panel: &SimulatorPanel| [0, 1, 2, 3].map(|trim| panel.trim_text(trim));
+        // The elevator's trim, on the right in mode 2.
+        wait_until("the model", &panel, cx, |panel| {
+            trims(panel) == ["0", "0", "+12", "0"]
+        });
+        let press = |cx: &mut VisualTestContext| {
+            let press = Press::Trim(TrimButton { trim: 2, up: true });
+            panel.update(cx, |panel, cx| panel.press(press, Holder::Mouse, cx));
+            std::thread::sleep(SHORTEST_PRESS);
+            panel.update(cx, |panel, cx| panel.release(press, Holder::Mouse, cx));
+            cx.executor().advance_clock(SHORTEST_PRESS);
+            cx.run_until_parked();
+        };
+        // The card wasn't written by a radio, so its first save also adds things.
+        press(cx);
+        wait_until("the first save", &panel, cx, |panel| {
+            panel.has_radio_changes()
+        });
+        panel.update(cx, |panel, cx| panel.ask_to_use(cx));
+        cx.run_until_parked();
+        press(cx);
+        wait_until("the trim", &panel, cx, |panel| trims(panel)[2] == "+16");
+        wait_until("the file", &panel, cx, |panel| {
+            assert!(!panel.has_radio_changes(), "{}", panel.changed);
+            panel.moved_trims.len() == 1
+        });
+        let button = cx.debug_bounds("use-trims").unwrap().center();
+        cx.simulate_click(button, Modifiers::none());
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| {
+            let modes = panel.table(cx).unwrap().flight_modes();
+            assert_eq!(modes[0].trims[1].value, 16);
+            assert!(panel.moved_trims.is_empty() && !panel.has_radio_changes());
+        });
+    }
+
     #[gpui::test]
     async fn a_trim_that_another_flight_mode_lacks_has_no_value(cx: &mut TestAppContext) {
         let card = TestCard::new();
@@ -1857,6 +1949,89 @@ mod tests {
         let (stick, [channel, switch, variable]) = shown(544., &mut other);
         assert!(channel.unwrap().top() > stick.bottom());
         assert!(switch.is_none() && variable.is_none());
+    }
+
+    #[gpui::test]
+    async fn moved_trims_are_offered_without_asking(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.add_trims();
+        let (main, panel, cx) = open(&card, true, cx);
+        let trims = |cx: &mut VisualTestContext| {
+            panel.read_with(cx, |panel, cx| {
+                let modes = panel.table(cx).unwrap().flight_modes();
+                [(0, 0), (0, 1), (1, 0)].map(|(mode, trim): (usize, usize)| {
+                    let trims = modes[mode].trims;
+                    trims[trim].value
+                })
+            })
+        };
+        switch_on(&panel, cx);
+        let button = |cx: &mut VisualTestContext| cx.debug_bounds("trim-1-up").unwrap();
+        let place = button(cx);
+        change_on_radio(&panel, "value: 12", "value: 16", cx);
+        change_on_radio(&panel, "value: 30", "value: -4", cx);
+        wait_until("the trims", &panel, cx, |panel| {
+            panel.moved_trims.len() == 2
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("moved-trims").is_some());
+        assert_eq!(button(cx), place, "it stays where someone clicks it");
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.sync, Sync::Same);
+            assert!(!panel.has_radio_changes(), "nothing has to be decided");
+        });
+
+        // An edit in the table doesn't undo them on the radio.
+        main_window::set_first_weight(&main, 60, cx);
+        assert_eq!(
+            panel.read_with(cx, |panel, _| panel.sync),
+            Sync::TableChanged
+        );
+        panel.update(cx, |_, cx| cx.emit(PanelEvent::Send));
+        wait_until("the restart", &panel, cx, |panel| {
+            panel.is_on() && panel.sync == Sync::Same && panel.moved_trims.len() == 2
+        });
+        let is_on_radio = |cx: &mut VisualTestContext| {
+            let path = panel.read_with(cx, |panel, _| panel.session.as_ref().unwrap().model_path());
+            let text = fs::read_to_string(path).unwrap();
+            text.contains("weight: 60") && text.contains("value: 16")
+        };
+        assert!(is_on_radio(cx));
+        assert_eq!(trims(cx), [0, 12, 30]);
+
+        // Nor does switching the radio off and on.
+        panel.update(cx, |panel, cx| panel.stop(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("moved-trims").is_some());
+        switch_on(&panel, cx);
+        assert!(is_on_radio(cx));
+        wait_until("the trims again", &panel, cx, |panel| {
+            panel.sync == Sync::Same && panel.moved_trims.len() == 2
+        });
+        cx.run_until_parked();
+
+        let button = cx.debug_bounds("use-trims").unwrap().center();
+        cx.simulate_click(button, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(trims(cx), [0, 16, -4]);
+        assert_eq!(main_window::weights(&main, cx)[0], "60%");
+        assert!(cx.debug_bounds("moved-trims").is_none());
+        cx.executor().advance_clock(LOOK_FOR_CHANGES * 2);
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.sync, Sync::Same);
+            assert!(panel.moved_trims.is_empty());
+        });
+
+        // With another change on the radio, there is something to decide.
+        change_on_radio(&panel, "value: 16", "value: 20", cx);
+        change_on_radio(&panel, "weight: 50", "weight: 25", cx);
+        wait_until("the change", &panel, cx, |panel| {
+            panel.sync == Sync::RadioChanged
+        });
+        panel.read_with(cx, |panel, _| {
+            assert!(panel.has_radio_changes() && panel.moved_trims.is_empty());
+        });
     }
 
     #[gpui::test]

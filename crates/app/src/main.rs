@@ -50,6 +50,7 @@ mod model_picker;
 mod model_settings;
 mod models;
 mod modules;
+mod moved_trims;
 mod new_transmitter;
 mod output_editor;
 mod output_table;
