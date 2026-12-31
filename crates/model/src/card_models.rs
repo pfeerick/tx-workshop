@@ -85,7 +85,7 @@ impl Card {
         let (file, path) = self.new_file(&settings)?;
         let mut model = Model::from_bytes(&path, start.into_bytes());
         model.edit_setup(SetupEdit::Name(new.name.clone()), radio)?;
-        let sticks = sticks_in_order(settings.channel_order().unwrap_or(0), radio);
+        let sticks = radio.sticks_on_channels(settings.channel_order().unwrap_or(0));
         for (number, stick) in (0_u8..).zip(sticks) {
             let channel = u32::from(number);
             let source = SourceKind::Stick(stick);
@@ -517,26 +517,29 @@ fn check_model_name(name: &str, radio: &RadioType) -> Result<(), Error> {
     )
 }
 
-/// The sticks for the first channels.
-fn sticks_in_order(order: u8, radio: &RadioType) -> Vec<Stick> {
-    let Some(order) = order_of_channels(order, radio) else {
-        return radio.sticks.to_vec();
-    };
-    if radio.is_for_cars() {
-        return match order.starts_with("TH") {
-            true => vec![Stick::Trigger, Stick::Steering],
-            false => vec![Stick::Steering, Stick::Trigger],
+impl RadioType {
+    /// The sticks that the first channels of a new model have, for an order of
+    /// channels: a place in [`NewCard::channel_orders`](crate::NewCard::channel_orders).
+    pub fn sticks_on_channels(&self, order: u8) -> Vec<Stick> {
+        let Some(order) = order_of_channels(order, self) else {
+            return self.sticks.to_vec();
         };
+        if self.is_for_cars() {
+            return match order.starts_with("TH") {
+                true => vec![Stick::Trigger, Stick::Steering],
+                false => vec![Stick::Steering, Stick::Trigger],
+            };
+        }
+        (order.chars())
+            .filter_map(|letter| match letter {
+                'R' => Some(Stick::Rudder),
+                'E' => Some(Stick::Elevator),
+                'T' => Some(Stick::Throttle),
+                'A' => Some(Stick::Aileron),
+                _ => None,
+            })
+            .collect()
     }
-    (order.chars())
-        .filter_map(|letter| match letter {
-            'R' => Some(Stick::Rudder),
-            'E' => Some(Stick::Elevator),
-            'T' => Some(Stick::Throttle),
-            'A' => Some(Stick::Aileron),
-            _ => None,
-        })
-        .collect()
 }
 
 fn free_receiver(setup: &ModuleSetup, others: &[ModuleSetup]) -> Option<i32> {

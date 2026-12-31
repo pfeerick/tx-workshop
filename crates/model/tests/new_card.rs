@@ -99,4 +99,9 @@ fn channel_orders_follow_the_sticks() {
     let mut radios = RadioType::ALL.iter();
     let car = radios.find(|radio| radio.is_for_cars()).unwrap();
     assert_eq!(NewCard::channel_orders(car), ["ST, TH", "TH, ST"]);
+
+    use tx_workshop_model::Stick::*;
+    let expected = [Throttle, Aileron, Elevator, Rudder];
+    assert_eq!(T15.sticks_on_channels(17), expected);
+    assert_eq!(car.sticks_on_channels(1), [Trigger, Steering]);
 }
