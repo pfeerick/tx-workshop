@@ -16,6 +16,7 @@ use tx_workshop_simulator::{
     Controls, Event, Firmware, ModuleStore, Position, Simulator, StartOptions, Switch, WorkingCard,
 };
 
+use crate::moved_trims::{self, MovedTrim};
 use crate::parts;
 
 const FIRST_SCREEN_LIMIT: Duration = Duration::from_secs(20);
@@ -85,6 +86,8 @@ pub struct Places {
     pub zoom: PathBuf,
     /// Says how loud the simulated radio is.
     pub sound: PathBuf,
+    /// How the person set up joysticks for the simulated radio.
+    pub joysticks: PathBuf,
     /// The app's own settings.
     pub preferences: PathBuf,
     /// How reports look, and what is in them.
@@ -127,6 +130,7 @@ impl Places {
             windows: data.join("windows.txt"),
             zoom: data.join("zoom.txt"),
             sound: data.join("sound.txt"),
+            joysticks: data.join("joysticks.txt"),
             sections: data.join("sections.txt"),
             logs: data.join("logs.txt"),
             report: data.join("report.txt"),
@@ -525,6 +529,21 @@ impl Session {
         Ok(())
     }
 
+    /// Moves trims in the radio's copy only, as if it was done there. The radio
+    /// can do without them, so nothing else has to stop if this fails.
+    pub fn move_trims(&self, moved: &[MovedTrim]) {
+        if moved.is_empty() {
+            return;
+        }
+        let result = Model::open(self.model_path()).and_then(|mut model| {
+            moved_trims::put_in(&mut model, moved, self.radio)?;
+            model.save(Overwrite::ChangedParts).map(|_| ())
+        });
+        if let Err(error) = result {
+            eprintln!("The radio's trims weren't kept: {error}");
+        }
+    }
+
     /// The radio's own settings, as it has them now.
     pub fn settings(&self) -> std::result::Result<RadioFile, Error> {
         Card::open(self.card.path())?.radio_file()
@@ -603,6 +622,9 @@ impl Session {
     /// Restarts the radio with the table's model. If that would lose changes
     /// made on the radio, other than the `approved` ones, it restarts
     /// with its own. The radio's settings go with it.
+    ///
+    /// If only trims were moved on the radio, they stay as they are there, except
+    /// for those that the table moved too.
     pub fn send(
         &mut self,
         radio: Radio,
@@ -614,19 +636,30 @@ impl Session {
         let controls = radio.simulator.controls();
         let buttons = radio.simulator.buttons();
         radio.simulator.stop().map_err(text)?;
-        let outcome = match self.read_back()? {
+        let readback = self.read_back()?;
+        let moved = match (&readback, &self.sent, approved) {
+            (Readback::Changed(changes), Some(sent), None) => {
+                moved_trims::only_moved(sent, changes)
+            }
+            _ => Vec::new(),
+        };
+        let outcome = match readback {
             Readback::OtherModel(name) => Sent::OtherModel(name),
             Readback::Changed(changes)
-                if changes.parts.iter().any(|part| {
-                    !changes.model.has_same_part(*part, table)
-                        && !approved.is_some_and(|a| changes.model.has_same_part(*part, a))
-                }) =>
+                if moved.is_empty()
+                    && changes.parts.iter().any(|part| {
+                        !changes.model.has_same_part(*part, table)
+                            && !approved.is_some_and(|a| changes.model.has_same_part(*part, a))
+                    }) =>
             {
                 Sent::Conflict(changes)
             }
             _ => {
                 if self.sent.is_some() {
+                    let kept = moved.into_iter();
+                    let kept: Vec<_> = kept.filter(|trim| trim.is_untouched_in(table)).collect();
                     self.write(table)?;
+                    self.move_trims(&kept);
                 }
                 Sent::Done
             }
@@ -758,6 +791,59 @@ pub mod tests {
             .unwrap();
         assert!(matches!(sent, Sent::Done));
         assert!(matches!(session.read_back(), Ok(Readback::Same)));
+    }
+
+    #[test]
+    fn a_trim_that_the_table_moved_too_is_as_in_the_table() {
+        let card = TestCard::new();
+        card.add_trims();
+        let mut table = card.model();
+        let mut session = prepare(&card, &table).unwrap();
+        let firmware = firmware();
+        let radio = session
+            .switch_on(&firmware, &Controls::new(2, 6), &[])
+            .unwrap();
+        change_on_radio(&session, "value: 12", "value: 16");
+        change_on_radio(&session, "value: 30", "value: -4");
+        let edit = tx_workshop_model::FlightModeEdit::TrimValue(1, 40);
+        table.edit_flight_mode(0, edit, &T15).unwrap();
+        let (_radio, sent) = session
+            .send(radio, &firmware, &table, None, (&settings(&card), false))
+            .unwrap();
+        assert!(matches!(sent, Sent::Done));
+        let modes = Model::open(session.model_path()).unwrap().flight_modes();
+        assert_eq!((modes[0].trims[1].value, modes[1].trims[0].value), (40, -4));
+        let Ok(Readback::Changed(changes)) = session.read_back() else {
+            panic!("the other trim is still to be offered");
+        };
+        let moved = moved_trims::only_moved(session.sent.as_ref().unwrap(), &changes);
+        assert_eq!(moved.len(), 1);
+    }
+
+    #[test]
+    fn trims_that_the_model_cant_have_dont_stop_the_radio() {
+        let card = TestCard::new();
+        card.add_trims();
+        // One that only other radios have, which this one drops.
+        let mut table = card.model();
+        let edit = tx_workshop_model::FlightModeEdit::TrimValue(5, -9);
+        table.edit_flight_mode(0, edit, &TX16S_MK3).unwrap();
+        let extended = tx_workshop_model::SetupEdit::ExtendedTrims;
+        table.edit_setup(extended(true), &T15).unwrap();
+        let mut session = prepare(&card, &table).unwrap();
+        let firmware = firmware();
+        let radio = session
+            .switch_on(&firmware, &Controls::new(2, 6), &[])
+            .unwrap();
+        change_on_radio(&session, "value: 12", "value: 300");
+        change_on_radio(&session, "value: -9", "value: 0");
+        table.edit_setup(extended(false), &T15).unwrap();
+        let (_radio, sent) = session
+            .send(radio, &firmware, &table, None, (&settings(&card), false))
+            .unwrap();
+        assert!(matches!(sent, Sent::Done));
+        let trims = Model::open(session.model_path()).unwrap().flight_modes()[0].trims;
+        assert_eq!((trims[1].value, trims[5].value), (128, -9));
     }
 
     #[test]

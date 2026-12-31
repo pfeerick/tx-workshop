@@ -43,9 +43,9 @@ impl RadioType {
         boards.contains(&self.board)
     }
 
-    /// Whether each of its buttons has a light with colours to choose. A file can
-    /// say so for others.
-    pub(crate) fn has_button_colours(&self) -> bool {
+    /// Whether each of its buttons has a light with colours to choose. On another
+    /// radio with buttons, a light is only on or off. A file can say so for others.
+    pub fn has_button_colours(&self) -> bool {
         self.is_one_of(&[
             "gx10", "gx12", "gx15", "pa01", "st16", "t15h7", "t15pro", "t18h7", "t22", "tx15",
             "tx16smk3", "v12", "v15",

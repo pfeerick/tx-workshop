@@ -9,6 +9,10 @@
 ;; MODELS/saved.txt from that thread, through a file that simuStart opened.
 ;; Pressing one of its two buttons turns it on and the other off.
 ;;
+;; It has four trims and, as a real one, doesn't check their numbers: the fifth
+;; would change the first mix. The mixes are twice the channels. With switch SA
+;; down it is in flight mode 1, with L1 on. Up, it is in flight mode 0 with L2 on.
+;;
 ;; simuStart also saves the settings as they are, if there are any, and makes a
 ;; first model if there is none. Comments in RADIO/radio.yml change that:
 ;; "# refuse" makes it refuse the file, and "# one stick mode" makes it save
@@ -58,7 +62,7 @@
   (data (i32.const 1936) "# one stick mode")
   (data (i32.const 1952) "header:\0a")
   (data (i32.const 1968) "stickMode: ")
-  ;; 256 channels, 512 the card's path, 1024 the screen, 1088 a block of sound,
+  ;; 256 channels, 320 trims, 328 added to the first mix, 512 the card's path, 1024 the screen, 1088 a block of sound,
   ;; 2048 the settings
   (global $heap (mut i32) (i32.const 65536))
   (tag $oops (param i32))
@@ -219,9 +223,50 @@
   (func (export "simuGetNumCustomSwitches") (result i32) (i32.const 2))
   (func (export "simuGetCustomSwitchIndex") (param i32) (result i32)
     (i32.add (local.get 0) (i32.const 20)))
-  (func (export "simuGetCustomSwitchState") (param i32) (result i32)
+  (func $lit (export "simuGetCustomSwitchState") (param i32) (result i32)
     (i32.eq (local.get 0) (i32.load (i32.const 44))))
+  ;; Orange when it is on, and a dark blue when it is off.
+  (func (export "simuGetCustomSwitchColor") (param i32) (result i32)
+    (select (i32.const 0xFF8000) (i32.const 0x000040) (call $lit (local.get 0))))
   (func (export "simuRotaryEncoderEvent") (param i32))
+
+  (func $trim_address (param $trim i32) (result i32)
+    (i32.add (i32.const 320) (i32.mul (local.get $trim) (i32.const 2))))
+  (func $trim (export "simuGetTrimValue") (param i32) (result i32)
+    (i32.load16_s (call $trim_address (local.get 0))))
+  (func $set_trim (export "simuSetTrimValue") (param i32 i32)
+    (i32.store16 (call $trim_address (local.get 0)) (local.get 1)))
+  (func (export "simuGetTrimRange") (result i32) (i32.const 128))
+  (func (export "simuSetTrim") (param $button i32) (param $down i32)
+    (local $trim i32)
+    (local.set $trim (i32.shr_u (local.get $button) (i32.const 1)))
+    (if (local.get $down)
+      (then (call $set_trim (local.get $trim) (i32.add (call $trim (local.get $trim))
+        (select (i32.const 2) (i32.const -2) (i32.and (local.get $button) (i32.const 1))))))))
+  (func (export "simuCopyMixOutputs") (param $to i32) (param i32) (result i32)
+    (local $i i32)
+    (loop $mixes
+      (i32.store16 (i32.add (local.get $to) (local.get $i))
+        (i32.mul (i32.load16_s (i32.add (i32.const 256) (local.get $i))) (i32.const 2)))
+      (local.set $i (i32.add (local.get $i) (i32.const 2)))
+      (br_if $mixes (i32.lt_u (local.get $i) (i32.const 8))))
+    (i32.store16 (local.get $to)
+      (i32.add (i32.load16_s (local.get $to)) (i32.load16_s (i32.const 328))))
+    (i32.const 4))
+  (func $flight_mode (export "simuGetFlightMode") (result i32)
+    (i32.eq (i32.atomic.load (i32.const 8)) (i32.const 1)))
+  (func (export "simuCopyLogicalSwitches") (param i32 i32) (result i32)
+    (i32.store8 (local.get 0) (call $flight_mode))
+    (i32.store8 offset=1 (local.get 0) (i32.eqz (call $flight_mode)))
+    (i32.const 2))
+  ;; GV1 is 12.5%, or 12.6% in flight mode 1. GV2 is -7.
+  (func (export "simuGetNumGVars") (result i32) (i32.const 2))
+  (func (export "simuGetGVar") (param $variable i32) (param $mode i32) (result i32)
+    (i32.or (i32.shl (local.get $mode) (i32.const 16))
+      (if (result i32) (local.get $variable)
+        (then (i32.const 0xFFF9))
+        (else (i32.or (i32.const 0x0500_0000)
+          (i32.add (i32.const 125) (local.get $mode)))))))
   (func (export "simuTouchDown") (param i32 i32))
   (func (export "simuTouchUp"))
 

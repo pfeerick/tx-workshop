@@ -92,6 +92,12 @@ It saves the radio's screen as `screen.ppm`. If you change `crates/simulator`, a
 cargo test --release -p tx-workshop-simulator --test real_module -- --ignored
 ```
 
+If you change how the app compares the model with the one on the simulated radio, also run this test with the module of a radio that has sticks and a colour screen. Set `TX_WORKSHOP_MODULE` as above, and `TX_WORKSHOP_BOARD` to the radio's name in `radio.yml`, such as `tx16smk3`. Without that, it is a T15:
+
+```sh
+cargo test -p tx-workshop a_real_radio -- --ignored
+```
+
 The tests for sound don't need speakers and don't make any noise. If you change `crates/sound`, also listen to it on a computer with speakers. It should be smooth, without gaps or clicks:
 
 ```sh
@@ -100,6 +106,28 @@ cargo run -p tx-workshop-sound --example try_preview
 ```
 
 The second one plays the radio's own sounds. With the path of a `.wav` file after `--`, it plays that instead, or says why a radio couldn't.
+
+The tests of `crates/joystick` don't need a joystick either. If you change it, also try it with one, or with a radio that is connected as a USB joystick. Its example lists what is connected and shows what you move:
+
+```sh
+cargo run -p tx-workshop-joystick --example try_joystick
+```
+
+Windows and macOS should need nothing for it. Most Linux desktops let the person who is logged in use joysticks. If yours doesn't, the example says "Permission denied", and the first line below allows it. Save it in `/etc/udev/rules.d/70-tx-workshop-joystick.rules`, run `sudo udevadm control --reload`, and plug the joystick in again.
+
+Linux passes on only one axis of each kind. A radio can have two sliders, for example, if its USB joystick settings say so. The second line lets the app read them all:
+
+```
+SUBSYSTEM=="input", ENV{ID_INPUT_JOYSTICK}=="1", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="4f54", TAG+="uaccess"
+```
+
+On Linux, a few more tests plug made-up joysticks into the kernel, and check that it reads them as `crates/joystick` does on Windows and macOS:
+
+```sh
+sudo modprobe uhid
+sudo --preserve-env=PATH,HOME "$(which cargo)" test --target-dir target/as-root -p tx-workshop-joystick -- --ignored
+```
 
 The tests of `crates/packs` make their own small packs, and download nothing. To see what EdgeTX's real packs would change on a card, run the example in that folder. It downloads them to `target/packs`, and changes the card only if you add `write` at the end:
 
@@ -210,6 +238,7 @@ cargo deny check licenses bans sources
 | `crates/download` | Downloads a file or a part of one, for the other library crates |
 | `crates/etx` | Opens and saves `.etx` files, and puts them on a card, without a user interface |
 | `crates/firmware` | Opens, downloads and saves firmware files, and reads and writes a radio's firmware over USB, without a user interface |
+| `crates/joystick` | Reads USB joysticks, gamepads and connected radios, and moves the simulated radio's controls with them, without a user interface |
 | `crates/logs` | Reads the radio's log files and prepares them for graphs, without a user interface |
 | `crates/packs` | Gets EdgeTX's SD card and sound packs, and puts them on a card, without a user interface |
 | `crates/report` | Makes reports of models and of the radio's settings, as PDF files, as pictures of the pages for a preview and as web pages, without a user interface |

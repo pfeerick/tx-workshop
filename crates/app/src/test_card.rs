@@ -66,6 +66,37 @@ mixData:
 somethingElse: kept
 ";
 
+const TRIMS: &str = "\
+flightModeData:
+   0:
+      trim:
+         0:
+            value: 0
+            mode: 0
+         1:
+            value: 12
+            mode: 0
+   1:
+      name: \"Land\"
+      swtch: \"SA2\"
+      trim:
+         0:
+            value: 30
+            mode: 2
+         2:
+            mode: 31
+logicalSw:
+   0:
+      func: FUNC_VPOS
+      def: \"Thr,0\"
+   1:
+      func: FUNC_AND
+      def: \"SA0,SB2\"
+gvars:
+   0:
+      name: \"Rat\"
+";
+
 /// The first model of a radio without colour.
 const NUMBERED: &str = "MODELS/model00.yml";
 
@@ -98,6 +129,12 @@ impl TestCard {
 
     pub fn read(&self) -> String {
         fs::read_to_string(self.path()).unwrap()
+    }
+
+    /// Gives the model two flight modes with trims, of which the second doesn't
+    /// use the throttle's, with two logical switches and a named variable.
+    pub fn add_trims(&self) {
+        self.write(&format!("{}{TRIMS}", self.read()));
     }
 
     /// Puts two mixer scripts on the card and has the model run them. Only

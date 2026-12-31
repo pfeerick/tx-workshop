@@ -14,6 +14,7 @@ mod error;
 mod exceptions;
 mod firmware;
 mod host;
+mod live;
 mod memory;
 mod screen;
 mod simulator;
@@ -22,9 +23,12 @@ mod store;
 mod wasi;
 
 pub use card::WorkingCard;
-pub use controls::{Analog, Controls, Key, Position, Switch, fixed_position, position_of};
+pub use controls::{
+    Analog, Controls, Key, Position, Switch, TrimButton, fixed_position, position_of,
+};
 pub use error::{Error, Result};
 pub use firmware::Firmware;
+pub use live::{LiveButton, LiveValues, LiveVariable};
 pub use screen::Screen;
 pub use simulator::{Event, Simulator, StartOptions};
 pub use sound::Sound;

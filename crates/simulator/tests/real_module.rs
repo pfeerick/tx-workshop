@@ -15,8 +15,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use tx_workshop_simulator::{
-    Analog, Controls, Event, Firmware, Key, Position, Screen, Simulator, Sound, StartOptions,
-    Switch, WorkingCard,
+    Analog, Controls, Event, Firmware, Key, LiveVariable, Position, Screen, Simulator, Sound,
+    StartOptions, Switch, TrimButton, WorkingCard,
 };
 
 const SA: Switch = Switch(0);
@@ -37,7 +37,13 @@ fn start(card: &WorkingCard, controls: Controls) -> (Simulator, Receiver<Event>)
 }
 
 fn model(card: &WorkingCard) -> PathBuf {
-    card.path().join("MODELS/model1.yml")
+    let models = card.path().join("MODELS");
+    // Radios without colour count from 0.
+    let plain = models.join("model00.yml");
+    match plain.is_file() {
+        true => plain,
+        false => models.join("model1.yml"),
+    }
 }
 
 /// A card on which the radio has created its defaults.
@@ -139,8 +145,131 @@ fn edited_mixes_arrive_after_a_stop_and_a_start() {
     wait_until("the button's light", || {
         radio.buttons() == [false, true, false, false, false, false]
     });
+    // A new model has white lights, also on a radio with colours.
+    let colours = (radio.live_values().buttons.iter())
+        .map(|button| button.colour.unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(colours, [0, 0xFF_FFFF, 0, 0, 0, 0]);
     radio.set_button(1, false).unwrap();
     radio.stop().unwrap();
+}
+
+/// Flight mode 1 has no first trim, makes a switch of the second one's buttons,
+/// uses the third of flight mode 0 and adds 5 to its fourth.
+#[test]
+#[ignore = "needs a real module"]
+fn live_values_follow_the_flight_mode() {
+    let card = new_card();
+    let settings = fs::read_to_string(card.path().join("RADIO/radio.yml")).unwrap();
+    // In another stick mode, the trims have other places in the model.
+    assert!(settings.contains("stickMode: 0"));
+    let text = fs::read_to_string(model(&card)).unwrap();
+    let trims = [
+        "mode: 31",
+        "mode: 18",
+        "mode: 0",
+        "mode: 1\r\n            value: 5",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(trim, use_of)| format!("         {trim}:\r\n            {use_of}\r\n"))
+    .collect::<String>();
+    // The second variable is 7 in flight mode 1, and the third is that of FM2.
+    let variables = "         1:\r\n            val: 7\r\n         2:\r\n            val: 1026\r\n";
+    let added = format!(
+        "flightModeData: \r\n   1:\r\n      trim:\r\n{trims}      swtch: \"SA2\"\r\n      \
+         gvars:\r\n{variables}   2:\r\n      gvars:\r\n         2:\r\n            val: 33\r\n\
+         gvars: \r\n   0:\r\n      prec: 1\r\n      unit: 1\r\n\
+         logicalSw: \r\n   1:\r\n      func: FUNC_AND\r\n      def: \"SA2,ON\"\r\n"
+    );
+    for key in ["flightModeData", "gvars", "logicalSw"] {
+        assert!(!text.contains(key), "{key}");
+    }
+    fs::write(model(&card), text + &added).unwrap();
+
+    let (radio, _events) = start(&card, Controls::new(6, 10).with_trims(4));
+    let variable = |value, decimals, is_percentage| LiveVariable {
+        value,
+        decimals,
+        is_percentage,
+    };
+    wait_until("the model", || {
+        radio.live_values().global_variables.first() == Some(&variable(0, 1, true))
+    });
+    for (trim, value) in [(0, 20), (1, 30), (2, 40), (3, 50)] {
+        radio.set_trim(trim, value).unwrap();
+    }
+    wait_until("the trims", || {
+        radio.live_values().trims == [20, 30, 40, 50]
+    });
+    let live = radio.live_values();
+    assert_eq!((live.flight_mode, live.trim_range), (Some(0), 128));
+    assert_eq!((live.channels.len(), live.mixes.len()), (32, 32));
+    assert_eq!(live.logical_switches, [false; 64]);
+    assert_eq!(
+        live.global_variables[..3],
+        [
+            variable(0, 1, true),
+            variable(0, 0, false),
+            variable(0, 0, false),
+        ]
+    );
+
+    radio.set_switch(SA, Position::Down).unwrap();
+    wait_until("the flight mode", || {
+        radio.live_values().trims == [0, 0, 40, 55]
+    });
+    wait_until("the logical switch", || {
+        radio.live_values().logical_switches[..3] == [false, true, false]
+    });
+    let live = radio.live_values();
+    assert_eq!(live.flight_mode, Some(1));
+    assert_eq!(
+        live.global_variables[..3],
+        [
+            variable(0, 1, true),
+            variable(7, 0, false),
+            variable(33, 0, false),
+        ]
+    );
+    // Each press moves its own trim, if the flight mode uses it.
+    for (trim, after) in [
+        (0, [0, 0, 40, 55]),
+        (1, [0, 0, 40, 55]),
+        (2, [0, 0, 42, 55]),
+        (3, [0, 0, 42, 57]),
+    ] {
+        let button = TrimButton { trim, up: true };
+        radio.set_trim_button(button, true).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        radio.set_trim_button(button, false).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(radio.live_values().trims, after, "trim {trim}");
+    }
+    radio.stop().unwrap();
+}
+
+/// Holds a trim button, as it repeats.
+#[test]
+#[ignore = "needs a real module"]
+fn trims_repeat_and_are_saved() {
+    let card = new_card();
+    let (radio, _events) = start(&card, Controls::new(6, 10).with_trims(4));
+    wait_until("the radio", || radio.live_values().trims == [0; 4]);
+    let channels = radio.channels();
+    let trim = Analog::LeftStickUp.trim().unwrap();
+    let button = TrimButton { trim, up: false };
+    radio.set_trim_button(button, true).unwrap();
+    wait_until("the end", || radio.live_values().trims == [0, -128, 0, 0]);
+    radio.set_trim_button(button, false).unwrap();
+    wait_until("the channel", || {
+        let moved = |(before, after): (&i16, &i16)| before - after;
+        let now = radio.channels();
+        channels.iter().zip(&now).map(moved).sum::<i16>() == 256
+    });
+    radio.stop().unwrap();
+    let text = fs::read_to_string(model(&card)).unwrap();
+    assert_eq!(text.matches("value: -128").count(), 1);
 }
 
 #[test]

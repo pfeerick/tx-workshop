@@ -35,13 +35,15 @@ Development has just started. The app can already:
 - see the themes on a card in their own colours, choose one, and get more from EdgeTX's collection
 - show the values of a log file that the radio saved, all in one graph or in one for each unit, with colours of your choice, and list the logs on a card
 - find a radio that is connected over USB in DFU mode, or that shows its bootloader's drive, and save a copy of its firmware
-- write other firmware to it: one of EdgeTX's releases, a file, or a copy that you saved. **So far this has only been tried once with a real radio, a RadioMaster GX12 in DFU mode**. Other radios, and those that show a UF2 drive, haven't been tried
+- write other firmware to it: one of EdgeTX's releases, a file, or a copy that you saved. **So far this has only been tried with one real radio, a RadioMaster GX12 in DFU mode**, where it took 22 seconds. Other radios, and those that show a UF2 drive, haven't been tried
 - draw the splash screen of a radio without a colour screen, which it shows when it starts, write on it, or make it from another picture. It goes into a new firmware file
 - show the radio's own settings, its global functions included, in the order of the radio's menus, with a field to find one by its name. You can change them, and save them to the card. The app tries the new settings in the radio's simulator before each save, and keeps a copy of the old file on your computer, which it can put back
 - choose where the app keeps backups of the files that it changes, for how long, and whether it keeps them, for the whole app or for one transmitter
 - follow the computer's light or dark mode, or always use one of them
-- run the model in a simulated radio next to the table, with its screen, keys, sticks, switches, knobs, buttons, channel outputs and sound. It can have a window of its own, and the radio's screen can be zoomed in
-- send the edited model to the simulated radio, and take over what was changed on it
+- run the model in a simulated radio next to the table, with its screen, keys, sticks, trims, switches, knobs and sound, and customizable switches in the colours of their lights. It can have a window of its own, and the radio's screen can be zoomed in
+- watch what the simulated radio works out: its flight mode, channels, logical switches and global variables
+- control the simulated radio with a USB joystick, a gamepad, or a real radio that is connected as a joystick. **This has only been tried with made-up joysticks so far**
+- send the edited model to the simulated radio, and take over what was changed on it, with the trims that were moved there
 
 Nearly all of these radios have only been tried in the simulator, not with a real radio's card, so work on a copy of yours.
 
@@ -50,6 +52,17 @@ Nearly all of these radios have only been tried in the simulator, not with a rea
 The simulator runs EdgeTX's own simulator modules, one for each type of radio. The EdgeTX project makes them and publishes them under the GNU GPL, version 2. **They aren't part of TX Workshop.** Press **Simulator** in the app to download the one for your radio from `sim.edgetx.org`, 5 to 7 MB, or to choose a file that you have. **Simulators** on the first screen lists them all, to update or remove them. Everything else works without them.
 
 The simulated radio works on a temporary copy of your card. Nothing it does reaches the card, or the table, until you say so. It speaks with the voice on your card, or with one that you downloaded in the app.
+
+Below the radio's screen, **Control with** chooses between the mouse and what is connected to the computer. For a real radio, plug it in with a USB cable and choose the joystick there. It sends the channels of its model, not its sticks. The app expects the sticks on the first four channels, in the order that the radio's settings have for new models, so select a simple model on it. If something moves the wrong stick, **Set up** changes that, and the app asks for each stick of a joystick that it can't guess.
+
+Most Linux desktops let you use joysticks. If yours doesn't, the app says "Permission denied" below that choice. Save these two lines in `/etc/udev/rules.d/70-tx-workshop-joystick.rules`, run `sudo udevadm control --reload`, and plug the joystick in again. The second line is for real radios, because Linux passes on only one of two sliders without it:
+
+```
+SUBSYSTEM=="input", ENV{ID_INPUT_JOYSTICK}=="1", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="4f54", TAG+="uaccess"
+```
+
+If the app says that Linux hides axes of another joystick, add one more line like the second, with the two numbers that the app shows for it.
 
 ### SD card and sound packs
 

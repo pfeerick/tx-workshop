@@ -3,9 +3,10 @@
 //! Draws the simulator panel.
 
 use gpui::{
-    AnyElement, App, Bounds, Context, HitboxBehavior, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Role, ScrollEvent,
-    SharedString, Size, Styled, Window, canvas, div, img, prelude::*, px, relative, size,
+    AnyElement, App, Axis, Context, Div, HitboxBehavior, Hsla, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Role,
+    ScrollEvent, SharedString, Size, Stateful, Styled, Window, black, canvas, div, img, prelude::*,
+    px, relative, rgb, size, white,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, Selectable, Sizable,
@@ -19,13 +20,15 @@ use gpui_component::{
     v_flex,
 };
 use tx_workshop_model::{self as model, KnobType, RadioType, SwitchLetter};
-use tx_workshop_simulator::{Analog, Key, Position, fixed_position, position_of};
+use tx_workshop_simulator::{Analog, Key, LiveButton, Position, fixed_position, position_of};
 
 use crate::describe::buttons;
 use crate::form;
+use crate::knob::KNOB;
 use crate::packs::language_name;
 use crate::radio_document;
-use crate::simulator_panel::{Drag, PanelEvent, Press, SimulatorPanel, Sync};
+use crate::simulator_panel::{Drag, Holder, PanelEvent, Press, SimulatorPanel, Sync};
+use crate::trims::THICKNESS;
 use crate::zoom::Zoom;
 
 /// Wide enough for the T15's screen at its own size.
@@ -43,9 +46,29 @@ const BAR: Pixels = Scrollbar::width();
 /// Around the radio's screen.
 const BORDERS: Pixels = px(2.);
 const PAD: Pixels = px(116.);
+/// A line that can have a small button.
+const NOTE: Pixels = px(22.);
 const HANDLE: Pixels = px(18.);
-/// Knobs and sliders.
-const MOST_BETWEEN_STICKS: usize = 4;
+/// Of a stick with its trim and captions.
+const STICK_HEIGHT: Pixels = px(186.);
+/// Between a stick and its trims.
+const TRIM_GAP: Pixels = px(4.);
+/// In a panel narrower than this, there is little room between the sticks.
+const ROOM_BETWEEN_STICKS: Pixels = px(496.);
+/// On both sides of the panel.
+const PADDING: Pixels = px(16.);
+const SMALLEST_BUTTON: f32 = 40.;
+/// Between buttons, or knobs.
+const SMALL_GAP: f32 = 4.;
+/// Two buttons or knobs next to each other.
+const ROOM_FOR_KNOBS: Pixels = px(2. * SMALLEST_BUTTON + SMALL_GAP);
+/// What a knob with six fixed positions takes, and what holds the sticks.
+const ROOM_FOR_POSITIONS: Pixels = px(150.);
+const ROOM_FOR_HOLD: Pixels = px(110.);
+/// The simulator's own window shows all live values next to the radio from this
+/// width on.
+const ROOM_FOR_LIVE_VALUES: Pixels = px(900.);
+const LIVE_VALUES_WIDTH: Pixels = px(360.);
 /// Scrolling this far turns the radio's wheel by one step.
 const WHEEL_STEP: f32 = 24.;
 
@@ -74,11 +97,60 @@ fn key_for(name: &str, radio: &RadioType) -> Option<Key> {
     (radio.keys.iter().any(|(_, number)| *number == key.0)).then_some(key)
 }
 
+/// How the space between the sticks is used.
+struct Between {
+    has_room: bool,
+    gap: Pixels,
+    /// How wide an upright slider is.
+    slider: Pixels,
+    /// Whether the sliders stand beside the sticks.
+    are_upright: bool,
+    /// How much is left for the rest.
+    centre: Pixels,
+}
+
+impl Between {
+    fn new(width: Pixels, sliders: usize, has_buttons: bool) -> Self {
+        let has_room = width >= ROOM_BETWEEN_STICKS;
+        let (gap, slider) = match has_room {
+            true => (px(12.), px(30.)),
+            false => (TRIM_GAP, px(26.)),
+        };
+        let stick = PAD + TRIM_GAP + THICKNESS;
+        let all = width - PADDING * 2. - (stick + gap) * 2.;
+        let rest = all - (slider + gap) * sliders as f32;
+        let are_upright = match has_buttons {
+            true => has_room && rest >= ROOM_FOR_KNOBS,
+            // Without anything between them, there is one gap less.
+            false => rest >= px(0.) - gap,
+        };
+        Self {
+            has_room,
+            gap,
+            slider,
+            are_upright,
+            centre: if are_upright { rest } else { all },
+        }
+    }
+}
+
+fn is_round(kind: KnobType) -> bool {
+    matches!(kind, KnobType::Knob | KnobType::KnobWithCentre)
+}
+
+fn knob_row(knobs: Vec<AnyElement>) -> Option<impl IntoElement> {
+    let row = h_flex().flex_wrap().justify_around().gap(px(SMALL_GAP));
+    (!knobs.is_empty()).then(|| row.children(knobs))
+}
+
 impl Render for SimulatorPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wide = window.viewport_size().width >= WIDE_WINDOW;
         let room = window.viewport_size();
+        let is_ready = self.is_ready(cx);
+        let has_all_values = is_ready && self.has_own_window && room.width >= ROOM_FOR_LIVE_VALUES;
         let width = match (self.has_own_window, wide) {
+            (true, _) if has_all_values => room.width - LIVE_VALUES_WIDTH,
             (true, _) => room.width,
             (false, true) => WIDTH,
             (false, false) => NARROW_WIDTH,
@@ -96,12 +168,13 @@ impl Render for SimulatorPanel {
             // Someone who wants it large can do with less of the rest.
             Zoom::Times(_) => (room.height * part).max(room.height - SMALLEST_REST),
         };
-        let screen_room = size(width - px(32.) - BORDERS, tallest - BORDERS);
+        let screen_room = size(width - PADDING * 2. - BORDERS, tallest - BORDERS);
         let screen_size = zoom.size(dots, screen_room);
         let scale = screen_size.width / px(f32::from(dots.0)) * window.scale_factor();
         self.sharpen(scale, cx);
+        self.look_for_joysticks(cx);
         let error = self.error.clone().map(|error| note(error, true, cx));
-        let (top, rest) = if self.is_ready(cx) {
+        let (top, rest) = if is_ready {
             let top = v_flex()
                 .gap_3()
                 .children(self.sync_note(cx))
@@ -115,16 +188,17 @@ impl Render for SimulatorPanel {
                 .gap_3()
                 .children(self.keys(cx))
                 .child(self.sound(cx))
-                .child(self.sticks(cx))
+                .child(self.flight_mode(cx))
+                .child(self.control_with(width, cx))
+                .child(self.sticks(width, cx))
                 .child(self.switches(cx))
-                .children(self.custom_buttons(cx))
-                .child(self.outputs(cx))
+                .when(!has_all_values, |rest| rest.child(self.live_values(cx)))
                 .child(self.module(cx));
             (Some(top), rest)
         } else {
             (None, v_flex().child(self.module_offer(cx)))
         };
-        v_flex()
+        let radio = v_flex()
             .w(width)
             .flex_none()
             .h_full()
@@ -152,7 +226,33 @@ impl Render for SimulatorPanel {
                         .overflow_y_scrollbar()
                         .child(rest),
                 ),
-            )
+            );
+        let values = has_all_values.then(|| {
+            div()
+                .w(LIVE_VALUES_WIDTH)
+                .flex_none()
+                .h_full()
+                .border_l_1()
+                .border_color(cx.theme().border)
+                .child(
+                    v_flex()
+                        .size_full()
+                        .p_4()
+                        .overflow_y_scrollbar()
+                        .child(self.all_live_values(cx)),
+                )
+        });
+        h_flex()
+            .track_focus(&self.inside)
+            // Also of a control that no longer has the focus.
+            .on_key_up(cx.listener(|this, _: &gpui::KeyUpEvent, _, cx| {
+                this.release_all(Holder::Keyboard, cx);
+            }))
+            .h_full()
+            .flex_none()
+            .items_stretch()
+            .child(radio)
+            .children(values)
     }
 }
 
@@ -421,6 +521,7 @@ impl SimulatorPanel {
         if busy || !(self.is_on() || has_changes) {
             return None;
         }
+        let has_trims = !self.moved_trims.is_empty();
         let row = |text: SharedString, buttons| question(text, buttons, cx);
         let changed = match self.changed.as_str() {
             "" => "The model was changed on the radio".to_owned(),
@@ -429,10 +530,14 @@ impl SimulatorPanel {
         match self.sync {
             Sync::Same if self.has_new_settings || !self.changed_settings.is_empty() => None,
             Sync::Same => Some(
-                div()
+                h_flex()
+                    .h(NOTE)
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("The radio has the same settings as the tables.")
+                    .child(match has_trims {
+                        true => "Only trims are different on the radio.",
+                        false => "The radio has the same settings as the tables.",
+                    })
                     .into_any_element(),
             ),
             Sync::NotEditable => Some(
@@ -480,6 +585,28 @@ impl SimulatorPanel {
                 ],
             )),
         }
+    }
+
+    /// Offers the trims that were moved on the radio.
+    fn trims_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let is_shown = !self.moved_trims.is_empty() && self.busy.is_none();
+        is_shown.then(|| {
+            h_flex()
+                .debug_selector(|| "moved-trims".into())
+                .flex_none()
+                .gap_2()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Trims were moved")
+                .child(
+                    Button::new("use-trims")
+                        .debug_selector(|| "use-trims".into())
+                        .xsmall()
+                        .outline()
+                        .label("Use in table")
+                        .on_click(cx.listener(|this, _, _, cx| this.ask_to_use_trims(cx))),
+                )
+        })
     }
 
     /// Says how the radio's own settings compare with those in the app.
@@ -637,17 +764,12 @@ impl SimulatorPanel {
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 let name = event.keystroke.key.as_str();
                 match (key_for(name, self.hardware.radio), name) {
-                    (Some(key), _) => this.press(Press::Key(key), cx),
+                    (Some(key), _) => this.press(Press::Key(key), Holder::Keyboard, cx),
                     (None, "up" | "left") => this.scroll(-1),
                     (None, "down" | "right") => this.scroll(1),
                     _ => return,
                 }
                 cx.stop_propagation();
-            }))
-            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
-                if let Some(key) = key_for(&event.keystroke.key, self.hardware.radio) {
-                    this.release(Press::Key(key), cx);
-                }
             }))
     }
 
@@ -669,7 +791,7 @@ impl SimulatorPanel {
             wheel("wheel-forward", "Wheel +", 1),
         );
         let keys: Vec<_> = (self.hardware.radio.keys.iter())
-            .map(|(label, key)| self.hold_button((*label).into(), Press::Key(Key(*key)), false, cx))
+            .map(|(label, key)| self.hold_button((*label).into(), Press::Key(Key(*key)), None, cx))
             .collect();
         Some(
             h_flex()
@@ -686,46 +808,75 @@ impl SimulatorPanel {
         &self,
         label: SharedString,
         press: Press,
-        lit: bool,
+        light: Option<LiveButton>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> Stateful<Div> {
         let theme = cx.theme();
+        let is_on = light.is_some_and(|light| light.is_on);
+        // Others only have a light that is on or off.
+        let has_colours = self.hardware.radio.has_button_colours();
+        let colour = light.and_then(|light| light.colour).filter(|_| has_colours);
+        let name = match (light, is_on) {
+            (None, _) => label.clone(),
+            (_, true) => format!("{label}, on").into(),
+            (_, false) => format!("{label}, off").into(),
+        };
         let down = self.is_pressed(press);
-        div()
+        let button = div()
             .id(label.clone())
             .debug_selector(|| format!("press-{label}"))
-            .role(Role::Button)
-            .aria_label(label.clone())
             .px_2()
             .py_1()
-            .min_w(px(40.))
-            .text_center()
+            .min_w(px(SMALLEST_BUTTON))
+            .flex()
+            .items_center()
+            .justify_center()
             .text_xs()
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.input)
-            .when(lit, |button| {
-                button
+            .map(|button| match colour {
+                Some(colour) => {
+                    let (fill, text) = match colour {
+                        0 => (theme.muted, theme.foreground),
+                        colour => (rgb(colour).into(), text_on(colour)),
+                    };
+                    // What it shows can be the same on and off, so a line inside
+                    // tells which.
+                    let line = div().absolute().inset(px(1.)).rounded(theme.radius);
+                    let line = line.border_1().border_color(text);
+                    (button.bg(fill).text_color(text)).when(is_on, |all| all.relative().child(line))
+                }
+                None if is_on => button
                     .bg(theme.primary)
-                    .text_color(theme.primary_foreground)
+                    .text_color(theme.primary_foreground),
+                None => button,
             })
             .when(down, |button| button.border_color(theme.ring).opacity(0.7))
             .when(!self.is_on(), |button| button.opacity(0.5))
-            .child(label)
+            .child(label);
+        self.holdable(button, name, press, cx)
+    }
+
+    /// Makes something a button that stays down for as long as the mouse or the
+    /// key on it does.
+    pub(crate) fn holdable(
+        &self,
+        button: Stateful<Div>,
+        name: SharedString,
+        press: Press,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let ring = cx.theme().ring;
+        button
+            .role(Role::Button)
+            .aria_label(name)
             .tab_index(0)
-            .focus_visible({
-                let ring = theme.ring;
-                move |style| style.border_color(ring)
-            })
+            .focus_visible(move |style| style.border_color(ring))
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.press(press, cx);
+                    this.press(press, Holder::Keyboard, cx);
                     cx.stop_propagation();
-                }
-            }))
-            .on_key_up(cx.listener(move |this, event: &gpui::KeyUpEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.release(press, cx);
                 }
             }))
             // From a screen reader, which can't hold a button down.
@@ -733,26 +884,52 @@ impl SimulatorPanel {
                 let panel = cx.entity().downgrade();
                 move |_, _, cx| {
                     let _ = panel.update(cx, |this, cx| {
-                        this.press(press, cx);
-                        this.release(press, cx);
+                        this.press(press, Holder::Keyboard, cx);
+                        this.release(press, Holder::Keyboard, cx);
                     });
                 }
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| this.press(press, cx)),
+                cx.listener(move |this, _, _, cx| this.press(press, Holder::Mouse, cx)),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| this.release(press, cx)),
+                cx.listener(move |this, _, _, cx| this.release(press, Holder::Mouse, cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| this.release(press, cx)),
+                cx.listener(move |this, _, _, cx| this.release(press, Holder::Mouse, cx)),
             )
     }
 
-    fn sticks(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The trims and variables that are shown are those of this mode. Moved trims
+    /// are offered in the same line, so that the trims below stay where they are.
+    fn flight_mode(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mode = self.flight_mode_label(cx).unwrap_or_else(|| "–".into());
+        let mode = h_flex()
+            .id("flight-mode")
+            .role(Role::Label)
+            .aria_value(format!("Flight mode: {mode}"))
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .child(div().flex_none().child(heading("Flight mode", cx)))
+            .child(
+                div()
+                    .debug_selector(|| "active-mode".into())
+                    .min_w_0()
+                    .truncate()
+                    .child(mode),
+            );
+        h_flex()
+            .h(NOTE)
+            .gap_2()
+            .child(mode)
+            .children(self.trims_note(cx))
+    }
+
+    fn sticks(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // What the sticks control: across and up on the left, then on the right.
         let names = match self.stick_mode {
             0 => [["Rud", "Ele"], ["Ail", "Thr"]],
@@ -760,19 +937,6 @@ impl SimulatorPanel {
             3 => [["Ail", "Thr"], ["Rud", "Ele"]],
             _ => [["Rud", "Thr"], ["Ail", "Ele"]],
         };
-        let mut knobs: Vec<_> = (self.hardware.knobs())
-            .map(|(number, place)| {
-                let knob = number as u8;
-                match self.hardware.knob_type(number) {
-                    KnobType::SixPositions => self
-                        .fixed_positions(place.label, knob, cx)
-                        .into_any_element(),
-                    _ => self
-                        .slider(place.label, Analog::Knob(knob), cx)
-                        .into_any_element(),
-                }
-            })
-            .collect();
         let is_car = self.hardware.radio.is_for_cars();
         let hold = Toggle::new("hold-sticks")
             .small()
@@ -790,36 +954,103 @@ impl SimulatorPanel {
             grid.children(sliders)
         };
         if is_car {
-            let wheel = self.slider("Steering", Analog::Steering, cx);
-            let trigger = self.slider("Throttle", Analog::Trigger, cx);
-            let mut sliders = vec![wheel.into_any_element(), trigger.into_any_element()];
-            sliders.append(&mut knobs);
-            return v_flex().gap_3().child(grid(sliders)).child(hold);
+            let controls = [
+                ("Steering", Analog::Steering),
+                ("Throttle", Analog::Trigger),
+            ];
+            let mut sliders: Vec<_> = (0..)
+                .zip(controls)
+                .map(|(trim, (name, input))| {
+                    let label = format!("{name} trim");
+                    v_flex()
+                        .gap_1()
+                        .child(self.slider(name, input, cx))
+                        .child(self.trim(trim, &label, Axis::Horizontal, cx))
+                        .child(form::hint(format!("Trim {}", self.trim_text(trim)), cx))
+                        .into_any_element()
+                })
+                .collect();
+            sliders.extend(self.knobs(|kind| !is_round(kind), cx));
+            return v_flex()
+                .gap_3()
+                .child(grid(sliders))
+                .children(knob_row(self.knobs(is_round, cx)))
+                .children(self.other_trims(cx))
+                .children(self.custom_buttons(3, cx))
+                .child(hold);
         }
+        let is_slider = |kind| kind == KnobType::Slider;
+        let has_buttons = !self.shown_buttons(cx).is_empty();
+        let sliders = self.knobs_that(is_slider).count();
+        let Between {
+            has_room,
+            gap,
+            slider: slider_width,
+            are_upright,
+            centre,
+        } = Between::new(width, sliders, has_buttons);
+        let mut upright = [Vec::new(), Vec::new()];
+        if are_upright {
+            // The first one on the left, the second one on the right, and so on.
+            for (index, (knob, name)) in self.knobs_that(is_slider).enumerate() {
+                let slider = self.upright_slider(name, Analog::Knob(knob), slider_width, cx);
+                upright[index % 2].push(slider);
+            }
+        }
+        let [left, mut right] = upright;
+        // Those that are nearest to the stick come first.
+        right.reverse();
         // More would make the space between the sticks much taller than they are.
-        let below = if knobs.len() > MOST_BETWEEN_STICKS {
-            std::mem::take(&mut knobs)
-        } else {
-            Vec::new()
+        let rows = match (has_buttons, has_room) {
+            (true, true) => 1.,
+            (true, false) => 0.,
+            (false, _) => 2.,
+        };
+        let in_a_row = ((centre + px(SMALL_GAP)) / (KNOB + px(SMALL_GAP))).floor();
+        let knobs = self.knobs(is_round, cx);
+        let (knobs, knobs_below) = match knobs.len() as f32 <= in_a_row.max(0.) * rows {
+            true => (knobs, Vec::new()),
+            false => (Vec::new(), knobs),
+        };
+        // One with six positions is wide.
+        let has_place = !has_buttons && centre >= ROOM_FOR_POSITIONS;
+        let is_between = |kind| has_place && kind == KnobType::SixPositions;
+        let positions = self.knobs(is_between, cx);
+        let is_below =
+            |kind| !(is_round(kind) || is_between(kind) || are_upright && is_slider(kind));
+        let below = self.knobs(is_below, cx);
+        let columns = match (has_room, centre >= px(3. * SMALLEST_BUTTON) + px(8.)) {
+            (true, true) => 3,
+            (true, false) => 2,
+            (false, _) => 1,
+        };
+        let buttons = self.custom_buttons(columns, cx);
+        let (hold_between, hold_below) = match has_room && centre >= ROOM_FOR_HOLD {
+            true => (Some(hold), None),
+            false => (None, Some(hold)),
         };
         let sticks = h_flex()
             .items_start()
             .justify_between()
-            .gap_3()
+            .gap(gap)
             .child(self.stick(
                 Drag::LeftStick,
                 [Analog::LeftStickAcross, Analog::LeftStickUp],
                 names[0],
                 cx,
             ))
-            .child(
+            .children(left)
+            .children((centre >= px(0.)).then(|| {
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_3()
-                    .children(knobs)
-                    .child(hold),
-            )
+                    .children(knob_row(knobs))
+                    .children(positions)
+                    .children(buttons)
+                    .children(hold_between)
+            }))
+            .children(right)
             .child(self.stick(
                 Drag::RightStick,
                 [Analog::RightStickAcross, Analog::RightStickUp],
@@ -829,7 +1060,36 @@ impl SimulatorPanel {
         v_flex()
             .gap_3()
             .child(sticks)
+            .children(self.other_trims(cx))
+            .children(knob_row(knobs_below))
             .when(!below.is_empty(), |all| all.child(grid(below)))
+            .children(hold_below)
+    }
+
+    /// The simulator's numbers and the names of the knobs and sliders of some
+    /// kinds.
+    fn knobs_that(
+        &self,
+        is_wanted: impl Fn(KnobType) -> bool,
+    ) -> impl Iterator<Item = (u8, &'static str)> {
+        let knobs = self.hardware.knobs();
+        let knobs = knobs.filter(move |(number, _)| is_wanted(self.hardware.knob_type(*number)));
+        knobs.map(|(number, place)| (number as u8, place.label))
+    }
+
+    fn knobs(
+        &self,
+        is_wanted: impl Fn(KnobType) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let knobs = self.knobs_that(is_wanted).map(|(knob, name)| {
+            match self.hardware.knob_type(knob.into()) {
+                KnobType::SixPositions => self.fixed_positions(name, knob, cx).into_any_element(),
+                kind if is_round(kind) => self.knob(name, Analog::Knob(knob), cx),
+                _ => self.slider(name, Analog::Knob(knob), cx).into_any_element(),
+            }
+        });
+        knobs.collect()
     }
 
     /// A knob with six fixed positions.
@@ -876,61 +1136,84 @@ impl SimulatorPanel {
     ) -> impl IntoElement + use<> {
         let [across, up] = inputs.map(|input| self.controls.analog(input));
         let place = |value: i16| (f32::from(value) + 1024.) / 2048.;
+        // T1 is left across, T2 left up, T3 right up and T4 right across.
+        let is_left = drag == Drag::LeftStick;
+        let (trim_across, trim_up) = if is_left { (0, 1) } else { (3, 2) };
+        let side = if is_left { "Left" } else { "Right" };
+        let label = |way| format!("{side} stick {way}, trim");
+        let across_trim = self.trim(trim_across, &label("across"), Axis::Horizontal, cx);
+        let up_trim = self.trim(trim_up, &label("up and down"), Axis::Vertical, cx);
         let area = self.drag_area(drag, cx);
         let theme = cx.theme();
         let line = theme.border;
+        let pad = div()
+            .debug_selector(|| format!("{drag:?}"))
+            .relative()
+            .flex_none()
+            .size(PAD)
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.input)
+            .bg(theme.muted)
+            .child(
+                div()
+                    .absolute()
+                    .left(relative(0.5))
+                    .h_full()
+                    .w(px(1.))
+                    .bg(line),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(relative(0.5))
+                    .w_full()
+                    .h(px(1.))
+                    .bg(line),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left((PAD - HANDLE) * place(across))
+                    .top((PAD - HANDLE) * (1. - place(up)))
+                    .size(HANDLE)
+                    .rounded_full()
+                    .bg(theme.primary),
+            )
+            .child(area);
+        let up_trim = div().h(PAD).flex_none().child(up_trim);
+        // On the side of the other stick, as on most radios.
+        let beside = match is_left {
+            true => h_flex().child(pad).child(up_trim),
+            false => h_flex().child(up_trim).child(pad),
+        };
+        let caption = |text: String| {
+            div()
+                // Wide enough for all values, so that nothing below moves.
+                .w(PAD + TRIM_GAP + THICKNESS)
+                .whitespace_nowrap()
+                .text_center()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let [first, second] = names;
         v_flex()
             .flex_none()
-            .items_center()
-            .gap_1()
-            .child(
-                div()
-                    .debug_selector(|| format!("{drag:?}"))
-                    .relative()
-                    .size(PAD)
-                    .rounded(theme.radius)
-                    .border_1()
-                    .border_color(theme.input)
-                    .bg(theme.muted)
-                    .child(
-                        div()
-                            .absolute()
-                            .left(relative(0.5))
-                            .h_full()
-                            .w(px(1.))
-                            .bg(line),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(relative(0.5))
-                            .w_full()
-                            .h(px(1.))
-                            .bg(line),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left((PAD - HANDLE) * place(across))
-                            .top((PAD - HANDLE) * (1. - place(up)))
-                            .size(HANDLE)
-                            .rounded_full()
-                            .bg(theme.primary),
-                    )
-                    .child(area),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!(
-                        "{} {}, {} {}",
-                        names[0],
-                        percent(across),
-                        names[1],
-                        percent(up)
-                    )),
-            )
+            .gap(TRIM_GAP)
+            .when(!is_left, |all| all.items_end())
+            .child(beside.gap(TRIM_GAP))
+            .child(div().w(PAD).child(across_trim))
+            .child(caption(format!(
+                "{first} {}, {second} {}",
+                percent(across),
+                percent(up)
+            )))
+            .child(caption(format!(
+                "Trims {}, {}",
+                self.trim_text(trim_across),
+                self.trim_text(trim_up)
+            )))
     }
 
     fn slider(
@@ -973,14 +1256,62 @@ impl SimulatorPanel {
             )
     }
 
+    /// One that stands beside a stick and is as high as that, as on most radios.
+    fn upright_slider(
+        &self,
+        name: &'static str,
+        input: Analog,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let position = self.controls.analog(input);
+        let area = self.drag_area(Drag::Upright(input), cx);
+        let theme = cx.theme();
+        let track = div()
+            .debug_selector(|| name.into())
+            .relative()
+            .h(PAD)
+            .w(px(14.))
+            .rounded_full()
+            .overflow_hidden()
+            .border_1()
+            .border_color(theme.input)
+            .bg(theme.muted)
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .w_full()
+                    .rounded_full()
+                    .h(relative((f32::from(position) + 1024.) / 2048.))
+                    .bg(theme.primary),
+            )
+            .child(area);
+        v_flex()
+            .w(width)
+            .flex_none()
+            .items_center()
+            .gap(TRIM_GAP)
+            .text_xs()
+            .child(track)
+            .child(name)
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_color(theme.muted_foreground)
+                    // The narrow one has just enough room for the number.
+                    .child(match width < px(30.) {
+                        true => percent(position).replace('%', ""),
+                        false => percent(position),
+                    }),
+            )
+            .into_any_element()
+    }
+
     /// Covers its parent and follows the mouse from a press on it until the
     /// release, also outside it.
-    fn drag_area(&self, what: Drag, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn drag_area(&self, what: Drag, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let panel = cx.entity();
-        let part = |position: gpui::Point<Pixels>, bounds: Bounds<Pixels>| {
-            let from = position - bounds.origin;
-            (from.x / bounds.size.width, from.y / bounds.size.height)
-        };
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
@@ -991,8 +1322,7 @@ impl SimulatorPanel {
                             && event.button == MouseButton::Left
                             && hitbox.is_hovered(window)
                         {
-                            let (x, y) = part(event.position, bounds);
-                            panel.update(cx, |this, cx| this.drag_to(what, x, y, cx));
+                            panel.update(cx, |this, cx| this.begin_drag(what, bounds, event, cx));
                         }
                     }
                 });
@@ -1000,11 +1330,10 @@ impl SimulatorPanel {
                     let panel = panel.clone();
                     move |event: &MouseMoveEvent, phase, _, cx| {
                         if phase.capture() && panel.read(cx).is_dragging(what) {
-                            let (x, y) = part(event.position, bounds);
                             panel.update(cx, |this, cx| {
                                 // The release can happen outside the window.
                                 if event.pressed_button == Some(MouseButton::Left) {
-                                    this.drag_to(what, x, y, cx);
+                                    this.drag_on(what, bounds, event.position, cx);
                                 } else {
                                     this.end_drag(cx);
                                 }
@@ -1114,92 +1443,43 @@ impl SimulatorPanel {
             .children(lock)
     }
 
-    fn custom_buttons(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// The buttons that each model sets up for itself. One column of them is as
+    /// high as a stick with its trim and captions.
+    fn custom_buttons(&self, columns: u16, cx: &mut Context<Self>) -> Option<AnyElement> {
         let buttons = self.shown_buttons(cx).into_iter().map(|number| {
             let name = buttons::label(number, self.hardware.radio);
             // The simulator counts from 0.
             let index = number - 1;
-            let lit = self.buttons.get(usize::from(index)) == Some(&true);
-            self.hold_button(name.into(), Press::Button(index), lit, cx)
+            let light = self.live.buttons.get(usize::from(index)).copied();
+            self.hold_button(name.into(), Press::Button(index), light, cx)
         });
         let buttons: Vec<_> = buttons.collect();
-        (!buttons.is_empty()).then(|| h_flex().gap_1().children(buttons))
-    }
-
-    fn outputs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let used = self.used_channels(cx);
-        let theme = cx.theme();
-        let is_on = self.is_on();
-        let bars = used.iter().map(|&channel| {
-            let value = self.channels.get(channel).copied().unwrap_or(0);
-            // Up to 150% to each side of the middle.
-            let part = (f32::from(value) / 1536.).clamp(-1., 1.) / 2.;
-            h_flex()
-                .gap_2()
-                .text_xs()
-                .child(
-                    div()
-                        .w(px(36.))
-                        .flex_none()
-                        .child(format!("CH{}", channel + 1)),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .h(px(8.))
-                        .rounded_full()
-                        .overflow_hidden()
-                        .bg(theme.muted)
-                        .when(is_on, |bar| {
-                            bar.child(
-                                div()
-                                    .absolute()
-                                    .h_full()
-                                    .left(relative(0.5 + part.min(0.)))
-                                    .w(relative(part.abs()))
-                                    .bg(theme.primary),
-                            )
-                        })
-                        .child(
-                            div()
-                                .absolute()
-                                .left(relative(0.5))
-                                .h_full()
-                                .w(px(1.))
-                                .bg(theme.muted_foreground),
-                        ),
-                )
-                .child(div().w(px(48.)).flex_none().text_right().child(if is_on {
-                    percent(value)
-                } else {
-                    "–".into()
-                }))
-        });
-        let bars: Vec<_> = bars.collect();
-        v_flex()
-            .gap_1()
-            .child(heading("Channel outputs", cx))
-            .when(bars.is_empty(), |list| {
-                list.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("No channel has a mix."),
-                )
-            })
-            .children(bars)
+        if buttons.is_empty() {
+            return None;
+        }
+        Some(match columns {
+            2.. => (div().grid().grid_cols(columns).gap_1())
+                .children(buttons)
+                .into_any_element(),
+            _ => {
+                let gaps = px(3.) * (buttons.len() - 1) as f32;
+                let height = (STICK_HEIGHT - gaps) / buttons.len() as f32;
+                let buttons = buttons.into_iter();
+                let buttons = buttons.map(|button| button.h(height.min(px(28.))).py_0());
+                (v_flex().gap(px(3.)).children(buttons)).into_any_element()
+            }
+        })
     }
 }
 
-fn heading(text: &'static str, cx: &App) -> impl IntoElement {
+pub(crate) fn heading(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     div()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .child(text)
+        .child(text.into())
 }
 
-fn note(text: impl Into<SharedString>, is_error: bool, cx: &App) -> gpui::Div {
+pub(crate) fn note(text: impl Into<SharedString>, is_error: bool, cx: &App) -> gpui::Div {
     let color = if is_error {
         cx.theme().danger
     } else {
@@ -1212,8 +1492,25 @@ fn note(text: impl Into<SharedString>, is_error: bool, cx: &App) -> gpui::Div {
         .child(text.into())
 }
 
-fn percent(value: i16) -> String {
-    format!("{:.0}%", f32::from(value) / 10.24)
+/// Black or white, whichever is easier to read on a colour, by the formula for
+/// contrast in the W3C's guidelines (WCAG 2).
+fn text_on(colour: u32) -> Hsla {
+    let [_, red, green, blue] = colour.to_be_bytes();
+    let part = |part: u8| {
+        let part = f32::from(part) / 255.;
+        match part <= 0.04045 {
+            true => part / 12.92,
+            false => ((part + 0.055) / 1.055).powf(2.4),
+        }
+    };
+    let luminance = 0.2126 * part(red) + 0.7152 * part(green) + 0.0722 * part(blue);
+    // Where both have the same contrast.
+    if luminance > 0.179 { black() } else { white() }
+}
+
+pub(crate) fn percent(value: i16) -> String {
+    // As a whole number, because there is a -0 otherwise.
+    format!("{}%", (f32::from(value) / 10.24).round() as i32)
 }
 
 /// Makes a button hold a switch in a position only while it is pressed.
@@ -1226,25 +1523,22 @@ fn momentary(
     button
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| this.press_switch(switch, position, cx)),
+            cx.listener(move |this, _, _, cx| {
+                this.press_switch(switch, position, Holder::Mouse, cx)
+            }),
         )
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| this.release_switch(switch, cx)),
+            cx.listener(move |this, _, _, cx| this.release_switch(switch, Holder::Mouse, cx)),
         )
         .on_mouse_up_out(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| this.release_switch(switch, cx)),
+            cx.listener(move |this, _, _, cx| this.release_switch(switch, Holder::Mouse, cx)),
         )
         .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                this.press_switch(switch, position, cx);
+                this.press_switch(switch, position, Holder::Keyboard, cx);
                 cx.stop_propagation();
-            }
-        }))
-        .on_key_up(cx.listener(move |this, event: &gpui::KeyUpEvent, _, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                this.release_switch(switch, cx);
             }
         }))
         // A screen reader's click presses and lets go of the mouse, but only if
@@ -1261,4 +1555,26 @@ fn question(text: SharedString, buttons: Vec<Button>, cx: &App) -> AnyElement {
         .child(text)
         .child(h_flex().gap_2().children(buttons))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_less_than_zero_but_not_a_whole_percent() {
+        let values = [-1024, -6, -4, 0, 4, 6, 1536];
+        let shown = ["-100%", "-1%", "0%", "0%", "0%", "1%", "150%"];
+        assert_eq!(values.map(percent), shown);
+    }
+
+    #[test]
+    fn a_lit_button_can_be_read() {
+        for colour in [0xFF_FFFF, 0xFF_8000, 0x00_FF00, 0xFF_0000, 0x80_80FF] {
+            assert_eq!(text_on(colour), black(), "{colour:06X}");
+        }
+        for colour in [0x00_0000, 0x00_0040, 0x00_00FF, 0x80_0000, 0x00_6000] {
+            assert_eq!(text_on(colour), white(), "{colour:06X}");
+        }
+    }
 }

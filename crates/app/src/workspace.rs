@@ -49,6 +49,7 @@ use crate::mix_table::MixTable;
 use crate::model_copies::{ModelCopies, PutBack};
 use crate::model_picker::ModelList;
 use crate::models::{self, Action, CardChange, CardModels, ModelForm};
+use crate::moved_trims::{self, MovedTrim};
 use crate::new_transmitter::{NewEvent, NewTransmitterForm};
 use crate::output_table::OutputTable;
 use crate::packs::Packs;
@@ -2543,6 +2544,9 @@ impl MainWindow {
         match event {
             PanelEvent::Send => self.send_to_radio(None, window, cx),
             PanelEvent::Use(changes) => self.use_radio_changes(changes, window, cx),
+            PanelEvent::UseTrims(changes, moved) => {
+                self.use_moved_trims(changes, &moved, window, cx);
+            }
             PanelEvent::Compare(changes) => self.ask_about_radio(changes, window, cx),
             PanelEvent::ShowSimulators => {
                 self.show_downloads(downloads::Part::Simulators, cx);
@@ -2647,6 +2651,30 @@ impl MainWindow {
                     false => Ok(()),
                 }
             });
+        });
+        match result {
+            Ok(()) => (self.simulator).update(cx, |simulator, cx| {
+                simulator.changes_used(*changes.model, cx);
+            }),
+            Err(error) => {
+                window.push_notification(Notification::error(sentence(&error)), cx);
+            }
+        }
+    }
+
+    /// Moves the trims in the table as they were moved on the radio. It keeps
+    /// everything else, and undo moves them back.
+    fn use_moved_trims(
+        &mut self,
+        changes: RadioChanges,
+        moved: &[MovedTrim],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut result = Ok(());
+        self.change_document(window, cx, |document| {
+            let radio = document.hardware().radio;
+            result = document.edit(|model| moved_trims::put_in(model, moved, radio));
         });
         match result {
             Ok(()) => (self.simulator).update(cx, |simulator, cx| {
@@ -2940,6 +2968,7 @@ impl MainWindow {
             .children(self.tools_menu(cx))
             .child(
                 Button::new("simulator")
+                    .debug_selector(|| "simulator".into())
                     .small()
                     .outline()
                     .label("Simulator")
@@ -3816,6 +3845,11 @@ impl Render for MainWindow {
         };
         let is_open = self.open.is_some();
         let has_own_window = self.simulator.read(cx).has_own_window;
+        let shows_simulator = is_open && self.simulator_shown && !has_own_window;
+        if !shows_simulator && !has_own_window {
+            self.simulator
+                .update(cx, |simulator, cx| simulator.leave_joysticks(cx));
+        }
 
         v_flex()
             .size_full()
@@ -3868,9 +3902,7 @@ impl Render for MainWindow {
                                     .child(div().flex_1().min_h_0().w_full().child(content)),
                             ),
                     )
-                    .when(is_open && self.simulator_shown && !has_own_window, |row| {
-                        row.child(self.simulator.clone())
-                    }),
+                    .when(shows_simulator, |row| row.child(self.simulator.clone())),
             )
     }
 }

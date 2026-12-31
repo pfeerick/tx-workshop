@@ -263,6 +263,25 @@ impl FlightModeEdit {
     }
 }
 
+/// Puts the trims back that the radio dropped because it doesn't have them, in a
+/// flight mode that someone changed on the radio.
+pub(crate) fn restore_lost_trims(
+    sent: &Section,
+    saved: &mut Section,
+    entry: &str,
+    radio: &RadioType,
+) {
+    for trim in usize::from(radio.trims).min(TRIMS)..TRIMS {
+        for key in ["value", "mode"] {
+            let path = [entry, "trim", &trim.to_string(), key];
+            let given = sent.get(&path);
+            if !given.is_empty() && given != saved.get(&path) {
+                saved.set(&path, &given);
+            }
+        }
+    }
+}
+
 /// Whether `saved` has what the radio makes of a flight mode of `sent` when it
 /// saves it without anyone having changed it.
 pub(crate) fn is_after_saving(

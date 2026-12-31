@@ -9,14 +9,16 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use tx_workshop_simulator::{
-    Analog, Controls, Error, Event, Firmware, Key, Position, Simulator, StartOptions, Switch,
-    WorkingCard,
+    Analog, Controls, Error, Event, Firmware, Key, LiveButton, LiveValues, LiveVariable, Position,
+    Simulator, StartOptions, Switch, TrimButton, WorkingCard,
 };
 
 const SA: Switch = Switch(0);
 
+const STAND_IN_TEXT: &str = include_str!("stand_in.wat");
+
 static STAND_IN: LazyLock<Firmware> = LazyLock::new(|| {
-    let module = wat::parse_str(include_str!("stand_in.wat")).unwrap();
+    let module = wat::parse_str(STAND_IN_TEXT).unwrap();
     Firmware::load(&module, None).unwrap()
 });
 
@@ -27,13 +29,21 @@ fn card() -> WorkingCard {
 }
 
 fn start(card: &WorkingCard) -> (Simulator, Receiver<Event>) {
+    start_module(&STAND_IN, card, Controls::new(2, 6).with_trims(4))
+}
+
+fn start_module(
+    module: &Firmware,
+    card: &WorkingCard,
+    controls: Controls,
+) -> (Simulator, Receiver<Event>) {
     let options = StartOptions {
         card: card.path().to_owned(),
         startup_warnings: false,
         utc_offset_seconds: 0,
-        controls: Controls::new(2, 6),
+        controls,
     };
-    Simulator::start(&STAND_IN, options).unwrap()
+    Simulator::start(module, options).unwrap()
 }
 
 fn wait_until(what: &str, check: impl Fn() -> bool) {
@@ -71,6 +81,112 @@ fn inputs_reach_the_channels() {
     wait_until("the first button", || radio.buttons() == [true, false]);
     radio.set_button(1, true).unwrap();
     wait_until("the second button", || radio.buttons() == [false, true]);
+    let button = |is_on, colour| LiveButton {
+        is_on,
+        colour: Some(colour),
+    };
+    let buttons = [button(false, 0x000040), button(true, 0xFF8000)];
+    assert_eq!(radio.live_values().buttons, buttons);
+    radio.stop().unwrap();
+}
+
+#[test]
+fn what_the_radio_works_out_comes_out() {
+    let card = card();
+    let (radio, _events) = start(&card);
+    radio.set_analog(Analog::LeftStickAcross, -700);
+    radio.set_analog(Analog::RightStickAcross, 1000);
+    let variable = |value, decimals, is_percentage| LiveVariable {
+        value,
+        decimals,
+        is_percentage,
+    };
+    wait_until("the mixes", || {
+        radio.live_values().mixes == [-1400, 0, 0, 2000]
+    });
+    let live = radio.live_values();
+    assert_eq!(live.channels[..4], [-700, 0, 0, 1000]);
+    assert_eq!(live.logical_switches, [false, true]);
+    assert_eq!(live.flight_mode, Some(0));
+    let variables = [variable(125, 1, true), variable(-7, 0, false)];
+    assert_eq!(live.global_variables, variables);
+
+    radio.set_switch(SA, Position::Down).unwrap();
+    wait_until("the flight mode", || {
+        radio.live_values().flight_mode == Some(1)
+    });
+    let live = radio.live_values();
+    assert_eq!(live.logical_switches, [true, false]);
+    assert_eq!(live.global_variables[0], variable(126, 1, true));
+    radio.stop().unwrap();
+}
+
+#[test]
+fn trims_can_be_pressed_and_set() {
+    let card = card();
+    let (radio, _events) = start(&card);
+    wait_until("the trims", || radio.live_values().trims == [0; 4]);
+    assert_eq!(radio.live_values().trim_range, 128);
+    let press = |trim, up| {
+        let button = TrimButton { trim, up };
+        radio.set_trim_button(button, true).unwrap();
+        radio.set_trim_button(button, false).unwrap();
+    };
+    let across = Analog::RightStickAcross.trim().unwrap();
+    press(across, true);
+    press(across, true);
+    press(1, false);
+    // It has no fifth.
+    press(4, true);
+    radio.set_trim(4, 50).unwrap();
+    radio.set_trim(0, 50).unwrap();
+    radio.set_trim(2, -1000).unwrap();
+    wait_until("the last trim", || {
+        radio.live_values().trims == [50, -2, -128, 4]
+    });
+    wait_until("the mixes", || radio.live_values().mixes == [0; 4]);
+    radio.stop().unwrap();
+}
+
+#[test]
+fn a_module_can_do_without_live_values() {
+    let functions = [
+        "simuSetTrim",
+        "simuGetTrimValue",
+        "simuSetTrimValue",
+        "simuGetTrimRange",
+        "simuCopyMixOutputs",
+        "simuCopyLogicalSwitches",
+        "simuGetFlightMode",
+        "simuGetNumGVars",
+        "simuGetGVar",
+        "simuGetCustomSwitchColor",
+    ];
+    let mut text = STAND_IN_TEXT.to_owned();
+    for function in functions {
+        let export = format!("(export \"{function}\")");
+        assert_eq!(text.matches(&export).count(), 1, "{function}");
+        text = text.replace(&export, "");
+    }
+    let module = Firmware::load(&wat::parse_str(text).unwrap(), None).unwrap();
+    let card = card();
+    let (radio, _events) = start_module(&module, &card, Controls::new(2, 6).with_trims(4));
+    radio.set_analog(Analog::LeftStickUp, 100);
+    let button = TrimButton { trim: 0, up: true };
+    radio.set_trim_button(button, true).unwrap();
+    radio.set_trim(0, 10).unwrap();
+    wait_until("the channel", || radio.channels().get(1) == Some(&100));
+    let live = radio.live_values();
+    let button = |is_on| LiveButton {
+        is_on,
+        colour: None,
+    };
+    let expected = LiveValues {
+        channels: live.channels.clone(),
+        buttons: vec![button(true), button(false)],
+        ..LiveValues::default()
+    };
+    assert_eq!(live, expected);
     radio.stop().unwrap();
 }
 
@@ -80,13 +196,7 @@ fn a_radio_starts_with_the_controls_it_is_given() {
     let mut controls = Controls::new(2, 6);
     controls.set_analog(Analog::LeftStickUp, 300);
     controls.set_switch(SA, Position::Middle);
-    let options = StartOptions {
-        card: card.path().to_owned(),
-        startup_warnings: false,
-        utc_offset_seconds: 0,
-        controls: controls.clone(),
-    };
-    let (radio, _events) = Simulator::start(&STAND_IN, options).unwrap();
+    let (radio, _events) = start_module(&STAND_IN, &card, controls.clone());
     assert_eq!(radio.controls(), controls);
     wait_until("the channels", || {
         let channels = radio.channels();

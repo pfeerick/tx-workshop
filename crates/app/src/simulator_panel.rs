@@ -3,23 +3,25 @@
 //! The simulated radio next to the table: switching it on and off, and comparing its model with the table's. `simulator_view` draws
 //! it, and the main window does what changes the table.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, RenderImage, ScrollHandle,
-    SharedString, Subscription, Task, WeakEntity, Window, prelude::*,
+    App, AsyncApp, Bounds, Context, Entity, EventEmitter, FocusHandle, MouseDownEvent, Pixels,
+    Point, RenderImage, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
+    prelude::*,
 };
 use gpui_component::slider::{SliderEvent, SliderState};
 use tx_workshop_etx::EtxFile;
 use tx_workshop_model::{
-    ButtonKind, Hardware, KnobType, Model, Part, RadioChange, RadioFile, RadioSettings,
+    ButtonKind, FlightMode, Hardware, KnobType, Model, Part, RadioChange, RadioFile, RadioSettings,
     SwitchLetter,
 };
 use tx_workshop_simulator::{
-    Analog, Controls, Event, Firmware, Key, Position, Screen, Switch, fixed_position,
+    Analog, Controls, Event, Firmware, Key, LiveValues, Position, Screen, Switch, TrimButton,
+    fixed_position,
 };
 
 use tx_workshop_sound::{Player, Status, Volume};
@@ -27,6 +29,9 @@ use tx_workshop_sound::{Player, Status, Volume};
 use crate::card_picture::for_screen;
 use crate::describe;
 use crate::document::Document;
+use crate::joystick::JoystickInput;
+use crate::live_values::Kind;
+use crate::moved_trims::{self, MovedTrim};
 use crate::parts;
 use crate::previews::Previews;
 use crate::radio_document::RadioDocument;
@@ -48,6 +53,8 @@ pub enum PanelEvent {
     Send,
     /// Put the radio's changes in the table.
     Use(RadioChanges),
+    /// Move only these trims in the table, which is all that was changed.
+    UseTrims(RadioChanges, Vec<MovedTrim>),
     /// Ask what to keep: the table's version, or these changes.
     Compare(RadioChanges),
     /// Show the list of simulator modules.
@@ -72,6 +79,23 @@ pub enum Sync {
     NotEditable,
 }
 
+/// A press on a knob. Places are in parts of the knob's size.
+#[derive(Clone, Copy, Default)]
+struct Grab {
+    from: (f32, f32),
+    /// Where the mouse was when it last turned the knob.
+    at: (f32, f32),
+    /// Whether it was more than a click.
+    has_turned: bool,
+}
+
+/// How far the mouse turns a knob if it moves by the knob's size.
+const KNOB_SPEED: f32 = 2048. / 3.;
+/// How near its middle a knob clicks.
+const CLICK: f32 = 40.;
+/// How far a mouse can move during a click, in parts of the knob's size.
+const JITTER: f32 = 0.06;
+
 /// A control that the mouse is moving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drag {
@@ -80,6 +104,21 @@ pub enum Drag {
     RightStick,
     /// Something that moves in one direction, such as a knob or a car's wheel.
     Slider(Analog),
+    /// One that goes up and down.
+    Upright(Analog),
+    /// A round knob, which turns by how far the mouse moves.
+    Turn(Analog),
+}
+
+impl Drag {
+    fn inputs(self) -> Vec<Analog> {
+        match self {
+            Drag::Screen => Vec::new(),
+            Drag::LeftStick => vec![Analog::LeftStickAcross, Analog::LeftStickUp],
+            Drag::RightStick => vec![Analog::RightStickAcross, Analog::RightStickUp],
+            Drag::Slider(input) | Drag::Upright(input) | Drag::Turn(input) => vec![input],
+        }
+    }
 }
 
 /// Something that is held down.
@@ -88,6 +127,15 @@ pub enum Press {
     Key(Key),
     /// SW1 to SW6, counted from 0.
     Button(u8),
+    Trim(TrimButton),
+}
+
+/// What holds something down, and has to let go of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    Mouse,
+    Keyboard,
+    Joystick,
 }
 
 struct OpenModel {
@@ -119,6 +167,9 @@ pub struct SimulatorPanel {
     pub(crate) error: Option<SharedString>,
     /// What someone changed on the radio.
     radio_changes: Option<RadioChanges>,
+    /// Those that the table doesn't have yet, if trims are all that was changed
+    /// on the radio.
+    pub(crate) moved_trims: Vec<MovedTrim>,
     pub(crate) other_model: Option<String>,
     /// The radio's own settings, as the simulated radio has them.
     radio_settings: Option<RadioFile>,
@@ -139,11 +190,21 @@ pub struct SimulatorPanel {
     /// The switches that stay where they are put, although they spring back.
     held: HashSet<SwitchLetter>,
     /// The switches that are held down, and since when.
-    held_down: HashMap<SwitchLetter, Instant>,
+    held_down: HashMap<SwitchLetter, (Holder, Instant)>,
     drag: Option<Drag>,
+    /// Where the control was when the drag began. A note that appears above it can
+    /// push it down.
+    dragged_in: Bounds<Pixels>,
+    /// The last press on a knob.
+    grab: Grab,
+    /// The knob that was turned last, and where it would be if it didn't click in
+    /// its middle.
+    turned: Option<(Analog, f32)>,
+    /// The knob that the person moved the mouse to.
+    pub(crate) pointed_at: Option<Analog>,
     /// When the finger went down on the radio's screen.
     touched: Option<Instant>,
-    pressed: HashMap<Press, Instant>,
+    pressed: HashMap<Press, (Holder, Instant)>,
     /// Scrolling that doesn't add up to a step of the wheel yet, in pixels.
     pub(crate) scrolled: f32,
     screen: Option<Arc<Screen>>,
@@ -159,11 +220,19 @@ pub struct SimulatorPanel {
     pub(crate) no_sound: Option<SharedString>,
     /// Where the part of a large screen is that is shown.
     pub(crate) scroll: ScrollHandle,
-    pub(crate) channels: Vec<i16>,
-    pub(crate) buttons: Vec<bool>,
+    /// The flight modes of the model that the radio runs.
+    pub(crate) flight_modes: Vec<FlightMode>,
+    /// What the radio works out, and nothing while it is off.
+    pub(crate) live: LiveValues,
+    /// What a narrow panel shows of it.
+    pub(crate) live_kind: Kind,
+    pub(crate) joystick: JoystickInput,
+    /// Of the radio's screen.
     pub(crate) focus: FocusHandle,
+    /// Of the whole panel, with everything in it.
+    pub(crate) inside: FocusHandle,
     pub(crate) has_own_window: bool,
-    _blur: Subscription,
+    _blur: [Subscription; 2],
     _refresh: Option<Task<()>>,
     _watch: Option<Task<()>>,
     _volume: Subscription,
@@ -199,8 +268,8 @@ impl SimulatorPanel {
         });
         // For the panel to have some radio before a card is opened.
         let hardware = RadioSettings::from_bytes(b"").hardware().clone();
-        let focus = cx.focus_handle();
-        let blur = release_on_blur(&focus, window, cx);
+        let (focus, inside) = (cx.focus_handle(), cx.focus_handle());
+        let blur = release_on_blur(&focus, &inside, window, cx);
         let modules = cx.observe(&simulators, |_, _, cx| cx.notify());
         let volume = Volume::load(&places.sound);
         Previews::set_up(volume.clone(), cx);
@@ -223,7 +292,6 @@ impl SimulatorPanel {
             no_sound: None,
             _volume: follow_volume,
             zooms: Zooms::read(&places.zoom),
-            places,
             model: None,
             stick_mode: 1,
             controls: middle(&hardware),
@@ -235,6 +303,7 @@ impl SimulatorPanel {
             busy: None,
             error: None,
             radio_changes: None,
+            moved_trims: Vec::new(),
             other_model: None,
             radio_settings: None,
             changed_settings: Vec::new(),
@@ -247,6 +316,10 @@ impl SimulatorPanel {
             held: HashSet::new(),
             held_down: HashMap::new(),
             drag: None,
+            dragged_in: Bounds::default(),
+            grab: Grab::default(),
+            turned: None,
+            pointed_at: None,
             touched: None,
             pressed: HashMap::new(),
             scrolled: 0.,
@@ -254,10 +327,14 @@ impl SimulatorPanel {
             picture: None,
             repeats: 1,
             scroll: ScrollHandle::new(),
-            channels: Vec::new(),
-            buttons: Vec::new(),
+            live: LiveValues::default(),
+            flight_modes: Vec::new(),
+            live_kind: Kind::default(),
+            joystick: JoystickInput::new(places.joysticks.clone()),
             focus,
+            inside,
             has_own_window: false,
+            places,
             _blur: blur,
             _refresh: None,
             _watch: None,
@@ -269,10 +346,12 @@ impl SimulatorPanel {
     /// Gets ready to be shown in another window. The radio keeps running.
     pub fn move_to(&mut self, own_window: bool, window: &mut Window, cx: &mut Context<Self>) {
         // The old window won't tell when a key or the mouse is let go.
-        self.release_all(cx);
+        self.release_all(Holder::Keyboard, cx);
+        self.release_all(Holder::Mouse, cx);
         self.end_drag(cx);
         self.focus = cx.focus_handle();
-        self._blur = release_on_blur(&self.focus, window, cx);
+        self.inside = cx.focus_handle();
+        self._blur = release_on_blur(&self.focus, &self.inside, window, cx);
         self.has_own_window = own_window;
         cx.notify();
     }
@@ -286,14 +365,31 @@ impl SimulatorPanel {
     }
 
     /// Whether switching the radio off for good would lose someone's changes.
+    /// Moved trims don't count, because that would be nearly always. They stay
+    /// when it is switched on again.
     pub fn has_radio_changes(&self) -> bool {
         let model = self.radio_changes.is_some()
             && matches!(self.sync, Sync::RadioChanged | Sync::BothChanged);
         model || !self.changed_settings.is_empty()
     }
 
+    pub(crate) fn document(&self) -> Option<&Entity<Document>> {
+        Some(&self.model.as_ref()?.document)
+    }
+
     fn table<'a>(&self, cx: &'a App) -> Option<&'a Model> {
-        Some(self.model.as_ref()?.document.read(cx).model())
+        Some(self.document()?.read(cx).model())
+    }
+
+    /// The model that the radio runs, unless someone selected another one there.
+    fn radio_model<'a>(&'a self, cx: &'a App) -> Option<&'a Model> {
+        if self.other_model.is_some() {
+            return None;
+        }
+        let changed = self.radio_changes.as_ref().map(|changes| &*changes.model);
+        let session = self.session.as_ref();
+        let sent = session.and_then(|session| session.sent.as_ref());
+        changed.or(sent).or_else(|| self.table(cx))
     }
 
     /// The channels that have mixes in the table, counted from 0.
@@ -303,7 +399,13 @@ impl SimulatorPanel {
             .filter_map(|mix| usize::try_from(mix.channel?).ok())
             .collect();
         // Another model, or a change on the radio, can move others.
-        used.extend((0..self.channels.len()).filter(|channel| self.channels[*channel] != 0));
+        let moved = |values: &[i16]| {
+            let values = values.iter().enumerate();
+            let moved = values.filter(|(_, value)| **value != 0);
+            moved.map(|(channel, _)| channel).collect::<Vec<_>>()
+        };
+        used.extend(moved(&self.live.channels));
+        used.extend(moved(&self.live.mixes));
         used.sort_unstable();
         used.dedup();
         used
@@ -338,6 +440,8 @@ impl SimulatorPanel {
             self.show_radio(settings);
             self.controls = middle(&self.hardware);
             self.controls.set_analog(self.throttle(), -1024);
+            self.give_back_to_joystick();
+            self.joystick_for_radio(cx);
         }
         self.model = opened.map(|(folder, document)| OpenModel {
             _observers: [
@@ -373,6 +477,7 @@ impl SimulatorPanel {
     fn show_radio(&mut self, settings: &RadioSettings) {
         if self.hardware.radio != settings.hardware().radio {
             self.controls = middle(settings.hardware());
+            self.give_back_to_joystick();
         }
         self.hardware = settings.hardware().clone();
         self.is_known = settings.radio().is_some();
@@ -411,8 +516,7 @@ impl SimulatorPanel {
         self.drag = None;
         self.touched = None;
         self.screen = None;
-        self.channels.clear();
-        self.buttons.clear();
+        self.live = LiveValues::default();
         if let Some(picture) = self.picture.take() {
             cx.drop_image(picture, None);
         }
@@ -470,7 +574,7 @@ impl SimulatorPanel {
     // Switching on and off
 
     /// Switches the radio on, with a fresh copy of the card and the table's
-    /// mixes.
+    /// mixes. Trims that were moved on it before stay there, as on a real one.
     pub fn start(&mut self, cx: &mut Context<Self>) {
         if self.work(cx).is_some() || !self.is_ready(cx) || self.is_on() || self.has_radio_changes()
         {
@@ -479,6 +583,8 @@ impl SimulatorPanel {
         let Some(model) = &self.model else { return };
         let (folder, file) = (model.folder.clone(), model.file.clone());
         let table = model.document.read(cx).model().clone();
+        let mut moved = std::mem::take(&mut self.moved_trims);
+        moved.retain(|trim| trim.is_untouched_in(&table));
         let settings = model.radio.read(cx).file().clone();
         let (firmware, changes) = self.simulators.read(cx).firmware(self.hardware.radio);
         let places = self.places.clone();
@@ -493,6 +599,7 @@ impl SimulatorPanel {
             move || -> Result<_> {
                 let firmware = firmware.map_or_else(|| places.load(radio), Ok)?;
                 let mut session = Session::prepare(&folder, &table, &settings, radio)?;
+                session.move_trims(&moved);
                 if let Some(file) = &file {
                     session.name_checklists(file)?;
                 }
@@ -702,14 +809,9 @@ impl SimulatorPanel {
             cx.notify();
         }
         let simulator = &radio.simulator;
-        let (channels, buttons, screen) = (
-            simulator.channels(),
-            simulator.buttons(),
-            simulator.screen(),
-        );
-        if (&channels, &buttons) != (&self.channels, &self.buttons) {
-            self.channels = channels;
-            self.buttons = buttons;
+        let (live, screen) = (simulator.live_values(), simulator.screen());
+        if live != self.live {
+            self.live = live;
             cx.notify();
         }
         let is_new = match (&screen, &self.screen) {
@@ -814,12 +916,25 @@ impl SimulatorPanel {
     fn compare(&mut self, cx: &mut Context<Self>) {
         // The parts that were changed on the radio and not in the same way in
         // the table, since otherwise there is nothing to decide.
-        let undecided: Vec<_> = match (&self.radio_changes, self.table(cx)) {
+        let mut undecided: Vec<_> = match (&self.radio_changes, self.table(cx)) {
             (Some(changes), Some(table)) => (changes.parts.iter().copied())
                 .filter(|part| !table.has_same_part(*part, &changes.model))
                 .collect(),
             _ => Vec::new(),
         };
+        self.moved_trims = Vec::new();
+        if let (Some(changes), Some(table)) = (&self.radio_changes, self.table(cx))
+            && let Some(Some(sent)) = self.session.as_ref().map(|session| &session.sent)
+        {
+            let mut moved = moved_trims::only_moved(sent, changes);
+            if !moved.is_empty() {
+                moved.retain(|trim| !trim.is_in(table));
+                if moved.is_empty() {
+                    undecided.clear();
+                }
+            }
+            self.moved_trims = moved;
+        }
         if undecided.is_empty()
             && self.table(cx).is_some()
             && let Some(changes) = self.radio_changes.take()
@@ -832,11 +947,16 @@ impl SimulatorPanel {
         self.sync = match (table, sent) {
             (Some(table), Some(Some(sent))) => {
                 let on_radio = |part: &Part| {
+                    if !self.moved_trims.is_empty() {
+                        return false;
+                    }
                     let changes = self.radio_changes.as_ref();
                     changes.is_some_and(|c| c.parts.contains(part) && !undecided.contains(part))
                 };
                 let edited = parts::differing(table, sent);
-                match (edited.iter().all(on_radio), undecided.is_empty()) {
+                // Moved trims are there to use or leave, and nothing to decide.
+                let is_decided = undecided.is_empty() || !self.moved_trims.is_empty();
+                match (edited.iter().all(on_radio), is_decided) {
                     (true, true) => Sync::Same,
                     (false, true) => Sync::TableChanged,
                     (true, false) => Sync::RadioChanged,
@@ -855,11 +975,31 @@ impl SimulatorPanel {
             }
             _ => String::new(),
         };
+        let modes = self.radio_model(cx).map(Model::flight_modes);
+        self.flight_modes = modes.unwrap_or_default();
         cx.notify();
+    }
+
+    /// The sticks do what the settings of the radio that is on say, which can
+    /// differ from those in the app.
+    fn follow_stick_mode(&mut self, cx: &mut Context<Self>) {
+        let Some(model) = &self.model else { return };
+        let session = self.session.as_ref().filter(|_| self.radio.is_some());
+        let running = session.map(|session| {
+            let changed = self.radio_settings.as_ref();
+            changed.unwrap_or(&session.sent_settings)
+        });
+        let settings = match running.filter(|settings| !settings.is_damaged()) {
+            Some(settings) => settings.settings(),
+            None => model.radio.read(cx).settings().clone(),
+        };
+        self.stick_mode = settings.stick_mode().unwrap_or(1);
+        self.show_channels(&settings, cx);
     }
 
     /// Works out how the radio's own settings compare with those in the app.
     fn compare_settings(&mut self, cx: &mut Context<Self>) {
+        self.follow_stick_mode(cx);
         let (Some(model), Some(session)) = (&self.model, &self.session) else {
             return;
         };
@@ -899,6 +1039,15 @@ impl SimulatorPanel {
             );
         }
         self.compare_settings(cx);
+    }
+
+    /// Asks for the trims that were moved on the radio to be moved in the table.
+    pub(crate) fn ask_to_use_trims(&mut self, cx: &mut Context<Self>) {
+        if let Some(changes) = self.radio_changes.clone()
+            && !self.moved_trims.is_empty()
+        {
+            cx.emit(PanelEvent::UseTrims(changes, self.moved_trims.clone()));
+        }
     }
 
     /// Asks for the radio's changes to be put in the table.
@@ -943,7 +1092,7 @@ impl SimulatorPanel {
     }
 
     /// The simulator's number for a switch.
-    fn numbered(&self, switch: SwitchLetter) -> Option<Switch> {
+    pub(crate) fn numbered(&self, switch: SwitchLetter) -> Option<Switch> {
         self.hardware.radio.switch_number(switch).map(Switch)
     }
 
@@ -989,21 +1138,31 @@ impl SimulatorPanel {
         &mut self,
         switch: SwitchLetter,
         position: Position,
+        holder: Holder,
         cx: &mut Context<Self>,
     ) {
         // A key that is held down repeats.
-        self.held_down.entry(switch).or_insert_with(Instant::now);
+        let held = self.held_down.entry(switch);
+        held.or_insert_with(|| (holder, cx.background_executor().now()));
         if self.switch_position(switch) != position {
             self.set_switch(switch, position, cx);
         }
     }
 
-    /// Lets go, but not so soon that the radio misses the press.
-    pub(crate) fn release_switch(&mut self, switch: SwitchLetter, cx: &mut Context<Self>) {
-        let Some(since) = self.held_down.remove(&switch) else {
+    /// Lets go, but not so soon that the radio misses the press. Nothing happens
+    /// if something else holds it.
+    pub(crate) fn release_switch(
+        &mut self,
+        switch: SwitchLetter,
+        holder: Holder,
+        cx: &mut Context<Self>,
+    ) {
+        let held = self.held_down.get(&switch);
+        let Some((_, since)) = held.copied().filter(|(by, _)| *by == holder) else {
             return;
         };
-        let rest = SHORTEST_PRESS.saturating_sub(since.elapsed());
+        self.held_down.remove(&switch);
+        let rest = SHORTEST_PRESS.saturating_sub(cx.background_executor().now() - since);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(rest).await;
             let _ = this.update(cx, |this, cx| this.spring_back(switch, cx));
@@ -1018,7 +1177,16 @@ impl SimulatorPanel {
             && !self.held_down.contains_key(&switch)
             && self.switch_position(switch) != Position::Up
         {
-            self.set_switch(switch, Position::Up, cx);
+            let number = self.numbered(switch);
+            match number.is_some_and(|number| self.joystick.holds_down(number)) {
+                // It did so before, but something else held the switch, or its type
+                // was another one.
+                true => {
+                    let held = (Holder::Joystick, cx.background_executor().now());
+                    self.held_down.insert(switch, held);
+                }
+                false => self.set_switch(switch, Position::Up, cx),
+            }
         }
     }
 
@@ -1030,21 +1198,25 @@ impl SimulatorPanel {
         }
     }
 
-    pub(crate) fn press(&mut self, press: Press, cx: &mut Context<Self>) {
+    pub(crate) fn press(&mut self, press: Press, holder: Holder, cx: &mut Context<Self>) {
         let Some(radio) = &self.radio else { return };
-        if self.pressed.insert(press, Instant::now()).is_none() {
+        if let Entry::Vacant(free) = self.pressed.entry(press) {
+            free.insert((holder, cx.background_executor().now()));
             set_pressed(radio, press, true);
             cx.notify();
         }
     }
 
-    /// Lets go, but not so soon that the radio misses the press.
-    pub(crate) fn release(&mut self, press: Press, cx: &mut Context<Self>) {
-        let Some(since) = self.pressed.remove(&press) else {
+    /// Lets go, but not so soon that the radio misses the press. Nothing happens
+    /// if something else holds it.
+    pub(crate) fn release(&mut self, press: Press, holder: Holder, cx: &mut Context<Self>) {
+        let held = self.pressed.get(&press);
+        let Some((_, since)) = held.copied().filter(|(by, _)| *by == holder) else {
             return;
         };
+        self.pressed.remove(&press);
         cx.notify();
-        let rest = SHORTEST_PRESS.saturating_sub(since.elapsed());
+        let rest = SHORTEST_PRESS.saturating_sub(cx.background_executor().now() - since);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(rest).await;
             let _ = this.update(cx, |this, _| {
@@ -1058,9 +1230,12 @@ impl SimulatorPanel {
         .detach();
     }
 
-    pub(crate) fn release_all(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn release_all(&mut self, holder: Holder, cx: &mut Context<Self>) {
         for press in self.pressed.keys().copied().collect::<Vec<_>>() {
-            self.release(press, cx);
+            self.release(press, holder, cx);
+        }
+        for switch in self.held_down.keys().copied().collect::<Vec<_>>() {
+            self.release_switch(switch, holder, cx);
         }
     }
 
@@ -1072,16 +1247,73 @@ impl SimulatorPanel {
         self.drag == Some(what)
     }
 
+    /// The mouse went down on a control.
+    pub(crate) fn begin_drag(
+        &mut self,
+        what: Drag,
+        bounds: Bounds<Pixels>,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.dragged_in = bounds;
+        let (x, y) = part(event.position, bounds);
+        let Drag::Turn(input) = what else {
+            return self.drag_to(what, x, y, cx);
+        };
+        let grab = Grab {
+            from: (x, y),
+            at: (x, y),
+            has_turned: false,
+        };
+        let last = std::mem::replace(&mut self.grab, grab);
+        // Some systems also count two quick pulls as a double click.
+        if event.click_count == 2 && !last.has_turned {
+            self.turned = None;
+            self.set_analog(input, 0);
+            self.leave(vec![input]);
+        } else {
+            self.drag = Some(what);
+        }
+        cx.notify();
+    }
+
+    /// The mouse moved while it was down. `bounds` is where the control is now.
+    pub(crate) fn drag_on(
+        &mut self,
+        what: Drag,
+        bounds: Bounds<Pixels>,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let bounds = match what {
+            Drag::Screen => bounds,
+            // It would jump if it was pushed down meanwhile.
+            _ => self.dragged_in,
+        };
+        let (x, y) = part(position, bounds);
+        self.drag_to(what, x, y, cx);
+    }
+
     /// Moves a control to a place in its area. `x` goes from 0 on the left to 1
     /// on the right, and `y` from 0 at the top to 1 at the bottom.
     pub(crate) fn drag_to(&mut self, what: Drag, x: f32, y: f32, cx: &mut Context<Self>) {
         self.drag = Some(what);
+        if let Drag::Turn(input) = what {
+            // It goes on from where it is, wherever the mouse is on it.
+            let Grab { from, at, .. } = self.grab;
+            self.grab.at = (x, y);
+            self.grab.has_turned |= (x - from.0).abs().max((y - from.1).abs()) > JITTER;
+            self.turn(input, ((x - at.0) - (y - at.1)) * KNOB_SPEED);
+            cx.notify();
+            return;
+        }
         let (x, y) = (x.clamp(0., 1.), y.clamp(0., 1.));
         let across = (x * 2048.).round() as i16 - 1024;
         let up = 1024 - (y * 2048.).round() as i16;
         match what {
             Drag::Screen => {
-                self.touched.get_or_insert_with(Instant::now);
+                self.touched
+                    .get_or_insert_with(|| cx.background_executor().now());
                 if let (Some(radio), Some(screen)) = (&self.radio, &self.screen) {
                     let place = |part: f32, size: u32| (part * (size - 1) as f32).round() as u16;
                     let _ = radio
@@ -1098,7 +1330,37 @@ impl SimulatorPanel {
                 self.set_analog(Analog::RightStickUp, up);
             }
             Drag::Slider(input) => self.set_analog(input, across),
+            Drag::Upright(input) => self.set_analog(input, up),
+            Drag::Turn(_) => {}
         }
+        cx.notify();
+    }
+
+    /// Turns a knob from where it is, to the right if `by` is above 0.
+    fn turn(&mut self, input: Analog, by: f32) {
+        let now = self.controls.analog(input);
+        let place = match self.turned {
+            Some((knob, place)) if knob == input && self.clicked(input, place) == now => place,
+            _ => now.into(),
+        };
+        let place = (place + by).clamp(-1024., 1024.);
+        self.turned = Some((input, place));
+        self.set_analog(input, self.clicked(input, place));
+    }
+
+    /// Where a knob stops. Some click in their middle, which is easy to find then.
+    fn clicked(&self, input: Analog, place: f32) -> i16 {
+        let has_click = matches!(input, Analog::Knob(number)
+            if self.hardware.knob_type(number.into()) == KnobType::KnobWithCentre);
+        match has_click && place.abs() <= CLICK {
+            true => 0,
+            false => place.round() as i16,
+        }
+    }
+
+    pub(crate) fn scroll_knob(&mut self, input: Analog, by: f32, cx: &mut Context<Self>) {
+        self.turn(input, by);
+        self.leave(vec![input]);
         cx.notify();
     }
 
@@ -1106,8 +1368,11 @@ impl SimulatorPanel {
         let sticks = match self.drag.take() {
             Some(Drag::Screen) => {
                 // Like a key, not so soon that the radio misses it.
-                let since = self.touched.take().unwrap_or_else(Instant::now);
-                let rest = SHORTEST_PRESS.saturating_sub(since.elapsed());
+                let since = self
+                    .touched
+                    .take()
+                    .unwrap_or_else(|| cx.background_executor().now());
+                let rest = SHORTEST_PRESS.saturating_sub(cx.background_executor().now() - since);
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(rest).await;
                     let _ = this.update(cx, |this, _| {
@@ -1121,20 +1386,29 @@ impl SimulatorPanel {
                 .detach();
                 return;
             }
-            Some(Drag::LeftStick) => vec![Analog::LeftStickAcross, Analog::LeftStickUp],
-            Some(Drag::RightStick) => vec![Analog::RightStickAcross, Analog::RightStickUp],
-            Some(Drag::Slider(input)) => vec![input],
+            Some(drag) => drag.inputs(),
             None => return,
         };
-        if !self.hold_sticks {
-            self.let_go(sticks);
-        }
+        self.leave(sticks);
         cx.notify();
+    }
+
+    /// The mouse no longer moves these.
+    fn leave(&mut self, inputs: Vec<Analog>) {
+        match self.hold_sticks {
+            true => self.take_from_joystick(&inputs),
+            false => self.let_go(inputs),
+        }
+    }
+
+    pub(crate) fn is_dragged(&self, input: Analog) -> bool {
+        self.drag.is_some_and(|drag| drag.inputs().contains(&input))
     }
 
     pub(crate) fn set_hold_sticks(&mut self, hold: bool, cx: &mut Context<Self>) {
         self.hold_sticks = hold;
         if !hold {
+            self.give_back_to_joystick();
             self.let_go(self.controls.inputs().collect());
         }
         cx.notify();
@@ -1151,10 +1425,14 @@ impl SimulatorPanel {
         }
     }
 
-    fn let_go(&mut self, inputs: Vec<Analog>) {
+    /// Puts controls back where a joystick holds them, or where they spring to.
+    pub(crate) fn let_go(&mut self, inputs: Vec<Analog>) {
         for input in inputs {
-            if self.is_sprung(input) && self.controls.analog(input) != 0 {
-                self.set_analog(input, 0);
+            let middle = self.is_sprung(input).then_some(0);
+            if let Some(place) = self.joystick.position(input).or(middle)
+                && self.controls.analog(input) != place
+            {
+                self.set_analog(input, place);
             }
         }
     }
@@ -1167,13 +1445,22 @@ impl SimulatorPanel {
     }
 }
 
-/// The release of a key goes elsewhere once the focus has moved.
+/// The release of a key goes elsewhere once the focus has left the radio's screen
+/// or the panel, or the person has gone to another window.
 fn release_on_blur(
-    focus: &FocusHandle,
+    screen: &FocusHandle,
+    panel: &FocusHandle,
     window: &mut Window,
     cx: &mut Context<SimulatorPanel>,
-) -> Subscription {
-    cx.on_blur(focus, window, |this, _, cx| this.release_all(cx))
+) -> [Subscription; 2] {
+    [
+        cx.on_blur(screen, window, |this, _, cx| {
+            this.release_all(Holder::Keyboard, cx);
+        }),
+        cx.on_focus_out(panel, window, |this, _, _, cx| {
+            this.release_all(Holder::Keyboard, cx);
+        }),
+    ]
 }
 
 /// The radio's controls, with the sticks and knobs in the middle.
@@ -1184,6 +1471,7 @@ fn middle(hardware: &Hardware) -> Controls {
     } else {
         Controls::new(radio.knobs.len(), radio.switch_count())
     };
+    controls = controls.with_trims(radio.trims);
     // One with fixed positions is always at one of them.
     for (knob, _) in hardware.knobs() {
         if hardware.knob_type(knob) == KnobType::SixPositions {
@@ -1193,11 +1481,18 @@ fn middle(hardware: &Hardware) -> Controls {
     controls
 }
 
+/// How far a place is across and down, from 0 to 1 inside the bounds.
+fn part(position: Point<Pixels>, bounds: Bounds<Pixels>) -> (f32, f32) {
+    let from = position - bounds.origin;
+    (from.x / bounds.size.width, from.y / bounds.size.height)
+}
+
 fn set_pressed(radio: &Radio, press: Press, down: bool) {
     // This only fails if the radio has just stopped, which `refresh` reports.
     let _ = match press {
         Press::Key(key) => radio.simulator.set_key(key, down),
         Press::Button(button) => radio.simulator.set_button(button, down),
+        Press::Trim(button) => radio.simulator.set_trim_button(button, down),
     };
 }
 
@@ -1254,7 +1549,7 @@ async fn watch(this: WeakEntity<SimulatorPanel>, cx: &mut AsyncApp) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
 
     use gpui::{
@@ -1270,7 +1565,7 @@ mod tests {
     use crate::workspace::{MainWindow, tests as main_window};
 
     /// Opens a card in a window with the panel, for the stand-in module.
-    fn open<'a>(
+    pub fn open<'a>(
         card: &TestCard,
         has_module: bool,
         cx: &'a mut TestAppContext,
@@ -1322,7 +1617,7 @@ mod tests {
         });
     }
 
-    fn switch_on(panel: &Entity<SimulatorPanel>, cx: &mut VisualTestContext) {
+    pub fn switch_on(panel: &Entity<SimulatorPanel>, cx: &mut VisualTestContext) {
         panel.update(cx, |panel, cx| panel.start(cx));
         cx.run_until_parked();
         panel.read_with(cx, |panel, _| {
@@ -1331,8 +1626,16 @@ mod tests {
         });
     }
 
+    /// The settings of the radio that the open model is for.
+    pub(crate) fn radio_of(
+        panel: &Entity<SimulatorPanel>,
+        cx: &mut VisualTestContext,
+    ) -> Entity<RadioDocument> {
+        panel.read_with(cx, |panel, _| panel.model.as_ref().unwrap().radio.clone())
+    }
+
     /// The radio has a clock of its own, unlike the rest of a test.
-    fn wait_until(
+    pub fn wait_until(
         what: &str,
         panel: &Entity<SimulatorPanel>,
         cx: &mut VisualTestContext,
@@ -1415,6 +1718,13 @@ mod tests {
         let away = point(down.x + px(90.), down.y);
         cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
         assert_eq!(position(SwitchLetter::E, cx), Position::Up);
+        // A quick click lasts long enough for the radio.
+        click("SE-Down", cx);
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.switch_position(SwitchLetter::E), Position::Down);
+        });
+        assert_eq!(position(SwitchLetter::E, cx), Position::Up);
         click("SF-Down", cx);
         assert_eq!(position(SwitchLetter::F, cx), Position::Down);
         assert_eq!(cx.debug_bounds("hold-SF"), None);
@@ -1443,33 +1753,37 @@ mod tests {
         // Mode 2, so the left stick starts at the bottom and stays where it is
         // put up and down, but not across.
         wait_until("the channels", &panel, cx, |panel| {
-            panel.channels.get(..4) == Some(&[0, -1024, 0, 0])
+            panel.live.channels.get(..4) == Some(&[0, -1024, 0, 0])
         });
         let pad = cx.debug_bounds("LeftStick").expect("the stick is shown");
         cx.simulate_mouse_down(pad.center(), MouseButton::Left, Modifiers::none());
         let outside = point(pad.right() + px(50.), pad.top() - px(50.));
         cx.simulate_mouse_move(outside, MouseButton::Left, Modifiers::none());
         wait_until("the stick", &panel, cx, |panel| {
-            panel.channels.get(..2) == Some(&[1024, 1024])
+            panel.live.channels.get(..2) == Some(&[1024, 1024])
         });
         cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
         wait_until("the release", &panel, cx, |panel| {
-            panel.channels.get(..2) == Some(&[0, 1024])
+            panel.live.channels.get(..2) == Some(&[0, 1024])
         });
 
+        let lit = |panel: &SimulatorPanel| {
+            let buttons = panel.live.buttons.iter();
+            buttons.map(|button| button.is_on).collect::<Vec<_>>()
+        };
         let button = cx.debug_bounds("press-SW2").expect("the button is shown");
         cx.simulate_click(button.center(), Modifiers::none());
         wait_until("the button", &panel, cx, |panel| {
-            panel.buttons == [false, true]
+            lit(panel) == [false, true]
         });
         // Pressing a button turns the other one off. The first click left the
         // focus on SW2.
         panel.update(cx, |panel, cx| {
-            panel.press(Press::Button(0), cx);
-            panel.release(Press::Button(0), cx);
+            panel.press(Press::Button(0), Holder::Mouse, cx);
+            panel.release(Press::Button(0), Holder::Mouse, cx);
         });
         wait_until("the other button", &panel, cx, |panel| {
-            panel.buttons == [true, false]
+            lit(panel) == [true, false]
         });
         cx.executor().advance_clock(SHORTEST_PRESS);
         cx.simulate_keystrokes("space");
@@ -1477,11 +1791,11 @@ mod tests {
             keystroke: gpui::Keystroke::parse("space").unwrap(),
         });
         wait_until("the space bar", &panel, cx, |panel| {
-            panel.buttons == [false, true]
+            lit(panel) == [false, true]
         });
 
         let knob = cx.debug_bounds("S1").expect("the knob is shown");
-        let end = point(knob.right(), knob.center().y);
+        let end = point(knob.center().x, knob.center().y - px(70.));
         cx.simulate_mouse_down(knob.center(), MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
@@ -1558,6 +1872,354 @@ mod tests {
         cx.executor().advance_clock(LOOK_FOR_CHANGES * 2);
         cx.run_until_parked();
         assert_eq!(panel.read_with(cx, |panel, _| panel.sync), Sync::Same);
+    }
+
+    #[gpui::test]
+    async fn trims_and_live_values_follow_the_radio(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.add_trims();
+        let (_main, panel, cx) = open(&card, true, cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(2000.)));
+        let trims = |panel: &SimulatorPanel| [0, 1, 2, 3].map(|trim| panel.trim_text(trim));
+        assert_eq!(panel.read_with(cx, |panel, _| trims(panel)), ["–"; 4]);
+        switch_on(&panel, cx);
+        wait_until("the trims", &panel, cx, |panel| trims(panel) == ["0"; 4]);
+
+        for (button, after) in [
+            ("trim-1-up", ["+2", "0", "0", "0"]),
+            ("trim-2-down", ["+2", "-2", "0", "0"]),
+            ("trim-3-up", ["+2", "-2", "+2", "0"]),
+            ("trim-4-down", ["+2", "-2", "+2", "-2"]),
+        ] {
+            let place = cx.debug_bounds(button).unwrap().center();
+            cx.simulate_click(place, Modifiers::none());
+            wait_until(button, &panel, cx, |panel| trims(panel) == after);
+            cx.executor().advance_clock(SHORTEST_PRESS);
+            cx.run_until_parked();
+        }
+
+        let mode = |cx: &mut VisualTestContext| {
+            panel.read_with(cx, |panel, cx| panel.flight_mode_label(cx))
+        };
+        assert_eq!(mode(cx).as_deref(), Some("FM0"));
+        // The throttle comes down with both of these, and the mix is past 100%.
+        for name in ["mixer-CH2", "output-CH2"] {
+            assert!(cx.debug_bounds(name).is_some(), "{name}");
+        }
+        let show = |kind, cx: &mut VisualTestContext| {
+            panel.update(cx, |panel, cx| {
+                panel.live_kind = kind;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        show(Kind::LogicalSwitches, cx);
+        for name in ["logical-L01-off", "logical-L02-on"] {
+            assert!(cx.debug_bounds(name).is_some(), "{name}");
+        }
+        panel.update(cx, |panel, cx| {
+            panel.set_switch(SwitchLetter::A, Position::Down, cx);
+        });
+        // This flight mode doesn't have the throttle's trim, which is next to
+        // the left stick.
+        wait_until("the flight mode", &panel, cx, |panel| {
+            trims(panel) == ["+2", "–", "+2", "-2"]
+        });
+        cx.run_until_parked();
+        assert_eq!(mode(cx).as_deref(), Some("FM1 Land"));
+        for name in ["logical-L01-on", "logical-L02-off"] {
+            assert!(cx.debug_bounds(name).is_some(), "{name}");
+        }
+        show(Kind::Variables, cx);
+        for name in ["value-GV1", "value-GV2"] {
+            assert!(cx.debug_bounds(name).is_some(), "{name}");
+        }
+
+        panel.update(cx, |panel, cx| panel.stop(cx));
+        cx.run_until_parked();
+        assert_eq!(panel.read_with(cx, |panel, _| trims(panel)), ["–"; 4]);
+    }
+
+    /// Run it with TX_WORKSHOP_MODULE set to the module of a T15 or another
+    /// radio with sticks and a colour screen, and TX_WORKSHOP_BOARD to its name
+    /// in the settings.
+    #[gpui::test]
+    #[ignore = "needs a real module"]
+    async fn a_real_radio_saves_its_trims_without_a_question(cx: &mut TestAppContext) {
+        let module = std::env::var_os("TX_WORKSHOP_MODULE").expect("set TX_WORKSHOP_MODULE");
+        let board = std::env::var("TX_WORKSHOP_BOARD").unwrap_or_else(|_| "t15".into());
+        let radio = RadioType::for_board(&board).unwrap();
+        let card = TestCard::new();
+        card.add_trims();
+        card.change_radio("board: t15", &format!("board: {board}"));
+        let (_main, panel, cx) = open(&card, true, cx);
+        let simulators = panel.read_with(cx, |panel, _| panel.simulators.clone());
+        simulators.update(cx, |all, cx| all.import(radio, module.into(), cx));
+        cx.run_until_parked();
+        switch_on(&panel, cx);
+        let trims = |panel: &SimulatorPanel| [0, 1, 2, 3].map(|trim| panel.trim_text(trim));
+        // The elevator's trim, on the right in mode 2.
+        wait_until("the model", &panel, cx, |panel| {
+            trims(panel) == ["0", "0", "+12", "0"]
+        });
+        let press = |cx: &mut VisualTestContext| {
+            let press = Press::Trim(TrimButton { trim: 2, up: true });
+            panel.update(cx, |panel, cx| panel.press(press, Holder::Mouse, cx));
+            std::thread::sleep(SHORTEST_PRESS);
+            panel.update(cx, |panel, cx| panel.release(press, Holder::Mouse, cx));
+            cx.executor().advance_clock(SHORTEST_PRESS);
+            cx.run_until_parked();
+        };
+        // The card wasn't written by a radio, so its first save also adds things.
+        press(cx);
+        wait_until("the first save", &panel, cx, |panel| {
+            panel.has_radio_changes()
+        });
+        panel.update(cx, |panel, cx| panel.ask_to_use(cx));
+        cx.run_until_parked();
+        press(cx);
+        wait_until("the trim", &panel, cx, |panel| trims(panel)[2] == "+16");
+        wait_until("the file", &panel, cx, |panel| {
+            assert!(!panel.has_radio_changes(), "{}", panel.changed);
+            panel.moved_trims.len() == 1
+        });
+        let button = cx.debug_bounds("use-trims").unwrap().center();
+        cx.simulate_click(button, Modifiers::none());
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| {
+            let modes = panel.table(cx).unwrap().flight_modes();
+            assert_eq!(modes[0].trims[1].value, 16);
+            assert!(panel.moved_trims.is_empty() && !panel.has_radio_changes());
+        });
+    }
+
+    #[gpui::test]
+    async fn a_trim_that_another_flight_mode_lacks_has_no_value(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.add_trims();
+        // FM1 has the throttle's trim of FM0, which has none.
+        let none = "         2:\n            mode: 31\n";
+        let text = card.read().replace(none, "");
+        card.write(&text.replacen(
+            "   1:\n      name: \"Land\"",
+            &format!("{none}   1:\n      name: \"Land\""),
+            1,
+        ));
+        let (_main, panel, cx) = open(&card, true, cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(2000.)));
+        let throttle = |panel: &SimulatorPanel| panel.trim_text(1);
+        switch_on(&panel, cx);
+        for (position, mode) in [(Position::Up, 0), (Position::Down, 1)] {
+            panel.update(cx, |panel, cx| {
+                panel.set_switch(SwitchLetter::A, position, cx);
+            });
+            wait_until("the flight mode", &panel, cx, |panel| {
+                panel.live.flight_mode == Some(mode) && panel.trim_text(0) != "–"
+            });
+            assert_eq!(panel.read_with(cx, |panel, _| throttle(panel)), "–");
+        }
+
+        // Nothing is known of the flight modes of another model.
+        panel.update(cx, |panel, cx| {
+            panel.other_model = Some("model12.yml".into());
+            panel.live_kind = Kind::LogicalSwitches;
+            panel.compare(cx);
+            assert_eq!(throttle(panel), "0");
+            assert_eq!(panel.flight_mode_label(cx).as_deref(), Some("FM1"));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("logical-L01-on").is_some());
+        assert!(cx.debug_bounds("logical-L02-off").is_none());
+    }
+
+    #[gpui::test]
+    async fn a_key_lets_go_wherever_the_focus_is(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_main, panel, cx) = open(&card, true, cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(2000.)));
+        switch_on(&panel, cx);
+        let trim = Press::Trim(TrimButton { trim: 1, up: true });
+        let place = cx.debug_bounds("trim-2-up").unwrap().center();
+        let is_held = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            panel.read_with(cx, |panel, _| panel.is_pressed(trim))
+        };
+        let keystroke = gpui::Keystroke::parse("space").unwrap();
+        let hold = |cx: &mut VisualTestContext| {
+            cx.simulate_click(place, Modifiers::none());
+            assert!(!is_held(cx));
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            assert!(is_held(cx));
+        };
+        hold(cx);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: keystroke.clone(),
+        });
+        assert!(!is_held(cx));
+        // The key goes up after Tab.
+        hold(cx);
+        cx.simulate_keystrokes("tab");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: keystroke.clone(),
+        });
+        assert!(!is_held(cx));
+        // It goes up in another app.
+        cx.update(|window, _| window.activate_window());
+        hold(cx);
+        cx.deactivate_window();
+        assert!(!is_held(cx));
+
+        // The mouse holds it although the focus leaves the radio's screen.
+        cx.update(|window, _| window.activate_window());
+        let screen = cx.debug_bounds("radio-screen").unwrap().center();
+        cx.simulate_click(screen, Modifiers::none());
+        cx.simulate_mouse_down(place, MouseButton::Left, Modifiers::none());
+        assert!(is_held(cx));
+        cx.simulate_mouse_up(place, MouseButton::Left, Modifiers::none());
+        assert!(!is_held(cx));
+    }
+
+    #[gpui::test]
+    async fn follows_the_stick_mode_of_the_radio_that_is_on(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_main, panel, cx) = open(&card, true, cx);
+        let radio = panel.read_with(cx, |panel, _| panel.model.as_ref().unwrap().radio.clone());
+        let set = |mode: &str, cx: &mut VisualTestContext| {
+            radio.update(cx, |radio, cx| {
+                let mode = tx_workshop_model::RadioValue::Choice(mode.into());
+                radio.set(&["stickMode".into()], &mode).unwrap();
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let mode = |cx: &mut VisualTestContext| panel.read_with(cx, |panel, _| panel.stick_mode);
+        assert_eq!(mode(cx), 1);
+        set("0", cx);
+        assert_eq!(mode(cx), 0);
+        switch_on(&panel, cx);
+        // It gets this one when it restarts.
+        set("2", cx);
+        assert_eq!(mode(cx), 0);
+        panel.update(cx, |panel, cx| panel.send(None, false, cx));
+        wait_until("the restart", &panel, cx, |panel| {
+            panel.busy.is_none() && panel.is_on()
+        });
+        assert_eq!(mode(cx), 2);
+    }
+
+    #[gpui::test]
+    async fn a_wide_window_shows_all_live_values(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.add_trims();
+        let (_main, panel, cx) = open(&card, true, cx);
+        panel.update(cx, |_, cx| cx.emit(PanelEvent::PopOut));
+        cx.run_until_parked();
+        let mut other = VisualTestContext::from_window(cx.windows()[1], cx);
+        let shown = |width: f32, other: &mut VisualTestContext| {
+            other.simulate_resize(gpui::size(px(width), px(900.)));
+            other.run_until_parked();
+            let kinds = ["output-CH1", "logical-L01-not known", "value-GV1"];
+            (
+                other.debug_bounds("RightStick").unwrap(),
+                kinds.map(|name| other.debug_bounds(name)),
+            )
+        };
+        let (stick, kinds) = shown(1000., &mut other);
+        for place in kinds {
+            let place = place.expect("all kinds are shown");
+            assert!(place.left() > stick.right() && place.right() <= px(1000.));
+        }
+        // Else one kind at a time, below the controls.
+        let (stick, [channel, switch, variable]) = shown(544., &mut other);
+        assert!(channel.unwrap().top() > stick.bottom());
+        assert!(switch.is_none() && variable.is_none());
+    }
+
+    #[gpui::test]
+    async fn moved_trims_are_offered_without_asking(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        card.add_trims();
+        let (main, panel, cx) = open(&card, true, cx);
+        let trims = |cx: &mut VisualTestContext| {
+            panel.read_with(cx, |panel, cx| {
+                let modes = panel.table(cx).unwrap().flight_modes();
+                [(0, 0), (0, 1), (1, 0)].map(|(mode, trim): (usize, usize)| {
+                    let trims = modes[mode].trims;
+                    trims[trim].value
+                })
+            })
+        };
+        switch_on(&panel, cx);
+        let button = |cx: &mut VisualTestContext| cx.debug_bounds("trim-1-up").unwrap();
+        let place = button(cx);
+        change_on_radio(&panel, "value: 12", "value: 16", cx);
+        change_on_radio(&panel, "value: 30", "value: -4", cx);
+        wait_until("the trims", &panel, cx, |panel| {
+            panel.moved_trims.len() == 2
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("moved-trims").is_some());
+        assert_eq!(button(cx), place, "it stays where someone clicks it");
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.sync, Sync::Same);
+            assert!(!panel.has_radio_changes(), "nothing has to be decided");
+        });
+
+        // An edit in the table doesn't undo them on the radio.
+        main_window::set_first_weight(&main, 60, cx);
+        assert_eq!(
+            panel.read_with(cx, |panel, _| panel.sync),
+            Sync::TableChanged
+        );
+        panel.update(cx, |_, cx| cx.emit(PanelEvent::Send));
+        wait_until("the restart", &panel, cx, |panel| {
+            panel.is_on() && panel.sync == Sync::Same && panel.moved_trims.len() == 2
+        });
+        let is_on_radio = |cx: &mut VisualTestContext| {
+            let path = panel.read_with(cx, |panel, _| panel.session.as_ref().unwrap().model_path());
+            let text = fs::read_to_string(path).unwrap();
+            text.contains("weight: 60") && text.contains("value: 16")
+        };
+        assert!(is_on_radio(cx));
+        assert_eq!(trims(cx), [0, 12, 30]);
+
+        // Nor does switching the radio off and on.
+        panel.update(cx, |panel, cx| panel.stop(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("moved-trims").is_some());
+        switch_on(&panel, cx);
+        assert!(is_on_radio(cx));
+        wait_until("the trims again", &panel, cx, |panel| {
+            panel.sync == Sync::Same && panel.moved_trims.len() == 2
+        });
+        cx.run_until_parked();
+
+        let button = cx.debug_bounds("use-trims").unwrap().center();
+        cx.simulate_click(button, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(trims(cx), [0, 16, -4]);
+        assert_eq!(main_window::weights(&main, cx)[0], "60%");
+        assert!(cx.debug_bounds("moved-trims").is_none());
+        cx.executor().advance_clock(LOOK_FOR_CHANGES * 2);
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.sync, Sync::Same);
+            assert!(panel.moved_trims.is_empty());
+        });
+
+        // With another change on the radio, there is something to decide.
+        change_on_radio(&panel, "value: 16", "value: 20", cx);
+        change_on_radio(&panel, "weight: 50", "weight: 25", cx);
+        wait_until("the change", &panel, cx, |panel| {
+            panel.sync == Sync::RadioChanged
+        });
+        panel.read_with(cx, |panel, _| {
+            assert!(panel.has_radio_changes() && panel.moved_trims.is_empty());
+        });
     }
 
     #[gpui::test]
@@ -1753,7 +2415,9 @@ mod tests {
         let (_main, panel, cx) = open(&card, true, cx);
         switch_on(&panel, cx);
         // The stand-in fails on purpose when this key is pressed.
-        panel.update(cx, |panel, cx| panel.press(Press::Key(Key::EXIT), cx));
+        panel.update(cx, |panel, cx| {
+            panel.press(Press::Key(Key::EXIT), Holder::Mouse, cx)
+        });
         wait_until("the failure", &panel, cx, |panel| panel.error.is_some());
         assert!(!panel.read_with(cx, |panel, _| panel.is_on()));
         switch_on(&panel, cx);
@@ -1796,6 +2460,11 @@ mod tests {
         fs::write(&file, &*STAND_IN).unwrap();
         for radio in RadioType::ALL.iter().skip(first).step_by(4) {
             let card = TestCard::new();
+            // Without these, it has everything that a new radio has.
+            let controls = "potsConfig:\n   P1:\n      type: without_detent\n   P2:\n      \
+                            type: with_detent\nswitchConfig:\n   SA:\n      type: 3POS\n      \
+                            name: Flaps\n   SE:\n      type: TOGGLE\n   SF:\n      type: 2POS\n";
+            card.change_radio(controls, "");
             card.change_radio("board: t15", &format!("board: {}", radio.board));
             let (_main, panel, cx) = open(&card, true, cx);
             let simulators = panel.read_with(cx, |panel, _| panel.simulators.clone());
@@ -1823,6 +2492,11 @@ mod tests {
             let switches = hardware.switches().filter(|switch| !as_button(switch));
             shown.extend(switches.map(|switch| format!("{switch}-Down")));
             shown.extend(radio.keys.iter().map(|(key, _)| format!("press-{key}")));
+            shown.push("control-with".into());
+            shown.extend(
+                (1..=radio.trims)
+                    .flat_map(|trim| ["down", "up"].map(|way| format!("trim-{trim}-{way}"))),
+            );
             let buttons = buttons
                 .iter()
                 .map(|number| describe::buttons::label(*number, radio));
@@ -1849,6 +2523,68 @@ mod tests {
                         );
                     }
                     places.push((name, place));
+                }
+                let sliders = hardware.knobs();
+                let sliders = sliders
+                    .filter(|(number, _)| hardware.knob_type(*number) == KnobType::Slider)
+                    .map(|(_, place)| cx.debug_bounds(place.label).unwrap());
+                let mut sliders: Vec<_> = sliders.collect();
+                let usual = radio.knobs.iter();
+                let usual = usual.filter(|place| place.usual_type == KnobType::Slider);
+                assert_eq!(sliders.len(), usual.count(), "{}", radio.name);
+                let round = hardware.knobs().filter(|(number, _)| {
+                    let kind = hardware.knob_type(*number);
+                    matches!(kind, KnobType::Knob | KnobType::KnobWithCentre)
+                });
+                let round: Vec<_> = (round.map(|(_, place)| place.label))
+                    .map(|name| cx.debug_bounds(name).unwrap())
+                    .collect();
+                for knob in &round {
+                    assert_eq!(knob.size, gpui::size(px(40.), px(40.)), "{}", radio.name);
+                }
+                // Four sliders take all the space between the sticks.
+                let has_room = width > 1300. && sliders.len() <= 2;
+                if has_room && round.len() <= 2 && !radio.is_for_cars() {
+                    let [left, right] =
+                        ["LeftStick", "RightStick"].map(|stick| cx.debug_bounds(stick).unwrap());
+                    for knob in &round {
+                        assert!(
+                            left.right() < knob.left()
+                                && knob.right() < right.left()
+                                && knob.bottom() < left.bottom(),
+                            "{}: a knob isn't between the sticks",
+                            radio.name
+                        );
+                    }
+                }
+                // They stand beside the sticks if there is room. Four have none in a
+                // narrow panel, and switches need some of it as well.
+                let is_wide = width > 1300.;
+                let has_room = match radio.button_count() {
+                    0 => is_wide || sliders.len() <= 2,
+                    _ => is_wide && sliders.len() <= 2,
+                };
+                if has_room && !radio.is_for_cars() {
+                    let sticks =
+                        ["LeftStick", "RightStick"].map(|stick| cx.debug_bounds(stick).unwrap());
+                    // Those on the right come last.
+                    sliders.sort_by_key(|slider| slider.left());
+                    let mut last = sticks[0];
+                    for slider in sliders.iter().chain([&sticks[1]]) {
+                        assert_eq!(slider.top(), sticks[0].top(), "{} at {width}", radio.name);
+                        assert_eq!(slider.size.height, sticks[0].size.height);
+                        assert!(last.right() < slider.left(), "{} at {width}", radio.name);
+                        last = *slider;
+                    }
+                }
+                if let Some(button) = cx.debug_bounds("press-SW1") {
+                    let [left, right] =
+                        ["LeftStick", "RightStick"].map(|stick| cx.debug_bounds(stick).unwrap());
+                    assert!(
+                        left.right() < button.left() && button.right() < right.left(),
+                        "{}: SW1 isn't between the sticks at {width}",
+                        radio.name
+                    );
                 }
             }
             assert_eq!(
@@ -1934,6 +2670,174 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn knobs_turn_with_the_mouse(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_main, panel, cx) = open(&card, true, cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        cx.run_until_parked();
+        let turned = |knob, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            panel.read_with(cx, |panel, _| panel.controls.analog(Analog::Knob(knob)))
+        };
+        let (none, left) = (Modifiers::none(), MouseButton::Left);
+        // It turns from where it is, also if the mouse isn't in its middle.
+        let [first, second] = ["S1", "S2"].map(|name| cx.debug_bounds(name).expect(name));
+        let from = first.origin + point(px(8.), px(12.));
+        cx.simulate_mouse_down(from, left, none);
+        assert_eq!(turned(0, cx), 0);
+        cx.simulate_mouse_move(from - point(px(0.), px(6.)), left, none);
+        assert_eq!(turned(0, cx), 102);
+        // To the right is the same as up.
+        cx.simulate_mouse_move(from - point(px(-6.), px(6.)), left, none);
+        assert_eq!(turned(0, cx), 205);
+        // It turns back at once from its end.
+        cx.simulate_mouse_move(from - point(px(0.), px(300.)), left, none);
+        assert_eq!(turned(0, cx), 1024);
+        cx.simulate_mouse_move(from - point(px(0.), px(270.)), left, none);
+        assert_eq!(turned(0, cx), 512);
+        cx.simulate_mouse_up(from, left, none);
+        cx.simulate_mouse_move(from, None, none);
+        assert_eq!(turned(0, cx), 512);
+
+        // S2 clicks in its middle, and goes on from there.
+        let from = second.center();
+        cx.simulate_mouse_down(from, left, none);
+        for (up, after) in [(1., 0), (2., 0), (3., 51), (1., 0), (-3., -51)] {
+            cx.simulate_mouse_move(from - point(px(0.), px(up)), left, none);
+            assert_eq!(turned(1, cx), after, "{up}");
+        }
+        cx.simulate_mouse_up(from, left, none);
+
+        // The wheel turns the knob that the mouse was moved to.
+        let scroll = |place, by: f32, cx: &mut VisualTestContext| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: place,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(by))),
+                ..Default::default()
+            });
+        };
+        cx.simulate_mouse_move(first.center(), None, none);
+        scroll(first.center(), 10., cx);
+        scroll(first.center(), 15., cx);
+        assert_eq!(turned(0, cx), 612);
+        // Slow scrolling gets past the click in the middle too.
+        cx.simulate_mouse_move(second.center(), None, none);
+        for _ in 0..30 {
+            scroll(second.center(), 1., cx);
+        }
+        assert_eq!(turned(1, cx), 69);
+        // One that came under the mouse because the panel scrolled stays.
+        panel.update(cx, |panel, _| panel.pointed_at = None);
+        scroll(second.center(), 10., cx);
+        assert_eq!(turned(1, cx), 69);
+
+        // A key doesn't move the mouse away.
+        cx.simulate_mouse_move(second.center(), None, none);
+        cx.simulate_keystrokes("pagedown");
+        scroll(second.center(), 10., cx);
+        assert_eq!(turned(1, cx), 109);
+    }
+
+    #[gpui::test]
+    async fn a_double_click_puts_a_knob_in_its_middle(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_main, panel, cx) = open(&card, true, cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        cx.run_until_parked();
+        let turned = |knob, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            panel.read_with(cx, |panel, _| panel.controls.analog(Analog::Knob(knob)))
+        };
+        let (none, left) = (Modifiers::none(), MouseButton::Left);
+        // Presses there, moves up and lets go.
+        let pull = |from, up: f32, click_count, cx: &mut VisualTestContext| {
+            cx.simulate_event(MouseDownEvent {
+                position: from,
+                button: left,
+                click_count,
+                modifiers: none,
+                first_mouse: false,
+            });
+            let to = from - point(px(0.), px(up));
+            cx.simulate_mouse_move(to, left, none);
+            cx.simulate_mouse_up(to, left, none);
+        };
+        let [first, second] = ["S1", "S2"].map(|name| cx.debug_bounds(name).expect(name).center());
+
+        // Windows and Linux count two quick pulls as two clicks.
+        pull(first, 3., 1, cx);
+        assert_eq!(turned(0, cx), 51);
+        pull(first, 3., 2, cx);
+        assert_eq!(turned(0, cx), 102);
+        // The mouse can move a little during a click.
+        pull(first, 1., 1, cx);
+        assert_eq!(turned(0, cx), 119);
+        pull(first, 1., 2, cx);
+        assert_eq!(turned(0, cx), 0);
+        assert!(panel.read_with(cx, |panel, _| panel.drag.is_none()));
+        // The next pull starts there, also if it clicked there before.
+        pull(second, 2., 1, cx);
+        pull(second, 0., 2, cx);
+        pull(second, 2., 1, cx);
+        assert_eq!(turned(1, cx), 0);
+    }
+
+    #[gpui::test]
+    async fn a_control_stays_if_it_is_moved_away_from_the_mouse(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_main, panel, cx) = open(&card, true, cx);
+        let (none, left) = (Modifiers::none(), MouseButton::Left);
+        for (name, input) in [
+            ("S1", Analog::Knob(0)),
+            ("RightStick", Analog::RightStickAcross),
+        ] {
+            cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+            cx.run_until_parked();
+            let before = cx.debug_bounds(name).expect(name);
+            let place = before.center() + point(px(6.), px(0.));
+            cx.simulate_mouse_down(before.center(), left, none);
+            cx.simulate_mouse_move(place, left, none);
+            let value = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                panel.read_with(cx, |panel, _| panel.controls.analog(input))
+            };
+            let turned = value(cx);
+            assert!(turned > 0, "{name}");
+            // The panel is on the right.
+            cx.simulate_resize(gpui::size(px(1420.), px(900.)));
+            cx.run_until_parked();
+            assert_ne!(cx.debug_bounds(name), Some(before));
+            cx.simulate_mouse_move(place, left, none);
+            assert_eq!(value(cx), turned, "{name}");
+            cx.simulate_mouse_up(place, left, none);
+        }
+    }
+
+    #[gpui::test]
+    async fn a_knobs_help_does_not_cover_its_value(cx: &mut TestAppContext) {
+        let card = TestCard::new();
+        let (_main, _panel, cx) = open(&card, true, cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        cx.run_until_parked();
+        let knob = cx.debug_bounds("S1").expect("the knob is shown").center();
+        let (none, left) = (Modifiers::none(), MouseButton::Left);
+        let is_shown = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            cx.debug_bounds("knob-help").is_some()
+        };
+        cx.simulate_mouse_move(knob, None, none);
+        assert!(is_shown(cx));
+        cx.simulate_mouse_down(knob, left, none);
+        let place = knob - point(px(0.), px(5.));
+        cx.simulate_mouse_move(place, left, none);
+        assert!(!is_shown(cx));
+        cx.simulate_mouse_up(place, left, none);
+        cx.simulate_mouse_move(knob, None, none);
+        assert!(is_shown(cx));
+    }
+
+    #[gpui::test]
     async fn an_mk3_has_its_own_controls_and_module(cx: &mut TestAppContext) {
         let card = TestCard::new();
         card.change_radio("board: t15", "board: tx16smk3");
@@ -1957,6 +2861,31 @@ mod tests {
         }
         let screen = cx.debug_bounds("radio-screen").unwrap().size;
         assert!((screen.width / screen.height - 800. / 480.).abs() < 0.01);
+
+        // The mouse moves a slider up and down, also when it leaves it.
+        let slider = cx.debug_bounds("LS").unwrap();
+        assert!(slider.size.height > slider.size.width * 4.);
+        let input = panel.read_with(cx, |panel, _| {
+            let mut knobs = panel.hardware.knobs();
+            let (number, _) = knobs.find(|(_, place)| place.label == "LS").unwrap();
+            Analog::Knob(number as u8)
+        });
+        let position = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            panel.read_with(cx, |panel, _| panel.controls.analog(input))
+        };
+        let (none, left) = (Modifiers::none(), MouseButton::Left);
+        cx.simulate_mouse_down(slider.center(), left, none);
+        assert!(position(cx).abs() <= 8);
+        let above = gpui::point(slider.center().x, slider.top() - px(20.));
+        cx.simulate_mouse_move(above, left, none);
+        assert_eq!(position(cx), 1024);
+        let below = gpui::point(slider.center().x, slider.bottom() + px(20.));
+        cx.simulate_mouse_move(below, left, none);
+        assert_eq!(position(cx), -1024);
+        cx.simulate_mouse_up(below, left, none);
+        cx.simulate_mouse_move(slider.center(), None, none);
+        assert_eq!(position(cx), -1024);
 
         // They all fit, also in the narrow panel of a small window.
         let shown = [

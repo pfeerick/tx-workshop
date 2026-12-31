@@ -21,6 +21,7 @@ dirs = "6"
 jiff = "1"
 unicode-normalization = "0.1.26"
 tx-workshop-simulator = { version = "0.1.0", path = "crates/simulator" }
+tx-workshop-joystick = { version = "0.1.0", path = "crates/joystick" }
 tx-workshop-report = { version = "0.1.0", path = "crates/report" }
 tx-workshop-packs = { version = "0.1.0", path = "crates/packs" }
 tx-workshop-sound = { version = "0.1.0", path = "crates/sound" }
